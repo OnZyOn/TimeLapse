@@ -1165,7 +1165,7 @@ fn sekce_tonovani(ui: &mut Ui, u: &mut Upravy, v: &Upravy) {
     }
 }
 
-fn sekce_s_id(
+pub(super) fn sekce_s_id(
     ui: &mut Ui,
     klic: &str,
     nazev: &str,
