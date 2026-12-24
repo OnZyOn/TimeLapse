@@ -823,6 +823,14 @@ fn zkratky_na_ceske_klavesnici() {
     klavesa(&mut h, Modifiers::NONE, Key::Delete);
     assert_eq!(p(&h).klice.keys().copied().collect::<Vec<_>>(), [0]);
 
+    // Pohled před úpravami přepíná B i zpětné lomítko.
+    for k in [Key::B, Key::Backslash] {
+        klavesa(&mut h, Modifiers::NONE, k);
+        assert!(h.state().pohled.pred);
+        klavesa(&mut h, Modifiers::NONE, k);
+        assert!(!h.state().pohled.pred);
+    }
+
     // Nastavení a přehled zkratek.
     klavesa(&mut h, cmd, Key::Comma);
     assert!(matches!(h.state().dialog, Some(Dialog::Nastaveni)));
