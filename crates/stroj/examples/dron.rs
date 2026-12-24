@@ -223,6 +223,10 @@ fn main() {
         )
     );
     if let Some(cil) = video {
+        if std::env::var_os("OSM_K").is_some() {
+            p.export.rozliseni = jadro::Rozliseni::K8;
+            p.export.format = jadro::Format::Hevc10;
+        }
         s.nastav(&p);
         s.exportuj(cil, None);
         cekej(&s, Uloha::Export, |u| matches!(u, Udalost::Exportovano(..)));
@@ -231,7 +235,7 @@ fn main() {
     p.export.format = jadro::Format::Jpg;
     p.export.rozliseni = jadro::Rozliseni::FullHd;
     s.nastav(&p);
-    let ven = tmp.path().join("vyrovnane");
+    let ven = std::env::var_os("VEN").map_or_else(|| tmp.path().join("vyrovnane"), PathBuf::from);
     s.exportuj(ven.clone(), None);
     cekej(&s, Uloha::Export, |u| matches!(u, Udalost::Exportovano(..)));
     s.importuj(vec![ven]);
