@@ -1,4 +1,4 @@
-use jadro::{Geometrie, Korekce, Upravy, Vysledek};
+use jadro::{Geometrie, Korekce, Upravy, Vysledek, otoceni};
 
 #[derive(Default, Clone, Debug)]
 pub struct Parametry {
@@ -8,6 +8,8 @@ pub struct Parametry {
     pub zrno_semeno: u32,
     pub bez_zrna: bool,
     pub geometrie: Geometrie,
+    /// Vyrovnání pohybu kamery a zkreslení objektivu.
+    pub zobrazeni: Option<jadro::Zobrazeni>,
     pub korekce: Korekce,
     pub opar_svetlo: Option<[f32; 3]>,
     pub max_strana: Option<u32>,
@@ -25,40 +27,6 @@ pub struct Vystup {
 const MASKY: usize = 32;
 const SKVRNY: usize = MASKY + 2 * jadro::MASEK * 6;
 pub(crate) type Blok = [[f32; 4]; SKVRNY + 2 * jadro::SKVRN];
-fn otoceni(g: &Geometrie, [w, h]: [f32; 2]) -> (f32, f32, f32, f32, f32) {
-    let (a, d) = if g.ctvrtky % 2 == 1 { (h, w) } else { (w, h) };
-    let (s, c) = g.narovnani.clamp(-45., 45.).to_radians().sin_cos();
-    let zoom = c + s.abs() * (a / d).max(d / a);
-    let (s, c) = match g.ctvrtky % 4 {
-        0 => (s, c),
-        1 => (c, -s),
-        2 => (-s, -c),
-        _ => (-c, s),
-    };
-    (a, d, s, c, zoom)
-}
-
-/// Bod výřezu na původní fotografii, obě souřadnice v podílech rozměrů.
-pub fn na_zdroj(g: &Geometrie, rozmer_zdroje: [f32; 2], bod: [f32; 2]) -> [f32; 2] {
-    let [w, h] = rozmer_zdroje;
-    let (a, d, s, c, z) = otoceni(g, rozmer_zdroje);
-    let [l, t, r, b] = g.orez.map(|x| x.clamp(0., 1.));
-    let x = (l - 0.5 + bod[0] * (r - l)) * a / z;
-    let y = (t - 0.5 + bod[1] * (b - t)) * d / z;
-    [0.5 + (c * x + s * y) / w, 0.5 + (c * y - s * x) / h]
-}
-/// Bod fotografie ve výřezu. Mimo výřez ponechá hodnoty mimo 0 až 1.
-pub fn ze_zdroje(g: &Geometrie, rozmer_zdroje: [f32; 2], bod: [f32; 2]) -> [f32; 2] {
-    let [w, h] = rozmer_zdroje;
-    let (a, d, s, c, z) = otoceni(g, rozmer_zdroje);
-    let [l, t, r, b] = g.orez.map(|x| x.clamp(0., 1.));
-    let x = (bod[0] - 0.5) * w;
-    let y = (bod[1] - 0.5) * h;
-    [
-        (0.5 - l + (c * x - s * y) * z / a) / (r - l),
-        (0.5 - t + (s * x + c * y) * z / d) / (b - t),
-    ]
-}
 impl Parametry {
     pub(crate) fn blok(&self, w: u32, h: u32) -> Vysledek<([u32; 2], Blok)> {
         let g = &self.geometrie;
@@ -217,6 +185,7 @@ pub fn raw_krivka(x: f32) -> f32 {
 #[cfg(test)]
 mod testy {
     use super::*;
+    use jadro::{na_zdroj, ze_zdroje};
     #[test]
     fn rozlozeni_shaderu() {
         use wgpu::naga::{ArraySize, TypeInner, front::wgsl, valid};

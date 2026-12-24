@@ -659,6 +659,42 @@ impl Default for Geometrie {
     }
 }
 
+/// Strany po otočení, sinus, kosinus a přiblížení, které schová prázdné rohy.
+pub fn otoceni(g: &Geometrie, [w, h]: [f32; 2]) -> (f32, f32, f32, f32, f32) {
+    let (a, d) = if g.ctvrtky % 2 == 1 { (h, w) } else { (w, h) };
+    let (s, c) = g.narovnani.clamp(-45., 45.).to_radians().sin_cos();
+    let zoom = c + s.abs() * (a / d).max(d / a);
+    let (s, c) = match g.ctvrtky % 4 {
+        0 => (s, c),
+        1 => (c, -s),
+        2 => (-s, -c),
+        _ => (-c, s),
+    };
+    (a, d, s, c, zoom)
+}
+
+/// Bod výřezu na původní fotografii, obě souřadnice v podílech rozměrů.
+pub fn na_zdroj(g: &Geometrie, rozmer_zdroje: [f32; 2], bod: [f32; 2]) -> [f32; 2] {
+    let [w, h] = rozmer_zdroje;
+    let (a, d, s, c, z) = otoceni(g, rozmer_zdroje);
+    let [l, t, r, b] = g.orez.map(|x| x.clamp(0., 1.));
+    let x = (l - 0.5 + bod[0] * (r - l)) * a / z;
+    let y = (t - 0.5 + bod[1] * (b - t)) * d / z;
+    [0.5 + (c * x + s * y) / w, 0.5 + (c * y - s * x) / h]
+}
+/// Bod fotografie ve výřezu. Mimo výřez ponechá hodnoty mimo 0 až 1.
+pub fn ze_zdroje(g: &Geometrie, rozmer_zdroje: [f32; 2], bod: [f32; 2]) -> [f32; 2] {
+    let [w, h] = rozmer_zdroje;
+    let (a, d, s, c, z) = otoceni(g, rozmer_zdroje);
+    let [l, t, r, b] = g.orez.map(|x| x.clamp(0., 1.));
+    let x = (bod[0] - 0.5) * w;
+    let y = (bod[1] - 0.5) * h;
+    [
+        (0.5 - l + (c * x - s * y) * z / a) / (r - l),
+        (0.5 - t + (s * x + c * y) * z / d) / (b - t),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

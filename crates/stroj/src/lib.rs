@@ -42,6 +42,8 @@ pub enum Uloha {
     /// Příprava pracovních náhledů na pozadí.
     Nahledy,
     Deflicker,
+    /// Měření pohybu kamery.
+    Stabilizace,
     Export,
 }
 #[derive(Clone, Debug)]
@@ -108,6 +110,8 @@ pub enum Udalost {
         rms: f64,
         pruchody: u8,
     },
+    /// Hotové měření pohybu. Rozhraní ho zapíše do projektu.
+    Stabilizace(jadro::MereniPohybu),
     Exportovano(PathBuf, Vec<usize>),
     Upozorneni(String),
     Zruseno(Uloha),
@@ -310,6 +314,12 @@ impl Stroj {
     /// Spustí měření, vyrovnání skoků a opakované průchody. Výsledek přijde jako událost.
     pub fn deflickeruj(&self) {
         self.spust(Uloha::Deflicker, |u| u.vyrovnej())
+    }
+    /// Změří pohyb kamery podle `Projekt::stabilizace`. Výsledek přijde jako událost.
+    pub fn zmer_pohyb(&self) {
+        self.spust(Uloha::Stabilizace, |_| {
+            Err("Měření pohybu zatím chybí.".into())
+        })
     }
     /// Exportuje do souboru videa, nebo do nové složky u JPG a TIFF. Existující cíl nepřepíše.
     /// Úsek používá indexy projektu před vynecháním snímků.

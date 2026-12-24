@@ -134,6 +134,8 @@ pub struct Projekt {
     pub raw: Option<VolbyRaw>,
     #[serde(default)]
     pub geometrie: Geometrie,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stabilizace: Option<crate::Stabilizace>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skvrny: Vec<crate::Skvrna>,
     #[serde(default)]
@@ -154,6 +156,7 @@ impl Projekt {
             snimky,
             raw: None,
             geometrie: Default::default(),
+            stabilizace: None,
             skvrny: vec![],
             klice: BTreeMap::new(),
             deflicker: Default::default(),
@@ -181,6 +184,7 @@ impl Projekt {
         let mut t = tempfile::NamedTempFile::new_in(slozka)?;
         let mut zapis = self.clone();
         zapis.verze = if self.skvrny.is_empty()
+            && self.stabilizace.is_none()
             && self.export.rozliseni != Rozliseni::K16
             && self.klice.values().all(|u| !u.pokrocile())
         {
@@ -234,6 +238,10 @@ impl Projekt {
             crate::upravy::omez_bod(&mut s.cil);
             crate::upravy::omez_bod(&mut s.zdroj);
             s.polomer = crate::upravy::polomer_skvrny(s.polomer);
+        }
+        if let Some(s) = &mut p.stabilizace {
+            s.omez();
+            s.mereni = s.mereni.take().filter(|m| m.pozy.len() == n);
         }
         if p.korekce.len() != n {
             p.korekce.clear();

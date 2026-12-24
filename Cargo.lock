@@ -2828,6 +2828,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "stabilizace"
+version = "1.2.0"
+dependencies = [
+ "half",
+ "jadro",
+ "rayon",
+]
+
+[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2856,6 +2865,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "stabilizace",
  "tempfile",
  "wgpu",
 ]

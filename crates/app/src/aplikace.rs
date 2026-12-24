@@ -819,6 +819,7 @@ impl Aplikace {
                         self.dialog = Some(Dialog::novy_import(i));
                     }
                 }
+                Udalost::Stabilizace(_) => {}
                 Udalost::Deflicker {
                     korekce,
                     rms,
@@ -865,6 +866,10 @@ impl Aplikace {
                         Uloha::Nahledy => jadro::t!(
                             "Příprava náhledů je zrušená.",
                             "Preview generation canceled."
+                        ),
+                        Uloha::Stabilizace => jadro::t!(
+                            "Měření pohybu je zrušené.",
+                            "Motion measurement was canceled."
                         ),
                         Uloha::Deflicker => jadro::t!(
                             "Odstranění blikání je zrušené.",
@@ -1696,6 +1701,7 @@ impl Aplikace {
                 Uloha::Import => jadro::t!("Čtení fotografií", "Reading photos"),
                 Uloha::Nahledy => jadro::t!("Příprava náhledů", "Generating previews"),
                 Uloha::Deflicker => jadro::t!("Odstranění blikání", "Removing flicker"),
+                Uloha::Stabilizace => jadro::t!("Měření pohybu", "Measuring motion"),
                 Uloha::Export => "Export",
             };
             ukaz(&mut u, nazev, TEXT2);

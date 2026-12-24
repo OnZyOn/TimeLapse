@@ -12,6 +12,7 @@ jadro = { path = "crates/jadro" }
 deflicker = { path = "crates/deflicker" }
 obraz = { path = "crates/obraz" }
 apple = { path = "crates/apple" }
+stabilizace = { path = "crates/stabilizace" }
 stroj = { path = "crates/stroj" }
 asistent = { path = "crates/asistent" }
 aktualizace = { path = "crates/aktualizace" }

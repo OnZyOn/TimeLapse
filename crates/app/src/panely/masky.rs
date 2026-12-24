@@ -418,7 +418,7 @@ impl Aplikace {
     }
 }
 
-use obraz::{na_zdroj, ze_zdroje};
+use jadro::{na_zdroj, ze_zdroje};
 
 struct Platno<'a> {
     g: &'a Geometrie,

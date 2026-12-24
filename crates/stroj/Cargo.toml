@@ -8,6 +8,7 @@ publish.workspace = true
 jadro.workspace = true
 deflicker.workspace = true
 obraz.workspace = true
+stabilizace.workspace = true
 apple.workspace = true
 asistent.workspace = true
 half.workspace = true

@@ -4,6 +4,7 @@ mod obraz;
 pub mod pokrocile;
 pub mod projekt;
 pub mod sekvence;
+pub mod stabilizace;
 pub mod upravy;
 
 pub use jazyk::{Jazyk, anglicky, jazyk, nastav_jazyk};
@@ -11,6 +12,7 @@ pub use obraz::{JAS, Obraz};
 pub use pokrocile::*;
 pub use projekt::*;
 pub use sekvence::*;
+pub use stabilizace::{MereniPohybu, Plan, Poza, RezimStabilizace, Stabilizace, Zobrazeni};
 pub use upravy::*;
 
 #[derive(Debug, thiserror::Error)]
