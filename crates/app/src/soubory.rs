@@ -1,4 +1,5 @@
 //! Nastavení aplikace, nedávné projekty, rozpracované projekty a doplněk projektu.
+use asistent::Sluzba;
 use jadro::{Fotka, Jazyk, Projekt};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -365,4 +366,55 @@ mod tests {
         p.snimky[1].vynechan = false;
         assert!(!bok.pokryva(&p));
     }
+}
+
+/// Souhlas vybrané služby zůstává v nastavení, kde ho mění i dialog.
+fn cesta_souhlasu(data: &std::path::Path, sluzba: Sluzba) -> std::path::PathBuf {
+    data.join(match sluzba {
+        Sluzba::Claude => "souhlas-claude",
+        Sluzba::ChatGpt => "souhlas-chatgpt",
+        Sluzba::Lokalni => unreachable!(),
+    })
+}
+
+pub(crate) fn vymen_souhlas(
+    data: &std::path::Path,
+    puvodni: Sluzba,
+    souhlas: bool,
+    nova: Sluzba,
+) -> std::io::Result<bool> {
+    if puvodni == nova {
+        return Ok(nova != Sluzba::Lokalni && souhlas);
+    }
+    let nacteny = nova != Sluzba::Lokalni
+        && std::fs::read(cesta_souhlasu(data, nova)).is_ok_and(|d| d == b"1");
+    if puvodni == Sluzba::Lokalni {
+        return Ok(nacteny);
+    }
+    std::fs::create_dir_all(data)?;
+    std::fs::write(
+        cesta_souhlasu(data, puvodni),
+        if souhlas { b"1" } else { b"0" },
+    )?;
+    Ok(nacteny)
+}
+
+#[test]
+fn souhlas_patri_vybrane_sluzbe() {
+    let d = tempfile::tempdir().unwrap();
+    let (a, b) = (Sluzba::Claude, Sluzba::ChatGpt);
+    assert!(!vymen_souhlas(d.path(), a, true, b).unwrap());
+    assert!(vymen_souhlas(d.path(), b, true, a).unwrap());
+    assert!(vymen_souhlas(d.path(), a, false, b).unwrap());
+    assert!(!vymen_souhlas(d.path(), b, true, a).unwrap());
+}
+
+#[test]
+fn lokalni_ai_neprenasi_souhlas() {
+    let d = tempfile::tempdir().unwrap();
+    let (a, b, l) = (Sluzba::Claude, Sluzba::ChatGpt, Sluzba::Lokalni);
+    assert!(!vymen_souhlas(d.path(), a, true, l).unwrap());
+    assert!(!vymen_souhlas(d.path(), l, true, b).unwrap());
+    assert!(!vymen_souhlas(d.path(), b, false, l).unwrap());
+    assert!(vymen_souhlas(d.path(), l, true, a).unwrap());
 }
