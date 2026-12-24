@@ -2,6 +2,7 @@ use crate::Rysy;
 use jadro::{Vysledek, stabilizace::*};
 use std::collections::HashSet;
 pub const MIN_BODU: usize = 25;
+const MIN_BUNEK: usize = 29;
 pub type Bod = [f64; 2];
 #[derive(Clone, Copy)]
 pub struct Shoda {
@@ -167,7 +168,7 @@ pub fn podpora(body: &[Shoda], m: &Matice, mez: f64) -> bool {
             pocet += 1
         }
     }
-    pocet >= MIN_BODU && 4 * pocet >= n && obsazeno.iter().filter(|&&b| b).count() >= 29
+    pocet >= MIN_BODU && 4 * pocet >= n && obsazeno.iter().filter(|&&b| b).count() >= MIN_BUNEK
 }
 
 // Nejbližší snímky drží návaznost, kotvy omezují hromadění chyby.
@@ -277,6 +278,97 @@ pub fn premosti(
         }
     }
     pary.sort_by_key(|p| (p.i, p.j));
+    Ok(())
+}
+
+// Na dlouhých hranách hledáme opakované návraty do stejné polohy.
+// Hlasuje jen buňka s oboustrannou jednoznačnou shodou.
+pub fn pevne_body(pary: &mut [Par], k: f64, over: &impl Fn() -> Vysledek<()>) -> Vysledek<()> {
+    let mut hlasy = [0usize; 192];
+    let mut dlouhe = 0;
+    let mut souhlas = 0;
+    let mut navraty = 0;
+    let mut zacatek = usize::MAX;
+    let mut konec = 0;
+    for p in pary.iter().filter(|p| p.i - p.j >= 10) {
+        over()?;
+        dlouhe += 1;
+        let mez = (0.7 * p.pixel).powi(2);
+        let bunky = |model: Option<Matice>| {
+            let mut hlas = [false; 192];
+            for &b in &p.body {
+                let chyba = match &model {
+                    None => b.chyba(&JEDNOTKOVA),
+                    Some(m) => b.oprav(k).chyba(m),
+                };
+                if chyba < mez {
+                    hlas[b.bunka] = true
+                }
+            }
+            (hlas.iter().filter(|&&v| v).count() >= MIN_BUNEK).then_some(hlas)
+        };
+        let hlas = if let Some(h) = bunky(None) {
+            navraty += 1;
+            h
+        } else if let Some(q) = p.druha {
+            // Stejně jako ve vyber_pohyb prověříme pomalejší vrstvu.
+            let a = p.poza;
+            let pomala = if a.x.hypot(a.y) < q.x.hypot(q.y) {
+                a
+            } else {
+                q
+            };
+            let Some(h) = bunky(Some(pomala.matice(0.))) else {
+                continue;
+            };
+            h
+        } else {
+            continue;
+        };
+        zacatek = zacatek.min(p.j);
+        konec = konec.max(p.i);
+        souhlas += 1;
+        for (n, v) in hlasy.iter_mut().zip(hlas) {
+            *n += usize::from(v)
+        }
+    }
+    // Bez návratů požadujeme dvě rozlišitelné vrstvy na většině dlouhých hran.
+    if souhlas < 4 || (navraty * 4 < dlouhe && souhlas * 3 < 2 * dlouhe) {
+        return Ok(());
+    }
+    let prvni = pary.iter().map(|p| p.j).min().unwrap();
+    let delka = pary.last().unwrap().i - prvni;
+    if zacatek > prvni + delka / 3 || konec < prvni + 2 * delka / 3 {
+        return Ok(());
+    }
+    let pevne = hlasy.map(|n| 2 * n >= souhlas);
+    // Samotný horizont nebo malá oblast kolem úběžníku nestačí.
+    let mut radky = [false; 12];
+    let mut sloupce = [false; 16];
+    for (i, &v) in pevne.iter().enumerate() {
+        radky[i / 16] |= v;
+        sloupce[i % 16] |= v;
+    }
+    if radky.into_iter().filter(|&v| v).count() < 4
+        || sloupce.into_iter().filter(|&v| v).count() < 6
+    {
+        return Ok(());
+    }
+    // I mezi návraty měříme skutečné chvění, včetně natočení.
+    for p in pary {
+        over()?;
+        let body: Vec<_> = p
+            .body
+            .iter()
+            .filter(|b| pevne[b.bunka])
+            .map(|b| b.oprav(k))
+            .collect();
+        if let Some(q) = p.odhad(&body) {
+            p.poza = q;
+            p.druha = None;
+            p.body.retain(|b| pevne[b.bunka]);
+        }
+    }
     Ok(())
 }
 

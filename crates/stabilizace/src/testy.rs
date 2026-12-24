@@ -718,3 +718,148 @@ fn male_skoky_u_kotev() {
         }
     }
 }
+
+#[test]
+#[ignore = "Vyžaduje POHYB_DATA s řadami 000..089.ppm"]
+fn pohyb_data() {
+    use half::f16;
+    let cesta = std::env::var("POHYB_DATA").unwrap();
+    let tab: [f16; 256] = std::array::from_fn(|i| {
+        let v = i as f32 / 255.;
+        f16::from_f32(if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        })
+    });
+    for sada in [
+        "stativ-more",
+        "stativ-kanal",
+        "stativ-namesti",
+        "let-jezero",
+        "let-krajina",
+        "let-hyperlapse",
+        "let-cuknuti",
+    ] {
+        let t = Instant::now();
+        let s: Vec<_> = (0..90)
+            .into_par_iter()
+            .map(|i| {
+                let d = std::fs::read(format!("{cesta}/{sada}/{i:03}.ppm")).unwrap();
+                let mut casti = d.splitn(4, |&b| b == b'\n');
+                assert_eq!(casti.next().unwrap(), b"P6");
+                let mut rozmery = std::str::from_utf8(casti.next().unwrap())
+                    .unwrap()
+                    .split_whitespace()
+                    .map(|x| x.parse::<u32>().unwrap());
+                let sirka = rozmery.next().unwrap();
+                let vyska = rozmery.next().unwrap();
+                assert_eq!(casti.next().unwrap(), b"255");
+                let rgb = casti.next().unwrap();
+                assert_eq!(rgb.len(), (sirka * vyska * 3) as usize);
+                let data = rgb
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|p| {
+                        [
+                            tab[p[0] as usize],
+                            tab[p[1] as usize],
+                            tab[p[2] as usize],
+                            f16::ONE,
+                        ]
+                    })
+                    .collect();
+                Some(rysy(&Obraz { sirka, vyska, data }))
+            })
+            .collect();
+        let [w, h] = s[0].as_ref().unwrap().rozmer.map(|v| v as f64);
+        let r = 512. * w.hypot(h) / w;
+        let t2 = Instant::now();
+        let m = zmer(&s, Z, || Ok(()), |_, _| {}).unwrap();
+        let p = &m.pozy;
+        let posun = p
+            .iter()
+            .map(|q| (q.x - p[0].x).hypot(q.y - p[0].y) * r)
+            .fold(0., f64::max);
+        let uhel = p
+            .iter()
+            .map(|q| (q.natoceni - p[0].natoceni).to_degrees().abs())
+            .fold(0., f64::max);
+        let rms = (p
+            .windows(3)
+            .map(|a| {
+                (a[0].x - 2. * a[1].x + a[2].x).powi(2) + (a[0].y - 2. * a[1].y + a[2].y).powi(2)
+            })
+            .sum::<f64>()
+            / (p.len() - 2) as f64)
+            .sqrt()
+            * r;
+        eprintln!(
+            "{sada}: {posun:.4} px, {uhel:.5}°, RMS Δ² {rms:.5} px, celkem {:?}, zmer {:?}",
+            t.elapsed(),
+            t2.elapsed()
+        );
+        if std::env::var_os("POHYB_POZY").is_some() {
+            eprintln!("POSE {sada} {:?}", p);
+        }
+        if sada.starts_with("stativ-") {
+            assert!(posun < 1.5, "{sada}: {posun} px");
+        }
+    }
+}
+
+// Tři body na zemi a sedm v mracích na každých deset bodů.
+fn dve_vrstvy(pohyb: impl Fn(f64) -> f64, prach: i32) {
+    let s: Vec<_> = (0..46)
+        .map(|i| {
+            let t = i as f64;
+            let mut r = Rysy {
+                rozmer: [1024, 768],
+                body: Vec::new(),
+            };
+            for j in 0..600 + prach {
+                let x = 100. + 860. * (sum(j, 1) + 0.5);
+                let y = if j < 420 {
+                    25. + 480. * (sum(j, 2) + 0.5)
+                } else {
+                    520. + 225. * (sum(j, 2) + 0.5)
+                };
+                let dx = if j >= 600 {
+                    0.
+                } else {
+                    pohyb(t) + if j < 420 { 0.95 * t } else { 0. }
+                };
+                let x = x - dx;
+                r.body.push(rysy::Bod {
+                    p: [(x - 512.) * PX, (y - 384.) * PX],
+                    bunka: y as usize / 64 * 16 + x as usize / 64,
+                    kod: std::array::from_fn(|k| {
+                        ((sum(j, k as i32 + 3) + 0.5) * u64::MAX as f64) as u64
+                    }),
+                });
+            }
+            Some(r)
+        })
+        .collect();
+    let m = zmer(&s, Z, || Ok(()), |_, _| {}).unwrap();
+    let chyba = m
+        .pozy
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.x / PX - pohyb(i as f64)).hypot(p.y / PX))
+        .fold(0., f64::max);
+    assert!(chyba < 0.25, "{chyba} px");
+}
+#[test]
+fn stativ_pod_mraky() {
+    dve_vrstvy(|_| 0., 0)
+}
+#[test]
+fn chveni_pod_mraky() {
+    dve_vrstvy(|t| 1.2 * (t * 1.7).sin(), 0)
+}
+#[test]
+fn let_pod_mraky() {
+    dve_vrstvy(|t| 0.75 * t, 6)
+}

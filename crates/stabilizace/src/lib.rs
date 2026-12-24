@@ -77,15 +77,18 @@ pub fn zmer(
             "The photos share too little detail. Try a different selection."
         ))
     };
-    // U dvojznačných párů si pro kontrolu ponecháme místní volbu před hlasováním kotev.
-    let mut mistni: Vec<_> = pary
-        .iter()
-        .filter(|p| p.i - p.j <= 3 && p.druha.is_some())
-        .cloned()
-        .collect();
+    let mut mistni = Vec::new();
     for m in meze.windows(2) {
         let rozsah = pary.partition_point(|p| p.i < m[0])..pary.partition_point(|p| p.i < m[1]);
-        parovani::vyber_pohyb(&mut pary[rozsah], k, &over)?;
+        let cast = &mut pary[rozsah];
+        parovani::pevne_body(cast, k, &over)?;
+        // Pro kontrolu ponecháme místní volbu před hlasováním kotev.
+        mistni.extend(
+            cast.iter()
+                .filter(|p| p.i - p.j <= 3 && p.druha.is_some())
+                .cloned(),
+        );
+        parovani::vyber_pohyb(cast, k, &over)?;
     }
     if pary.is_empty() {
         return Err(chyba());
