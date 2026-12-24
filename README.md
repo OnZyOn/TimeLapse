@@ -16,7 +16,7 @@ If macOS blocks the app on first launch because it isn't notarized, go to **Syst
 
 For 64-bit Windows, look under Assets in the TimeLapse 1.2.0 release on GitHub for the installer `TimeLapse-1.2.0-Windows-instalace.exe` and ZIP `TimeLapse-1.2.0-Windows.zip`. The build is unsigned, so SmartScreen may warn. ProRes is unavailable on Windows. Windows uses a different RAW decoder from macOS, so tones may differ slightly.
 
-Starting with version 1.1.0, the app is available in Czech and English. In **Settings → Language**, keep **Same as macOS** or select **Čeština** or **English**.
+Starting with version 1.1.0, the app is available in Czech and English. In **Settings → Language**, keep **Same as macOS** (**Same as Windows** on Windows) or select **Čeština** or **English**.
 
 ## Your first time-lapse
 
@@ -47,14 +47,14 @@ In **Export**, turn on **Segment only** to export just a sample of up to five se
 
 Deflicker measures brightness changes between frames. It first corrects exposure jumps separately, then smooths the remaining fluctuations in the adjusted image. Gradual changes in light, such as a sunset, should remain visible.
 
-- **Reference area.** Choose a part of the scene with visible detail and little movement from people, cars, or clouds. Avoid clipped highlights and near-black areas.
+- **Metering areas.** Choose a part of the scene with visible detail and little movement from people, cars, or clouds. Avoid clipped highlights and near-black areas.
 - **Smoothness.** Start at 30 frames. Higher values smooth slower fluctuations and may also suppress real changes in light.
 - **Exposure jumps.** EXIF data helps find possible jumps, and the image determines their actual size. If there is no EXIF data, mark visible jumps manually.
-- **Protected ranges and cuts.** Mark deliberate lighting changes and cuts where measurements should stay within each shot. Watch for warnings about clipped highlights and frames with uncertain measurements.
+- **Segments and cuts.** Mark deliberate lighting changes and cuts where measurements should stay within each shot. Watch for warnings about clipped highlights and frames with uncertain measurements.
 
 ## HDR
 
-If your camera bracketed exposures, TimeLapse suggests groups of two to nine frames. Check that each group is complete and in the right order. The app aligns and merges the frames. Where there is motion, it uses the reference exposure. You can also use **only the middle exposure**, as if you had taken a single shot, and switch back to merging at any time. You can process a single group separately and save it as TIFF or JPG. Merging JPGs is approximate because the camera has already adjusted the tones.
+If your camera bracketed exposures, TimeLapse suggests groups of two to nine frames. Check that each group is complete and in the right order. The app aligns and merges the frames. Where there is motion, it uses the reference exposure. With **Middle only**, you can use just the middle exposure, as if you had taken a single shot, and switch back to merging at any time. You can process a single group separately and save it as TIFF or JPG. Merging JPGs is approximate because the camera has already adjusted the tones.
 
 ## Assistant
 
@@ -66,11 +66,11 @@ For Claude and ChatGPT, the service receives your prompt, information about the 
 
 ## Updates and limitations
 
-The app checks public GitHub releases for updates at launch and every 24 hours. It verifies the downloaded package's checksum, version, identifier, and signature. Unsaved work delays the restart.
+The app checks public GitHub releases for updates at launch and every 24 hours. It verifies the downloaded package's checksum. On macOS, it also verifies the version, identifier, and signature. Unsaved work delays the restart.
 
 RAW support depends on the camera and the macOS decoder. Available video resolutions and formats depend on your Mac's encoder. HDR is used for merging photos, and video is exported in Rec.709. The app does not include layers, titles, music, or optical-flow slow motion.
 
-On macOS, export up to 8K with HEVC or ProRes. H.264 goes up to 7680 × 4320. For 16K, use ProRes. Enlarging adds no detail. For 16K, 16 GB of memory is recommended. A 16K ProRes frame takes about 75 MB.
+On macOS, export up to 8K with HEVC or ProRes. H.264 goes up to 7680 × 4320. For 16K, use ProRes. Enlarging adds no detail. For 16K, 16 GB of memory is recommended. A 16K ProRes frame takes about 60 to 75 MB, depending on the aspect ratio.
 
 Projects that use the new features cannot be opened in 1.1. Projects that use only 1.1 features still open there.
 

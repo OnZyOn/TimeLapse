@@ -16,7 +16,7 @@ Pokud macOS při prvním spuštění zastaví aplikaci bez notarizace, otevřete
 
 Pro 64bitové Windows najdete mezi soubory vydání TimeLapse 1.2.0 na GitHubu instalátor `TimeLapse-1.2.0-Windows-instalace.exe` a ZIP `TimeLapse-1.2.0-Windows.zip`. Sestavení není podepsané, takže SmartScreen může zobrazit varování. ProRes ve Windows není dostupný. Windows používají jiný dekodér RAW než macOS, takže se tóny mohou mírně lišit.
 
-Od verze 1.1.0 je aplikace v češtině a angličtině. V **Nastavení → Jazyk** ponechte **Podle macOS** nebo vyberte **Čeština** či **English**.
+Od verze 1.1.0 je aplikace v češtině a angličtině. V **Nastavení → Jazyk** ponechte **Podle macOS** (ve Windows **Podle Windows**) nebo vyberte **Čeština** či **English**.
 
 ## První časosběr
 
@@ -47,14 +47,14 @@ V kroku **Export** zapněte **Jen úsek**, pokud chcete vyexportovat pouze ukáz
 
 Deflicker měří změny jasu mezi snímky. Nejprve samostatně vyrovná skoky expozice a potom vyhladí zbylé výkyvy na upraveném obraze. Dlouhodobý průběh světla, například při západu slunce, má zůstat patrný.
 
-- **Referenční oblast.** Zvolte část scény s čitelnou kresbou, kde se málo pohybují lidé, auta nebo mraky. Vyhněte se přepalům a téměř černým místům.
+- **Měřené oblasti.** Zvolte část scény s čitelnou kresbou, kde se málo pohybují lidé, auta nebo mraky. Vyhněte se přepalům a téměř černým místům.
 - **Hladkost.** Začněte na 30 snímcích. Vyšší hodnota tlumí pomalejší kolísání, takže může potlačit i skutečnou změnu světla.
 - **Skoky expozice.** Údaje EXIF pomáhají najít kandidáty a obraz určí skutečnou velikost skoku. Bez EXIF označte viditelný skok ručně.
-- **Chráněné úseky a střihy.** Označte záměrnou změnu světla a místa, kde se měření nemá přenášet mezi záběry. Sledujte upozornění na přepaly i nejisté snímky.
+- **Úseky a střihy.** Označte záměrnou změnu světla a místa, kde se měření nemá přenášet mezi záběry. Sledujte upozornění na přepaly i nejisté snímky.
 
 ## HDR
 
-Pokud fotoaparát střídal expozice, TimeLapse navrhne skupiny po dvou až devíti snímcích. Zkontrolujte jejich pořadí a úplnost. Aplikace snímky zarovná a sloučí. V místech s pohybem použije referenční expozici. Ze série jde také použít **jen prostřední expozici**, jako byste fotili jednou, a kdykoli se vrátit ke sloučení. Jednu skupinu můžete zpracovat i samostatně a uložit jako TIFF nebo JPG. Sloučení JPG je přibližné, protože fotoaparát už upravil tóny.
+Pokud fotoaparát střídal expozice, TimeLapse navrhne skupiny po dvou až devíti snímcích. Zkontrolujte jejich pořadí a úplnost. Aplikace snímky zarovná a sloučí. V místech s pohybem použije referenční expozici. Volbou **Jen prostřední** použijete z každé série jen prostřední expozici, jako byste fotili jednou, a kdykoli se vrátit ke sloučení. Jednu skupinu můžete zpracovat i samostatně a uložit jako TIFF nebo JPG. Sloučení JPG je přibližné, protože fotoaparát už upravil tóny.
 
 ## Asistent
 
@@ -66,11 +66,11 @@ U Claude a ChatGPT dostane vybraná služba vaše zadání, údaje o sekvenci a 
 
 ## Aktualizace a omezení
 
-Aktualizace se hledají při spuštění a každých 24 hodin ve veřejných vydáních na GitHubu. Stažený balíček prochází kontrolou součtu, verze, identifikátoru a podpisu. Neuložená práce odloží restart.
+Aktualizace se hledají při spuštění a každých 24 hodin ve veřejných vydáních na GitHubu. U staženého balíčku aplikace ověří kontrolní součet, na macOS i verzi, identifikátor a podpis. Neuložená práce odloží restart.
 
 Podpora RAW závisí na fotoaparátu a dekodéru macOS. Dostupná rozlišení a formáty videa závisejí na kodéru v Macu. HDR je určené pro slučování fotografií, video se exportuje v Rec.709. Aplikace neobsahuje vrstvy, titulky, hudbu ani zpomalování pomocí optického toku.
 
-Na macOS v HEVC nebo ProRes můžete exportovat až do 8K. H.264 má limit 7680 × 4320. Pro 16K použijte ProRes. Zvětšení nepřidá detaily. Pro 16K se doporučuje 16 GB paměti. Snímek v 16K ProRes zabere asi 75 MB.
+Na macOS v HEVC nebo ProRes můžete exportovat až do 8K. H.264 má limit 7680 × 4320. Pro 16K použijte ProRes. Zvětšení nepřidá detaily. Pro 16K se doporučuje 16 GB paměti. Snímek v 16K ProRes zabere podle poměru stran asi 60 až 75 MB.
 
 Projekty s novými funkcemi nelze otevřít ve verzi 1.1. Projekty využívající jen funkce verze 1.1 v ní stále otevřete.
 
