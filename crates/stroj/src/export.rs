@@ -114,9 +114,10 @@ fn velikost(p: &Projekt, i: usize, n: &NastaveniExportu) -> Option<(u32, u32)> {
         Rozliseni::FullHd => 1920.,
         Rozliseni::K4 => 3840.,
         Rozliseni::K8 => 7680.,
-        Rozliseni::Puvodni => f32::INFINITY,
+        Rozliseni::K16 => 15360.,
+        Rozliseni::Puvodni => w.max(h),
     };
-    let k = (limit / w.max(h)).min(1.);
+    let k = limit / w.max(h);
     let strana = |x: f32| {
         let a = (x * k).round().max(1.) as u32;
         if video(n.format) { a & !1 } else { a }
@@ -224,7 +225,7 @@ fn misto(c: &Path, n: usize, w: u32, h: u32, f: Format) -> Vysledek<()> {
             * match f {
                 Format::Tiff16 => 8.,
                 Format::Jpg => 1.,
-                Format::ProRes422Hq => 0.7,
+                Format::ProRes422Hq => 0.45,
                 _ => 0.12,
             };
         if volno < odhad {
@@ -287,12 +288,43 @@ fn delsi_strana(a: f32, b: f32, w: u32, h: u32) -> u32 {
     let delsi = a.max(b);
     let vejde = x.min(y) * delsi;
     let pokryje = x.max(y) * delsi;
+    // Zaokrouhlení rozměrů nedoplňujeme černým pruhem.
     if pokryje - vejde < 4. {
         pokryje.ceil() as u32
     } else {
         vejde.round().max(1.) as u32
     }
 }
+#[test]
+fn pojmenovana_rozliseni() {
+    let f = Fotka {
+        cesta: "a.jpg".into(),
+        meta: Metadata {
+            sirka: 6016,
+            vyska: 4000,
+            ..Default::default()
+        },
+    };
+    let mut p = Projekt::novy("test", seskup(vec![f], 1).0);
+    for (r, w, h, po_orezu) in [
+        (Rozliseni::FullHd, 1920, 1276, 638),
+        (Rozliseni::K4, 3840, 2552, 1276),
+        (Rozliseni::K8, 7680, 5106, 2552),
+        (Rozliseni::K16, 15360, 10212, 5106),
+        (Rozliseni::Puvodni, 6016, 4000, 2000),
+    ] {
+        p.export.rozliseni = r;
+        p.export.format = Format::ProRes422Hq;
+        p.geometrie.ctvrtky = 0;
+        p.geometrie.orez = [0., 0., 1., 1.];
+        assert_eq!(rozmery(&p, &p.export), Some((w, h)));
+        p.geometrie.ctvrtky = 1;
+        assert_eq!(rozmery(&p, &p.export), Some((h, w)));
+        p.geometrie.orez = [0., 0., 0.5, 1.];
+        assert_eq!(rozmery(&p, &p.export), Some((po_orezu, w)));
+    }
+}
+
 #[test]
 fn zaokrouhleni_videa() {
     for (a, b) in [(6016, 4000), (7360, 4912)] {
@@ -310,6 +342,7 @@ fn zaokrouhleni_videa() {
             Rozliseni::K4,
             Rozliseni::FullHd,
             Rozliseni::K8,
+            Rozliseni::K16,
             Rozliseni::Puvodni,
         ] {
             p.export.rozliseni = r;
@@ -326,6 +359,71 @@ fn zaokrouhleni_videa() {
     };
     assert_eq!(ramecek(o, 2, 1).data, [[2; 4], [3; 4]]);
 }
+fn vahy(od: usize, do_: usize) -> Vec<([usize; 4], [f32; 4])> {
+    (0..do_)
+        .map(|i| {
+            let x = (i as f64 + 0.5) * od as f64 / do_ as f64 - 0.5;
+            let zaklad = x.floor();
+            let t = (x - zaklad) as f32;
+            let t2 = t * t;
+            let t3 = t2 * t;
+            (
+                [0, 1, 2, 3].map(|j| (zaklad as isize + j - 1).clamp(0, od as isize - 1) as usize),
+                [
+                    -0.5 * t + t2 - 0.5 * t3,
+                    1. - 2.5 * t2 + 1.5 * t3,
+                    0.5 * t + 2. * t2 - 1.5 * t3,
+                    -0.5 * t2 + 0.5 * t3,
+                ],
+            )
+        })
+        .collect()
+}
+
+#[inline]
+fn interpoluj(v: [[f32; 4]; 4], k: [f32; 4]) -> [f32; 4] {
+    std::array::from_fn(|c| {
+        let [a, b, d, e] = v.map(|p| p[c]);
+        (a * k[0] + b * k[1] + d * k[2] + e * k[3]).clamp(b.min(d), b.max(d))
+    })
+}
+
+fn zvetsi(data: &[[u16; 4]], sw: usize, sh: usize, w: usize, h: usize, ven: &mut Vec<[u16; 4]>) {
+    let vodorovne = vahy(sw, w);
+    let svisle = vahy(sh, h);
+    ven.resize(w * h, [0; 4]);
+    // Každé vlákno drží jediný mezilehlý řádek po svislém průchodu.
+    ven.par_chunks_mut(w * 8).enumerate().for_each_init(
+        || vec![[0.; 4]; sw],
+        |mez, (pas, radky)| {
+            for (j, radek) in radky.chunks_mut(w).enumerate() {
+                let (ys, ky) = svisle[pas * 8 + j];
+                for (x, bod) in mez.iter_mut().enumerate() {
+                    *bod = interpoluj(ys.map(|y| data[y * sw + x].map(f32::from)), ky);
+                }
+                for (bod, &(xs, kx)) in radek.iter_mut().zip(&vodorovne) {
+                    *bod = interpoluj(xs.map(|x| mez[x]), kx).map(|v| v.round() as u16);
+                }
+            }
+        },
+    );
+}
+
+#[test]
+fn prevzorkovani() {
+    let mut ven = Vec::new();
+    zvetsi(&[[43210; 4]; 6], 3, 2, 19, 13, &mut ven);
+    assert_eq!(ven, vec![[43210; 4]; 19 * 13]);
+    let data = [[100; 4], [200; 4], [60000; 4], [60100; 4]];
+    zvetsi(&data, 4, 1, 31, 7, &mut ven);
+    assert_eq!(ven.len(), 31 * 7);
+    for radek in ven.as_chunks::<31>().0 {
+        assert_eq!(radek[0], data[0]);
+        assert_eq!(radek[30], data[3]);
+        assert!(radek.windows(2).all(|p| p[0][0] <= p[1][0]));
+    }
+}
+
 fn ramecek(o: Vystup, w: u32, h: u32) -> Vystup {
     if (o.sirka, o.vyska) == (w, h) {
         return o;
@@ -542,6 +640,14 @@ impl Prace {
 
         let (w, h) =
             velikost(p, prvni, &n).ok_or(jadro::t!("Neplatné rozměry.", "Invalid dimensions."))?;
+        let (a, b) = vyrez(p, prvni).unwrap();
+        let zvetseni = w.max(h) as f32 > a.max(b).round();
+        let (rw, rh) = if zvetseni {
+            (a.round().max(1.) as u32, b.round().max(1.) as u32)
+        } else {
+            (w, h)
+        };
+        let zvetseny = Mutex::new(Vec::new());
         misto(slozka, pocet, w, h, n.format)?;
         let tmp = tempfile::Builder::new()
             .prefix(PREDPONA)
@@ -567,17 +673,21 @@ impl Prace {
                 Davka::nova(i, s.zdroje().iter().map(|f| (f.meta.sirka, f.meta.vyska)))
             })
             .collect();
-        let zapisovacu = if film.is_some() || jeden.is_some() {
+        let zapisovacu = if zvetseni || film.is_some() || jeden.is_some() {
             1
         } else {
             3
         };
         let film = Mutex::new(film);
+        let mut fronty = fronty(rw as u64 * rh as u64 * 8, delka, zapisovacu);
+        if zvetseni {
+            fronty.zdroje = fronty.zdroje.saturating_sub(w as u64 * h as u64 * 8);
+        }
         self.postup(0, pocet, jadro::t!("Export snímků", "Exporting frames"));
         let mut nahrady = proud(
             &plan,
             delka,
-            fronty(w as u64 * h as u64 * 8, delka, zapisovacu),
+            fronty,
             || self.over(),
             |i, k| {
                 let cesta = &p.snimky[i].zdroje()[k].cesta;
@@ -594,13 +704,13 @@ impl Prace {
                 self.over()?;
                 let mut q = v.param(&self.s, i, Rezim::Po, None);
                 if let Some((a, b)) = vyrez(p, i) {
-                    q.max_strana = Some(delsi_strana(a, b, w, h));
+                    q.max_strana = Some(delsi_strana(a, b, rw, rh));
                 }
                 self.over()?;
                 let o = self.s.0.motor.vykresli(&z, &q)?;
                 drop(z);
                 self.over()?;
-                Ok(ramecek(o, w, h))
+                Ok(ramecek(o, rw, rh))
             },
             |j, data| {
                 if !zapis.contains(&j) {
@@ -608,6 +718,29 @@ impl Prace {
                 }
                 let j = j - zapis.start;
                 self.postup(j, pocet, jadro::t!("Export snímků", "Exporting frames"));
+                let mut pamet;
+                let data = if zvetseni {
+                    pamet = zam(&zvetseny);
+                    let chybi = (w as usize * h as usize).saturating_sub(pamet.len());
+                    pamet.try_reserve_exact(chybi).map_err(|_| {
+                        jadro::t!(
+                            "Na zvětšený snímek není dost paměti.",
+                            "There isn’t enough memory for the enlarged frame."
+                        )
+                    })?;
+                    zvetsi(
+                        data,
+                        rw as usize,
+                        rh as usize,
+                        w as usize,
+                        h as usize,
+                        &mut pamet,
+                    );
+                    self.over()?;
+                    pamet.as_slice()
+                } else {
+                    data
+                };
                 if video(n.format) {
                     return zam(&film)
                         .as_mut()
@@ -627,6 +760,7 @@ impl Prace {
                 uloz(&soubor, n.format, w, h, data, n.kvalita)
             },
         )?;
+        drop(zvetseny);
         self.over()?;
         self.postup(
             pocet,

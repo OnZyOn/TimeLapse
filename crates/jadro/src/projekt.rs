@@ -83,6 +83,7 @@ pub enum Rozliseni {
     FullHd,
     K4,
     K8,
+    K16,
     Puvodni,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

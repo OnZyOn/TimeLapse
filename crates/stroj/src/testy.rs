@@ -90,7 +90,7 @@ fn velikosti_a_klice() {
     p.geometrie.orez = [0., 0., 1., 0.5];
     assert_eq!(export::rozmery(&p, &p.export), Some((3840, 2880)));
     p.export.rozliseni = Rozliseni::K8;
-    assert_eq!(export::rozmery(&p, &p.export), Some((4000, 3000)));
+    assert_eq!(export::rozmery(&p, &p.export), Some((7680, 5760)));
     assert_eq!(
         uloha_deflicker::klice(&[0., 1., 2., 3., 2., 1., 0.], 3),
         [0, 3, 6]
@@ -165,6 +165,8 @@ fn tok_a_video() {
     let (_, jpg) = s.podklady(true).unwrap();
     assert_eq!(jpg.len(), 6);
     assert!(jpg.iter().all(|(_, b)| b.starts_with(&[255, 216])));
+    p.export.rozliseni = Rozliseni::Puvodni;
+    s.nastav(&p);
     let cil = c.join("výsledek.mp4");
     if apple::umi(Format::H264, 320, 180) {
         s.exportuj(cil.clone(), None);
@@ -175,6 +177,7 @@ fn tok_a_video() {
         eprintln!("Přeskakuji zkoušku H.264.")
     }
     p.export.format = Format::Jpg;
+    p.export.rozliseni = Rozliseni::Puvodni;
     s.nastav(&p);
     let cil = c.join("výstup");
     s.exportuj(cil.clone(), None);
@@ -203,6 +206,7 @@ fn preruseni_a_vymena() {
     let f = fotky(c, 20);
     let mut p = projekt(f.clone());
     p.export.format = Format::Jpg;
+    p.export.rozliseni = Rozliseni::Puvodni;
     s.nastav(&p);
     s.deflickeruj();
     for n in 1..=2 {
@@ -314,4 +318,22 @@ fn pruchody_bez_gpu() {
         uloha_deflicker::vypocet(&p, mer, || Err(Chyba::Zruseno), |_, _, _| {}),
         Err(Chyba::Zruseno)
     ))
+}
+
+#[test]
+#[ignore = "Vyžaduje GPU a kodér ProRes s podporou 16K"]
+fn export_16k_prores() {
+    let c = slozka();
+    let s = stroj(c.path()).expect("GPU pro export 16K");
+    let mut p = projekt(fotky(c.path(), 2));
+    p.export.rozliseni = Rozliseni::K16;
+    p.export.format = Format::ProRes422Hq;
+    p.export.rozmazani = 2;
+    s.nastav(&p);
+    let cil = c.path().join("16K.mov");
+    s.exportuj(cil.clone(), None);
+    let vysledek = udalost(&s);
+    assert!(matches!(vysledek, Udalost::Exportovano(..)), "{vysledek:?}");
+    let v = apple::info_videa(&cil).unwrap();
+    assert_eq!((v.sirka, v.vyska, v.snimku), (15360, 8640, 2));
 }
