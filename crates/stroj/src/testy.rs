@@ -89,6 +89,12 @@ fn velikosti_a_klice() {
     p.geometrie.ctvrtky = 1;
     p.geometrie.orez = [0., 0., 1., 0.5];
     assert_eq!(export::rozmery(&p, &p.export), Some((3840, 2880)));
+    p.geometrie.orez = [0., 0., 0.25, 0.25];
+    for r in [Rozliseni::FullHd, Rozliseni::K4] {
+        p.export.rozliseni = r;
+        assert_eq!(export::rozmery(&p, &p.export), Some((1000, 1500)));
+    }
+    p.geometrie.orez = [0., 0., 1., 0.5];
     p.export.rozliseni = Rozliseni::K8;
     assert_eq!(export::rozmery(&p, &p.export), Some((7680, 5760)));
     assert_eq!(

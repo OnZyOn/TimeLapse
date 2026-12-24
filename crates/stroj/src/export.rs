@@ -118,6 +118,10 @@ fn velikost(p: &Projekt, i: usize, n: &NastaveniExportu) -> Option<(u32, u32)> {
         Rozliseni::Puvodni => w.max(h),
     };
     let k = limit / w.max(h);
+    let k = match n.rozliseni {
+        Rozliseni::FullHd | Rozliseni::K4 => k.min(1.),
+        _ => k,
+    };
     let strana = |x: f32| {
         let a = (x * k).round().max(1.) as u32;
         if video(n.format) { a & !1 } else { a }
@@ -679,11 +683,10 @@ impl Prace {
             3
         };
         let film = Mutex::new(film);
-        let mut fronty = fronty(rw as u64 * rh as u64 * 8, delka, zapisovacu);
-        if zvetseni {
-            fronty.zdroje = fronty.zdroje.saturating_sub(w as u64 * h as u64 * 8);
-        }
+        let rezerva = pamet_zapisu(n.format, w as u64 * h as u64, zvetseni);
+        let fronty = fronty(rw as u64 * rh as u64 * 8, delka, zapisovacu, rezerva);
         self.postup(0, pocet, jadro::t!("Export snímků", "Exporting frames"));
+        let zrno = delka > 1 && p.klice.values().any(|u| u.detail.zrno > 0.);
         let mut nahrady = proud(
             &plan,
             delka,
@@ -703,6 +706,7 @@ impl Prace {
                 drop(o);
                 self.over()?;
                 let mut q = v.param(&self.s, i, Rezim::Po, None);
+                q.bez_zrna = delka > 1;
                 if let Some((a, b)) = vyrez(p, i) {
                     q.max_strana = Some(delsi_strana(a, b, rw, rh));
                 }
@@ -712,10 +716,22 @@ impl Prace {
                 self.over()?;
                 Ok(ramecek(o, rw, rh))
             },
-            |j, data| {
+            |j, mut snimek| {
                 if !zapis.contains(&j) {
                     return Ok(());
                 }
+                if zrno {
+                    let i = plan[j].i;
+                    let d = p.upravy(i).detail;
+                    if d.zrno > 0. {
+                        Arc::make_mut(&mut snimek)
+                            .data
+                            .par_chunks_mut(rw as usize)
+                            .enumerate()
+                            .for_each(|(y, radek)| obraz::zrno_radku(radek, y, rh, &d, i as u32));
+                    }
+                }
+                let data = snimek.data.as_slice();
                 let j = j - zapis.start;
                 self.postup(j, pocet, jadro::t!("Export snímků", "Exporting frames"));
                 let mut pamet;
@@ -841,13 +857,26 @@ struct Fronty {
     kapacita: usize,
     zdroje: u64,
 }
-fn fronty(bajty: u64, delka: usize, pocet: usize) -> Fronty {
+fn pamet_zapisu(format: Format, pixelu: u64, zvetseni: bool) -> u64 {
+    // Tři snímky kodéru a případně zvětšený RGBA16.
+    let dvojice = match format {
+        Format::ProRes422Hq => 8,
+        Format::Hevc10 => 6,
+        Format::H264 => 3,
+        _ => 0,
+    };
+    pixelu.saturating_mul(3 * dvojice + if zvetseni { 16 } else { 0 }) / 2
+}
+
+fn fronty(bajty: u64, delka: usize, pocet: usize, rezerva: u64) -> Fronty {
     let velky = bajty > 100_000_000;
     let zapisovacu = if velky { 1 } else { pocet };
     let kapacita = if velky { 0 } else { 2 };
     // Okno, vykreslování, průměr, čekající a právě zapisované snímky.
     let vystupy = delka + 2 + kapacita + zapisovacu;
-    let zbyva = rozpocet().saturating_sub(bajty.saturating_mul(vystupy as u64));
+    let zbyva = rozpocet()
+        .saturating_sub(rezerva)
+        .saturating_sub(bajty.saturating_mul(vystupy as u64));
     Fronty {
         zapisovacu,
         kapacita,
@@ -860,10 +889,14 @@ fn fronty(bajty: u64, delka: usize, pocet: usize) -> Fronty {
 }
 #[test]
 fn pamet_vystupu() {
-    let a = fronty(10_000_000, 1, 3);
-    let b = fronty(10_000_000, 9, 3);
+    let a = fronty(10_000_000, 1, 3, 0);
+    let rezerva = pamet_zapisu(Format::ProRes422Hq, 10_000_000, true);
+    assert_eq!(rezerva, 200_000_000);
+    assert_eq!(a.zdroje - fronty(10_000_000, 1, 3, rezerva).zdroje, rezerva);
+    assert_eq!(pamet_zapisu(Format::Tiff16, 10_000_000, false), 0);
+    let b = fronty(10_000_000, 9, 3, 0);
     assert_eq!(a.zdroje - b.zdroje, 80_000_000);
-    let c = fronty(100_000_001, 9, 3);
+    let c = fronty(100_000_001, 9, 3, 0);
     assert_eq!((c.zapisovacu, c.kapacita), (1, 0));
     assert!(c.zdroje <= 200_000_002);
 }
@@ -924,7 +957,7 @@ fn proud(
     cti: impl Fn(usize, usize) -> Vysledek<Vysledek<Obraz>> + Sync,
     sluc: impl Fn(usize, Vec<Obraz>) -> Vysledek<Obraz> + Sync,
     vykresli: impl Fn(usize, Obraz) -> Vysledek<Vystup> + Sync,
-    zapis: impl Fn(usize, &[[u16; 4]]) -> Vysledek<()> + Sync,
+    zapis: impl Fn(usize, Arc<Vystup>) -> Vysledek<()> + Sync,
 ) -> Vysledek<Vec<usize>> {
     let stav = StavProudu::default();
     let kontrola = || {
@@ -953,7 +986,7 @@ fn proud(
                         let dalsi = zam(&rx).recv();
                         let Ok((j, o)) = dalsi else { return Ok(()) };
                         kontrola()?;
-                        zapis(j, &o.data)?;
+                        zapis(j, o)?;
                     }
                 })
             });
@@ -1185,7 +1218,7 @@ mod testy_proudu {
         proud(
             &plan,
             1,
-            fronty(8, 1, 1),
+            fronty(8, 1, 1, 0),
             || {
                 if stop.load(Relaxed) {
                     Err(Chyba::Zruseno)
@@ -1215,7 +1248,7 @@ mod testy_proudu {
                     data: vec![[o.rgb(0, 0)[0] as u16; 4]],
                 })
             },
-            |i, data| zapis(i, data[0][0]),
+            |i, data| zapis(i, data.data[0][0]),
         )
     }
     #[test]
@@ -1298,7 +1331,7 @@ mod testy_proudu {
         proud(
             &plan,
             3,
-            fronty(8, 3, 3),
+            fronty(8, 3, 3, 0),
             || Ok(()),
             |i, k| {
                 assert_eq!(k, 0);
@@ -1313,7 +1346,7 @@ mod testy_proudu {
                 })
             },
             |i, p| {
-                assert!(zam(&data)[i].replace(p[0][0]).is_none());
+                assert!(zam(&data)[i].replace(p.data[0][0]).is_none());
                 Ok(())
             },
         )
@@ -1336,7 +1369,7 @@ mod testy_proudu {
             proud(
                 &plan,
                 5,
-                fronty(8, 5, 3),
+                fronty(8, 5, 3, 0),
                 || Ok(()),
                 |_, _| Ok(Ok(Obraz::z_funkce(1, 1, |_, _| [0.; 3]))),
                 |_, mut fotky| Ok(fotky.remove(0)),

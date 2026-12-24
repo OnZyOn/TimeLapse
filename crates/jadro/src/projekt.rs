@@ -233,7 +233,7 @@ impl Projekt {
         for s in &mut p.skvrny {
             crate::upravy::omez_bod(&mut s.cil);
             crate::upravy::omez_bod(&mut s.zdroj);
-            s.polomer = crate::upravy::polomer(s.polomer);
+            s.polomer = crate::upravy::polomer_skvrny(s.polomer);
         }
         if p.korekce.len() != n {
             p.korekce.clear();
@@ -455,8 +455,12 @@ mod tests {
             };
             65
         ];
+        p.skvrny[1].polomer = 0.002;
+        p.skvrny[2].polomer = 1.;
         p.uloz(&s).unwrap();
         let q = Projekt::otevri(&s).unwrap();
+        assert_eq!(q.skvrny[1].polomer, 0.002);
+        assert_eq!(q.skvrny[2].polomer, 0.05);
         assert_eq!(
             (
                 q.verze,
@@ -464,7 +468,7 @@ mod tests {
                 q.skvrny[0].cil[0],
                 q.skvrny[0].polomer
             ),
-            (2, 64, 2., 0.005)
+            (2, 64, 2., 0.001)
         );
         assert_eq!(std::fs::read_dir(&s).unwrap().count(), 1);
     }

@@ -512,6 +512,17 @@ fn pokrocile(m: &Motor) {
     let zrno = obraz(&p);
     assert_ne!(zrno, vzor);
     assert_eq!(zrno, obraz(&p));
+    let mut cpu = vzor.clone();
+    for (y, radek) in cpu.chunks_mut(101).enumerate() {
+        zrno_radku(radek, y, 101, &p.upravy.detail, p.zrno_semeno);
+    }
+    // CPU dostává už zaokrouhlené sRGB. GPU zaokrouhlí až po přidání zrna.
+    let odchylka: u64 = cpu
+        .iter()
+        .zip(&zrno)
+        .map(|(a, b)| u64::from(a[0].abs_diff(b[0])))
+        .sum();
+    assert!(odchylka < 5 * cpu.len() as u64);
     p.upravy.detail.velikost_zrna = 95.;
     assert_ne!(zrno, obraz(&p));
     p.upravy.detail.velikost_zrna = 25.;

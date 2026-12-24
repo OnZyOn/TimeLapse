@@ -530,7 +530,8 @@ impl Aplikace {
                     format: Format::Tiff16,
                     ..e.clone()
                 };
-                if let Some((a, b)) = self.stroj.rozmery_exportu(&puvodni)
+                if matches!(e.rozliseni, Rozliseni::K8 | Rozliseni::K16)
+                    && let Some((a, b)) = self.stroj.rozmery_exportu(&puvodni)
                     && w.max(h) > a.max(b)
                 {
                     ui.label(jadro::tf!(
