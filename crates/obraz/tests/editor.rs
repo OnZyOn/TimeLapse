@@ -440,6 +440,77 @@ fn raw_na_gpu(m: &Motor) {
     assert!(m.vykresli_linearne(&z, &p).unwrap().jas(0, 0) > 0.99);
 }
 
+fn stabilizace(m: &Motor) {
+    let (w, h) = (480, 320);
+    let rozmer = [w as f32, h as f32];
+    let motiv = |[u, v]: [f32; 2]| {
+        [
+            0.3 + 0.2 * (u * 11.).sin(),
+            0.4 + 0.3 * (v * 9.).cos(),
+            0.5 + 0.2 * ((u + v) * 7.).sin(),
+        ]
+    };
+    let stred =
+        |x: u32, y: u32, w: u32, h: u32| [(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32];
+    let zdroj = m.nahraj(&Obraz::z_funkce(w, h, |x, y| motiv(stred(x, y, w, h))));
+    let mut p = Parametry::default();
+    let puvodni = m.vykresli_linearne(&zdroj, &p).unwrap();
+    p.zobrazeni = Some(jadro::Zobrazeni::default());
+    let jednotkove = m.vykresli_linearne(&zdroj, &p).unwrap();
+    for (a, b) in puvodni.data.iter().zip(&jednotkove.data) {
+        for k in 0..3 {
+            assert!((f32::from(a[k]) - f32::from(b[k])).abs() < 0.002);
+        }
+    }
+
+    let z = jadro::Zobrazeni {
+        matice: jadro::Poza::ze_slozek([0.08, -0.06, 5f64.to_radians(), 0.]).matice(0.7),
+        k: -0.08,
+    };
+    p.zobrazeni = Some(z);
+    for (max_strana, geometrie) in [
+        (None, jadro::Geometrie::default()),
+        (Some(120), jadro::Geometrie::default()),
+        (
+            None,
+            jadro::Geometrie {
+                orez: [0.12, 0.2, 0.94, 0.8],
+                narovnani: 13.,
+                ctvrtky: 1,
+            },
+        ),
+    ] {
+        p.max_strana = max_strana;
+        p.geometrie = geometrie;
+        let obraz = m.vykresli_linearne(&zdroj, &p).unwrap();
+        for (i, skutecne) in obraz.data.iter().enumerate() {
+            let (x, y) = (i as u32 % obraz.sirka, i as u32 / obraz.sirka);
+            let uv = stred(x, y, obraz.sirka, obraz.vyska);
+            let bod = if p.geometrie.ctvrtky == 0 {
+                let r = f64::from(rozmer[0]).hypot(f64::from(rozmer[1])) * 0.5;
+                let b =
+                    std::array::from_fn(|k| (f64::from(uv[k]) - 0.5) * f64::from(rozmer[k]) / r);
+                let b = z.na_fotku(b);
+                std::array::from_fn(|k| (0.5 + b[k] * r / f64::from(rozmer[k])) as f32)
+            } else {
+                z.na_podil(rozmer, jadro::na_zdroj(&p.geometrie, rozmer, uv))
+            };
+            let ocekavane = motiv(std::array::from_fn(|k| {
+                let okraj = 0.5 / rozmer[k];
+                bod[k].clamp(okraj, 1. - okraj)
+            }));
+            for k in 0..3 {
+                assert!(
+                    (f32::from(skutecne[k]) - ocekavane[k]).abs() < 0.01,
+                    "({x}, {y}), {k}: {:?} != {}",
+                    skutecne[k],
+                    ocekavane[k]
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn editor_na_gpu() {
     let m = match Motor::samostatny() {
@@ -454,6 +525,7 @@ fn editor_na_gpu() {
     raw_na_gpu(&m);
     neutralita(&m);
     geometrie(&m);
+    stabilizace(&m);
     shoda(&m);
     smer(&m);
     odolnost(&m);

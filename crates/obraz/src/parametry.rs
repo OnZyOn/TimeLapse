@@ -26,7 +26,8 @@ pub struct Vystup {
 
 const MASKY: usize = 32;
 const SKVRNY: usize = MASKY + 2 * jadro::MASEK * 6;
-pub(crate) type Blok = [[f32; 4]; SKVRNY + 2 * jadro::SKVRN];
+const ZOBRAZENI: usize = SKVRNY + 2 * jadro::SKVRN;
+pub(crate) type Blok = [[f32; 4]; ZOBRAZENI + 4];
 impl Parametry {
     pub(crate) fn blok(&self, w: u32, h: u32) -> Vysledek<([u32; 2], Blok)> {
         let g = &self.geometrie;
@@ -172,6 +173,23 @@ impl Parametry {
             p[j] = [v.cil[0] * w, v.cil[1] * h, v.zdroj[0] * w, v.zdroj[1] * h];
             p[j + 1][0] = v.polomer * delka;
         }
+        if let Some(z) = self.zobrazeni {
+            let k = z.k as f32;
+            let matice = z.matice.map(|radek| radek.map(|v| v as f32));
+            if !k.is_finite() || matice.iter().flatten().any(|v| !v.is_finite()) {
+                return Err(jadro::t!(
+                    "Neplatné zobrazení stabilizace.",
+                    "Invalid stabilization transform."
+                )
+                .into());
+            }
+            p[ZOBRAZENI] = [1., k, w.hypot(h) * 0.5, 0.];
+            for (i, [a, b, c]) in matice.into_iter().enumerate() {
+                p[ZOBRAZENI + 1 + i] = [a, b, c, 0.];
+            }
+            p[ZOBRAZENI + 1][3] = c * ox + s * oy;
+            p[ZOBRAZENI + 2][3] = -s * ox + c * oy;
+        }
         Ok(([m as u32, n as u32], p))
     }
 }
@@ -211,6 +229,92 @@ mod testy {
             (stride, n.get() as usize),
             (16, std::mem::size_of::<Blok>() / 16)
         );
+    }
+    #[test]
+    fn blok_zobrazeni() {
+        let mut p = Parametry::default();
+        let ([w, h], puvodni) = p.blok(800, 600).unwrap();
+        assert_eq!([w, h], [800, 600]);
+        assert_eq!(ZOBRAZENI, 232);
+        assert_eq!(puvodni[0], [1., 0., 0., 1.]);
+        assert_eq!(puvodni[1], [0., 0., 800., 600.]);
+        assert_eq!(puvodni[9], [1., 1., 1., 0.]);
+        assert_eq!(puvodni[21], [800., 600., 0., 0.]);
+        assert_eq!(puvodni[ZOBRAZENI..], [[0.; 4]; 4]);
+
+        let z = jadro::Zobrazeni {
+            matice: [[1., 0.25, 0.125], [-0.25, 1., -0.125], [0.5, 0.25, 1.]],
+            k: -0.125,
+        };
+        p.zobrazeni = Some(z);
+        let (_, blok) = p.blok(800, 600).unwrap();
+        assert_eq!(blok[..ZOBRAZENI], puvodni[..ZOBRAZENI]);
+        assert_eq!(
+            blok[ZOBRAZENI..],
+            [
+                [1., -0.125, 500., 0.],
+                [1., 0.25, 0.125, -400.],
+                [-0.25, 1., -0.125, -300.],
+                [0.5, 0.25, 1., 0.],
+            ]
+        );
+        p.zobrazeni = Some(jadro::Zobrazeni { k: f64::NAN, ..z });
+        assert!(p.blok(800, 600).is_err());
+        let mut z = z;
+        z.matice[2][1] = f64::INFINITY;
+        p.zobrazeni = Some(z);
+        assert!(p.blok(800, 600).is_err());
+    }
+    #[test]
+    fn presnost_zobrazeni() {
+        let z = jadro::Zobrazeni {
+            matice: jadro::Poza::ze_slozek([0.08, -0.06, 5f64.to_radians(), 0.]).matice(0.7),
+            k: -0.08,
+        };
+        let p = Parametry {
+            geometrie: Geometrie {
+                orez: [0.07, 0.11, 0.95, 0.88],
+                ctvrtky: 1,
+                narovnani: 13.,
+            },
+            zobrazeni: Some(z),
+            ..Default::default()
+        };
+        for w in [8192, 16384] {
+            let h = w * 3 / 4;
+            let rozmer = [w as f32, h as f32];
+            let ([m, n], b) = p.blok(w, h).unwrap();
+            let [_, k, r, _] = b[ZOBRAZENI];
+            for i in 0..=32 {
+                for j in 0..=32 {
+                    let uv = [
+                        (m - 1) as f32 * i as f32 / 32. + 0.5,
+                        (n - 1) as f32 * j as f32 / 32. + 0.5,
+                    ];
+                    let [x, y] = [0, 1].map(|c| {
+                        (b[ZOBRAZENI + 1 + c][3] + uv[0] * b[0][c] + uv[1] * b[0][c + 2]) / r
+                    });
+                    let [a, d, w] = [1, 2, 3].map(|i| {
+                        let [a, d, e, _] = b[ZOBRAZENI + i];
+                        a * x + d * y + e
+                    });
+                    let (x, y) = (a / w, d / w);
+                    let f = 1. + k * (x * x + y * y);
+                    let skutecne = [x, y].map(|v| v * f * r);
+                    let podil =
+                        na_zdroj(&p.geometrie, rozmer, [uv[0] / m as f32, uv[1] / n as f32]);
+                    let r64 = f64::from(rozmer[0]).hypot(f64::from(rozmer[1])) * 0.5;
+                    let ocekavane = z.na_fotku(
+                        [0, 1].map(|c| (f64::from(podil[c]) - 0.5) * f64::from(rozmer[c]) / r64),
+                    );
+                    let [dx, dy] = [0, 1].map(|c| {
+                        f64::from(skutecne[c] + rozmer[c] * 0.5 - 0.5)
+                            - (ocekavane[c] * r64 + f64::from(rozmer[c]) * 0.5 - 0.5)
+                    });
+                    assert!(dx.hypot(dy) < 0.05, "{dx}, {dy}");
+                }
+            }
+        }
     }
     #[test]
     fn masky_a_skvrny_v_pracovnim_rozliseni() {

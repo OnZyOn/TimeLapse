@@ -1,5 +1,5 @@
 // Rozložení parametrů odpovídá Parametry::blok.
-@group(0) @binding(0) var<uniform> p: array<vec4f,232>;
+@group(0) @binding(0) var<uniform> p: array<vec4f,236>;
 @group(0) @binding(1) var zdroj: texture_2d<f32>;
 @group(0) @binding(2) var cil: texture_storage_2d<rgba16float,write>;
 @group(0) @binding(3) var filtr: sampler;
@@ -90,8 +90,7 @@ fn jadro(t:f32)->f32 {
     let x=min(abs(t),2.);
     return select(2.+x*(-4.+x*(2.5-0.5*x)),1.+x*x*(1.5*x-2.5),x<1.);
 }
-fn prevzorkuj(q:vec2f)->vec3f {
-    let m=p[9];
+fn prevzorkuj(q:vec2f,m:vec4f)->vec3f {
     if all(m.xy==vec2f(1)) && all(abs(q-round(q))<vec2f(0.0001)){return cti(vec2i(round(q)));}
     let s=max(vec2f(1),m.xy);
     let plocha=max(s.x,s.y)>4.;
@@ -119,11 +118,65 @@ fn prevzorkuj(q:vec2f)->vec3f {
     }
     return suma/max(vaha,0.00001);
 }
+fn stabilizovany_vzorek(uv:vec2f)->vec3f {
+    let r=p[232].z;
+    let k=p[232].y;
+    let b=(vec2f(p[233].w,p[234].w)+uv.x*p[0].xy+uv.y*p[0].zw)/r;
+    let a=p[233].xyz;
+    let d=p[234].xyz;
+    let e=p[235].xyz;
+    let bod=vec3f(b,1);
+    let w=dot(e,bod);
+    let kraj=vec2f(textureDimensions(zdroj))-1.;
+    if !(w>0.000001) {
+        return cti(vec2i(kraj));
+    }
+    let h=vec2f(dot(a,bod),dot(d,bod))/w;
+    let faktor=1.+k*dot(h,h);
+    let q=h*faktor*r+p[21].xy*0.5-0.5;
+    // Při přetečení nesmí NaN vstoupit do výpočtu podpory filtru.
+    if any((bitcast<vec2u>(q)&vec2u(0x7fffffffu))>vec2u(0x7f800000u)) {
+        return cti(vec2i(kraj));
+    }
+
+    // Řetězové pravidlo pro homografii a radiální zkreslení.
+    // Poloměr se v derivaci vykrátí při převodu zpět na pixely.
+    let j=mat2x2f(vec2f(a.x,d.x)-h*e.x,vec2f(a.y,d.y)-h*e.y);
+    let x=j*p[0].xy/w;
+    let y=j*p[0].zw/w;
+    let dx=faktor*x+(2.*k*dot(h,x))*h;
+    let dy=faktor*y+(2.*k*dot(h,y))*h;
+    let q_omezene=clamp(q,vec2f(0),kraj);
+    let mez=max(p[21].x,p[21].y);
+    if !all(abs(vec4f(dx,dy))<=vec4f(mez)) {
+        return cti(vec2i(round(q_omezene)));
+    }
+
+    // Hlavní osy stopy jsou vlastní vektory J*J^T.
+    let u=vec2f(dx.x,dy.x);
+    let v=vec2f(dx.y,dy.y);
+    let rozdil=dot(u,u)-dot(v,v);
+    let smes=2.*dot(u,v);
+    var osa=vec2f(1,0);
+    if rozdil!=0. || smes!=0. {
+        let uhel=0.5*atan2(smes,rozdil);
+        osa=vec2f(cos(uhel),sin(uhel));
+    }
+    let kolmice=vec2f(-osa.y,osa.x);
+    let meritko=vec2f(length(vec2f(dot(osa,dx),dot(osa,dy))),
+                      length(vec2f(dot(kolmice,dx),dot(kolmice,dy))));
+    return prevzorkuj(q_omezene,vec4f(meritko,osa.x,-osa.y));
+}
 @compute @workgroup_size(8,8)
 fn geometrie(@builtin(global_invocation_id) id:vec3u){
     if any(id.xy>=vec2u(p[1].zw)){return;}
     let uv=vec2f(id.xy)+0.5;
-    var a=prevzorkuj(p[1].xy+uv.x*p[0].xy+uv.y*p[0].zw-0.5);
+    var a:vec3f;
+    if p[232].x!=0. {
+        a=stabilizovany_vzorek(uv);
+    }else{
+        a=prevzorkuj(p[1].xy+uv.x*p[0].xy+uv.y*p[0].zw-0.5,p[9]);
+    }
     if any(p[3].rgb!=vec3f(1)){
         a=vyvaz(a,p[3].rgb);
     }
