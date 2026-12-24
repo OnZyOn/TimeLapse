@@ -5,6 +5,7 @@
 //! Ukládá se naměřená dráha. Vyhlazení, síla i přiblížení se z ní dopočítají ihned.
 use crate::{Geometrie, Projekt};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum RezimStabilizace {
@@ -259,21 +260,27 @@ impl Stabilizace {
         m(&mut self.zkresleni, -100., 100., 0.);
     }
 
-    fn cil(&self, pozy: &[Poza], strihy: &[usize]) -> Vec<[f64; 4]> {
+    fn cil(
+        &self,
+        pozy: &[Poza],
+        pouzit: &[bool],
+        strihy: impl Iterator<Item = usize>,
+    ) -> Vec<[f64; 4]> {
         let mut ven = Vec::with_capacity(pozy.len());
-        let mut meze: Vec<_> = strihy
-            .iter()
-            .copied()
-            .filter(|&i| i > 0 && i < pozy.len())
-            .collect();
+        let mut meze: Vec<_> = strihy.filter(|&i| i > 0 && i < pozy.len()).collect();
         meze.push(0);
         meze.push(pozy.len());
         meze.sort_unstable();
         meze.dedup();
         for m in meze.windows(2) {
             let usek = &pozy[m[0]..m[1]];
+            let indexy: Vec<_> = (m[0]..m[1]).filter(|&i| pouzit[i]).collect();
+            if indexy.is_empty() {
+                ven.extend(usek.iter().map(Poza::slozky));
+                continue;
+            }
             let slozky: [Vec<f64>; 4] =
-                std::array::from_fn(|c| usek.iter().map(|p| p.slozky()[c]).collect());
+                std::array::from_fn(|c| indexy.iter().map(|&i| pozy[i].slozky()[c]).collect());
             let hotove = slozky.map(|s| match self.rezim {
                 RezimStabilizace::Plynule => vyhlad(&s, self.plynulost.into()),
                 // Střed rozsahu potřebuje nejmenší přiblížení.
@@ -284,30 +291,93 @@ impl Stabilizace {
                     vec![(a + b) / 2.; s.len()]
                 }
             });
-            ven.extend((0..usek.len()).map(|i| std::array::from_fn(|c| hotove[c][i])));
+            let bod = |i| std::array::from_fn(|c| hotove[c][i]);
+            ven.resize(indexy[0] + 1, bod(0));
+            for (j, par) in indexy.windows(2).enumerate() {
+                let [a, b] = [par[0], par[1]];
+                let (od, do_) = (bod(j), bod(j + 1));
+                for i in a + 1..b {
+                    let t = (i - a) as f64 / (b - a) as f64;
+                    ven.push(std::array::from_fn(|c| od[c] + t * (do_[c] - od[c])));
+                }
+                ven.push(do_);
+            }
+            ven.resize(m[1], bod(indexy.len() - 1));
         }
         ven
     }
 
     /// `rozmer` je velikost fotografie, `strihy` začátky nezávislých částí.
     pub fn plan(&self, rozmer: [f32; 2], g: &Geometrie, strihy: &[usize]) -> Option<Plan> {
-        let m = self.mereni.as_ref().filter(|m| !m.pozy.is_empty())?;
-        if !self.zapnuto || rozmer.iter().any(|x| !x.is_finite() || *x <= 0.) {
+        let n = self.mereni.as_ref()?.pozy.len();
+        self.plan_snimku(&vec![(rozmer, true); n], g, strihy)
+    }
+
+    fn plan_snimku(
+        &self,
+        snimky: &[([f32; 2], bool)],
+        g: &Geometrie,
+        strihy: &[usize],
+    ) -> Option<Plan> {
+        let m = self.mereni.as_ref()?;
+        let p = m.perspektiva;
+        if !self.zapnuto || !(0. ..=2.).contains(&p) || !snimky.iter().any(|s| s.1) {
             return None;
         }
-        let mut s = self.clone();
+        // Shodná délka měření nestačí: poškozené hodnoty mohou rozbít inverzi.
+        if m.pozy.iter().any(|q| {
+            q.x.abs() > 1e4
+                || q.y.abs() > 1e4
+                || q.natoceni.abs() > 1e4
+                || q.meritko.abs() > 100_f64.ln()
+                || q.slozky().iter().any(|x| !x.is_finite())
+        }) {
+            return None;
+        }
+        let platny = |r: [f32; 2]| r.iter().all(|x| x.is_finite() && *x > 0.);
+        let zalozni = snimky.iter().map(|s| s.0).find(|&r| platny(r))?;
+        let mut pomery = HashMap::new();
+        let mut obvody = Vec::new();
+        let mut posledni = None;
+        let okraje: Vec<_> = snimky
+            .iter()
+            .map(|&(rozmer, _)| {
+                let rozmer = if platny(rozmer) { rozmer } else { zalozni };
+                if let Some((r, okraj)) = posledni
+                    && r == rozmer
+                {
+                    return okraj;
+                }
+                let [w, h] = rozmer.map(f64::from);
+                let pomer = (w / h).to_bits();
+                let index = *pomery.entry(pomer).or_insert_with(|| {
+                    let kraj = obvod(rozmer, g);
+                    let stred =
+                        [0, 1].map(|c| kraj.iter().map(|b| b[c]).sum::<f64>() / kraj.len() as f64);
+                    obvody.push((kraj, stred));
+                    obvody.len() - 1
+                });
+                let r = w.hypot(h) / 2.;
+                // Rezerva bodu a půl pro okolí bikubického filtru.
+                let okraj = (index, [(w / 2. - 1.5) / r, (h / 2. - 1.5) / r]);
+                posledni = Some((rozmer, okraj));
+                okraj
+            })
+            .collect();
+
+        let mut s = Self {
+            mereni: None,
+            ..*self
+        };
         s.omez();
         let k = koeficient(s.zkresleni);
-        let p = m.perspektiva.clamp(0., 2.);
-        let cil = s.cil(&m.pozy, strihy);
+        let pouzit: Vec<_> = snimky.iter().map(|s| s.1).collect();
+        let cil = s.cil(&m.pozy, &pouzit, strihy.iter().chain(&m.strihy).copied());
         let zpet: Vec<_> = m.pozy.iter().map(|q| inverze(&q.matice(p))).collect();
-        let kraj = obvod(rozmer, g);
-        let stred = [0, 1].map(|c| kraj.iter().map(|b| b[c]).sum::<f64>() / kraj.len() as f64);
-        let [w, h] = rozmer.map(f64::from);
-        let r = w.hypot(h) / 2.;
-        // Rezerva bodu a půl pro okolí bikubického filtru.
-        let mez = [(w / 2. - 1.5) / r, (h / 2. - 1.5) / r];
         let matice = |sila: f64| -> Vec<Matice> {
+            if sila == 0. {
+                return vec![JEDNOTKOVA; m.pozy.len()];
+            }
             zpet.iter()
                 .zip(&m.pozy)
                 .zip(&cil)
@@ -318,13 +388,21 @@ impl Stabilizace {
                 })
                 .collect()
         };
+        let pouzite_okraje: Vec<_> = okraje
+            .iter()
+            .zip(&pouzit)
+            .enumerate()
+            .filter_map(|(i, (&okraj, &pouzit))| pouzit.then_some((i, okraj)))
+            .collect();
         let vejde = |m: &[Matice], zoom: f64| {
-            m.iter().all(|m| {
-                kraj.iter().all(|b| {
-                    let b = [0, 1].map(|c| stred[c] + (b[c] - stred[c]) / zoom);
-                    let v = zkresli(zobraz(m, b), k);
-                    v[0].abs() <= mez[0] && v[1].abs() <= mez[1]
-                })
+            let z = 1. / zoom;
+            pouzite_okraje.iter().all(|&(i, (index, mez))| {
+                let (kraj, stred) = &obvody[index];
+                let rohy = kraj.map(|b| {
+                    let b = [0, 1].map(|c| stred[c] + (b[c] - stred[c]) * z);
+                    zobraz(&m[i], b)
+                });
+                vejde_obvod(rohy, mez, k)
             })
         };
         let max = f64::from(s.max_priblizeni);
@@ -332,9 +410,11 @@ impl Stabilizace {
         let mut hotove = matice(sila);
         if !vejde(&hotove, max) {
             let (mut a, mut b) = (0., sila);
-            for _ in 0..12 {
-                let t = (a + b) / 2.;
-                if vejde(&matice(t), max) { a = t } else { b = t }
+            if vejde(&matice(0.), max) {
+                for _ in 0..12 {
+                    let t = (a + b) / 2.;
+                    if vejde(&matice(t), max) { a = t } else { b = t }
+                }
             }
             sila = a;
             hotove = matice(sila);
@@ -345,7 +425,10 @@ impl Stabilizace {
         } else {
             // Samotné narovnání objektivu může chtít víc, než je povolené. Prázdné okraje nikdy.
             while !vejde(&hotove, b) && b < 4. {
-                b *= 1.05;
+                b = (b * 1.05).min(4.);
+            }
+            if !vejde(&hotove, b) {
+                return None;
             }
             for _ in 0..20 {
                 let t = (a + b) / 2.;
@@ -353,17 +436,24 @@ impl Stabilizace {
             }
         }
         let z = 1. / b;
-        let zoom = [
-            [z, 0., stred[0] * (1. - z)],
-            [0., z, stred[1] * (1. - z)],
-            [0., 0., 1.],
-        ];
         Some(Plan {
             zobrazeni: hotove
                 .iter()
-                .map(|m| Zobrazeni {
-                    matice: krat(m, &zoom),
-                    k,
+                .zip(okraje.into_iter().zip(pouzit))
+                .map(|(m, ((index, _), pouzit))| {
+                    let (rohy, stred) = &obvody[index];
+                    let zoom = [
+                        [z, 0., stred[0] * (1. - z)],
+                        [0., z, stred[1] * (1. - z)],
+                        [0., 0., 1.],
+                    ];
+                    let matice = krat(m, &zoom);
+                    if !pouzit
+                        && !vejde_obvod(rohy.map(|b| zobraz(&matice, b)), [f64::INFINITY; 2], k)
+                    {
+                        return Zobrazeni::default();
+                    }
+                    Zobrazeni { matice, k }
                 })
                 .collect(),
             priblizeni: b as f32,
@@ -372,23 +462,70 @@ impl Stabilizace {
     }
 }
 
-/// Obvod výřezu v normalizovaných souřadnicích fotografie před vyrovnáním.
-fn obvod([w, h]: [f32; 2], g: &Geometrie) -> Vec<[f64; 2]> {
-    const N: usize = 16;
+/// Projektivní převod zachová přímé hrany, pokud jsou všechny vrcholy před kamerou.
+fn vejde_obvod(rohy: [[f64; 2]; 4], mez: [f64; 2], k: f64) -> bool {
+    if !rohy
+        .iter()
+        .all(|&[x, y]| x.is_finite() && y.is_finite() && 1. + 3. * k * (x * x + y * y) > 0.)
+    {
+        return false;
+    }
+    let zkreslene = rohy.map(|b| zkresli(b, k));
+    if !zkreslene
+        .iter()
+        .all(|b| b[0].abs() <= mez[0] && b[1].abs() <= mez[1])
+    {
+        return false;
+    }
+    if k == 0. {
+        return true;
+    }
+    for i in 0..4 {
+        let a = rohy[i];
+        let b = rohy[(i + 1) % 4];
+        let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+        let delka2 = dx * dx + dy * dy;
+        let soucin = a[0] * dx + a[1] * dy;
+        // Na hraně je radiální násobek kvadratický. Nejdřív levná horní mez.
+        let t = if k < 0. && delka2 > 0. {
+            (-soucin / delka2).clamp(0., 1.)
+        } else {
+            0.
+        };
+        let r2 = |x: f64, y: f64| x * x + y * y;
+        let horni = if k < 0. {
+            1. + k * r2(a[0] + t * dx, a[1] + t * dy)
+        } else {
+            1. + k * r2(a[0], a[1]).max(r2(b[0], b[1]))
+        };
+        for (c, d) in [dx, dy].into_iter().enumerate() {
+            if a[c].abs().max(b[c].abs()) * horni <= mez[c] {
+                continue;
+            }
+            // Extrémy kubické souřadnice leží v kořenech její derivace.
+            let (u, v, w) = (1. + k * r2(a[0], a[1]), 2. * k * soucin, k * delka2);
+            let (aa, bb, cc) = (3. * d * w, 2. * (a[c] * w + d * v), a[c] * v + d * u);
+            let diskriminant = bb * bb - 4. * aa * cc;
+            if diskriminant < 0. {
+                continue;
+            }
+            let q = -0.5 * (bb + diskriminant.sqrt().copysign(bb));
+            for t in [q / aa, cc / q] {
+                if t > 0. && t < 1. && ((a[c] + d * t) * (u + t * (v + t * w))).abs() > mez[c] {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn obvod([w, h]: [f32; 2], g: &Geometrie) -> [[f64; 2]; 4] {
     let r = w.hypot(h) / 2.;
-    (0..4 * N)
-        .map(|i| {
-            let t = (i % N) as f32 / N as f32;
-            let b = match i / N {
-                0 => [t, 0.],
-                1 => [1., t],
-                2 => [1. - t, 1.],
-                _ => [0., 1. - t],
-            };
-            let [x, y] = crate::na_zdroj(g, [w, h], b);
-            [f64::from((x - 0.5) * w / r), f64::from((y - 0.5) * h / r)]
-        })
-        .collect()
+    [[0., 0.], [1., 0.], [1., 1.], [0., 1.]].map(|b| {
+        let [x, y] = crate::na_zdroj(g, [w, h], b);
+        [f64::from((x - 0.5) * w / r), f64::from((y - 0.5) * h / r)]
+    })
 }
 
 impl Projekt {
@@ -405,12 +542,20 @@ impl Projekt {
         if s.mereni.as_ref()?.pozy.len() != n {
             return None;
         }
-        let m = &self.snimky.iter().find(|s| !s.vynechan)?.hlavni().meta;
-        s.plan(
-            [m.sirka as f32, m.vyska as f32],
-            &self.geometrie,
-            &self.deflicker.strihy,
-        )
+        let snimky: Vec<_> = self
+            .snimky
+            .iter()
+            .map(|s| {
+                let rozmer = if s.fotky.is_empty() {
+                    [0.; 2]
+                } else {
+                    let m = &s.hlavni().meta;
+                    [m.sirka as f32, m.vyska as f32]
+                };
+                (rozmer, !s.vynechan)
+            })
+            .collect();
+        s.plan_snimku(&snimky, &self.geometrie, &self.deflicker.strihy)
     }
 }
 
@@ -494,7 +639,11 @@ mod testy {
         }
         let mut s = stab(pozy, 0.);
         s.rezim = RezimStabilizace::Plynule;
-        let c = s.cil(&s.mereni.as_ref().unwrap().pozy, &[]);
+        let c = s.cil(
+            &s.mereni.as_ref().unwrap().pozy,
+            &[true; 200],
+            std::iter::empty(),
+        );
         for i in 30..170 {
             assert!((c[i + 1][0] - c[i][0] - 0.01).abs() < 0.0005);
             assert!(c[i][2].abs() < 0.003);
@@ -513,5 +662,170 @@ mod testy {
         assert!(p.priblizeni < 1.002);
         s.zapnuto = false;
         assert!(s.plan([4000., 3000.], &g, &[]).is_none());
+    }
+    fn projekt(s: Stabilizace, rozmery: &[[u32; 2]]) -> Projekt {
+        let snimky = rozmery
+            .iter()
+            .map(|&[sirka, vyska]| crate::Snimek {
+                fotky: vec![crate::Fotka {
+                    cesta: Default::default(),
+                    meta: crate::Metadata {
+                        sirka,
+                        vyska,
+                        ..Default::default()
+                    },
+                }],
+                reference: 0,
+                vynechan: false,
+                jen_reference: false,
+            })
+            .collect();
+        let mut p = Projekt::novy("test", snimky);
+        p.stabilizace = Some(s);
+        p
+    }
+
+    #[test]
+    fn vynechany_snimek_neovlivni_plan() {
+        let mut pozy = vec![Poza::default(); 60];
+        pozy[30].x = 0.4;
+        let mut p = projekt(stab(pozy, 0.), &[[4000, 3000]; 60]);
+        p.snimky[30].vynechan = true;
+        for rezim in [RezimStabilizace::Zamknout, RezimStabilizace::Plynule] {
+            p.stabilizace.as_mut().unwrap().rezim = rezim;
+            let plan = p.plan_stabilizace().unwrap();
+            assert_eq!(plan.zobrazeni.len(), 60);
+            assert!(plan.priblizeni < 1.002 && plan.sila == 100., "{rezim:?}");
+            blizko(plan.zobrazeni[30].na_fotku([0., 0.]), [-0.4, 0.], 1e-8);
+        }
+    }
+
+    #[test]
+    fn plynuly_cil_vynechane_body_doplni_mezi_pouzitymi() {
+        let pozy = [20., 0., 10., 2., 4., 20.].map(|x| Poza::ze_slozek([x, 0., 0., 0.]));
+        let s = Stabilizace {
+            rezim: RezimStabilizace::Plynule,
+            ..Default::default()
+        };
+        let c = s.cil(
+            &pozy,
+            &[false, true, false, true, true, false],
+            std::iter::empty(),
+        );
+        for (c, x) in c.iter().zip([0., 0., 1., 2., 4., 4.]) {
+            assert!((c[0] - x).abs() < 1e-8);
+        }
+    }
+
+    #[test]
+    fn odstraneny_strih_zachova_pocatek_mereni() {
+        let mut s = stab(
+            vec![Poza::default(), Poza::ze_slozek([0.4, 0., 0., 0.])],
+            0.,
+        );
+        s.mereni.as_mut().unwrap().strihy = vec![0, 1, usize::MAX];
+        let plan = s.plan([4000., 3000.], &Geometrie::default(), &[]).unwrap();
+        assert!(plan.priblizeni < 1.002 && plan.sila == 100.);
+    }
+
+    #[test]
+    fn kazdy_pomer_stran_ma_vlastni_okraje() {
+        let s = stab(
+            vec![Poza::default(), Poza::ze_slozek([0.1, 0., 0., 0.])],
+            0.,
+        );
+        let p = projekt(s, &[[4000, 1000], [1000, 4000]]);
+        let plan = p.plan_stabilizace().unwrap();
+        let mut bez_rozmeru = p.clone();
+        bez_rozmeru.snimky[0].fotky[0].meta.sirka = 0;
+        let zalozni = bez_rozmeru.plan_stabilizace().unwrap();
+        bez_rozmeru.snimky[0].fotky.clear();
+        assert_eq!(bez_rozmeru.plan_stabilizace().unwrap(), zalozni);
+        bez_rozmeru.snimky[0].fotky = p.snimky[1].fotky.clone();
+        assert_eq!(bez_rozmeru.plan_stabilizace().unwrap(), zalozni);
+        for b in [[0., 0.], [1., 0.], [0., 1.], [1., 1.]] {
+            let v = plan.zobrazeni[1].na_podil([1000., 4000.], b);
+            assert!(v.iter().all(|x| (0. ..=1.).contains(x)), "{v:?}");
+        }
+    }
+
+    #[test]
+    fn silne_zkresleni_nepreklopi_okraj() {
+        let mut s = stab(
+            [-0.4, 0.4]
+                .map(|x| Poza::ze_slozek([x, 0., 0., 0.]))
+                .to_vec(),
+            0.,
+        );
+        s.zkresleni = 100.;
+        let g = Geometrie::default();
+        let plan = s.plan([4000., 3000.], &g, &[]).unwrap();
+        assert!((1. ..=4.).contains(&plan.priblizeni));
+        for z in plan.zobrazeni {
+            for b in obvod([4000., 3000.], &g) {
+                let [x, y] = zobraz(&z.matice, b);
+                assert!(1. + 3. * z.k * (x * x + y * y) > 0.);
+            }
+        }
+    }
+
+    #[test]
+    fn obvod_hlida_vnitrek_hrany_a_body_za_kamerou() {
+        let rohy = [[-0.8, -0.6], [0.8, -0.6], [0.8, 0.6], [-0.8, 0.6]];
+        assert!(!vejde_obvod(rohy, [0.65, 1.], -0.25));
+        let m = [[1., 0., 0.], [0., 1., 0.], [1., 0., 0.]];
+        assert!(!vejde_obvod(rohy.map(|b| zobraz(&m, b)), [2.; 2], 0.));
+    }
+
+    #[test]
+    fn poskozene_mereni_nevraci_neplatne_matice() {
+        for (slozky, perspektiva) in [
+            ([f64::NAN, 0., 0., 0.], 0.),
+            ([0., f64::INFINITY, 0., 0.], 0.),
+            ([1e300, 0., 0., 0.], 0.),
+            ([0., 0., 0., 1000.], 0.),
+            ([0.; 4], f64::NAN),
+            ([0.; 4], 3.),
+        ] {
+            let s = stab(vec![Poza::ze_slozek(slozky)], perspektiva);
+            if let Some(plan) = s.plan([4000., 3000.], &Geometrie::default(), &[]) {
+                assert!(
+                    plan.zobrazeni[0]
+                        .matice
+                        .iter()
+                        .flatten()
+                        .all(|v| v.is_finite())
+                );
+                assert_eq!(plan.zobrazeni[0].na_fotku([0., 0.]), [0., 0.]);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn cas_planu_2000_snimku() {
+        for (zkresleni, max) in [
+            (0., 1.25),
+            (40., 1.25),
+            (100., 1.25),
+            (-40., 1.25),
+            (0., 1.02),
+        ] {
+            let mut s = stab(trepani(2000), 0.7);
+            s.zkresleni = zkresleni;
+            s.max_priblizeni = max;
+            let p = projekt(s, &[[4000, 3000]; 2000]);
+            let mut casy = Vec::new();
+            for _ in 0..31 {
+                let zacatek = std::time::Instant::now();
+                std::hint::black_box(std::hint::black_box(&p).plan_stabilizace().unwrap());
+                casy.push(zacatek.elapsed());
+            }
+            casy.sort_unstable();
+            eprintln!(
+                "Zkreslení {zkresleni}, nejvyšší přiblížení {max}: medián {:.3} ms",
+                casy[15].as_secs_f64() * 1000.
+            );
+        }
     }
 }
