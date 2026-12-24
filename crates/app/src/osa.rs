@@ -38,6 +38,7 @@ pub struct Osa {
     /// Vodorovná osa na obrazovce, pro testy.
     pub plocha: Option<Rect>,
     pub radek_klicu: Option<Rect>,
+    stisk: egui::Modifiers,
 }
 impl Osa {
     pub fn vyber(&self) -> &BTreeSet<usize> {
@@ -50,6 +51,24 @@ impl Osa {
     pub(crate) fn vyber_vse(&mut self, n: usize, aktualni: usize) {
         self.vyber = (0..n).collect();
         self.kotva = Some(aktualni);
+    }
+    /// Klávesy držené při stisku tlačítka. Při rychlém kliku se uvolní dřív než myš,
+    /// proto se nesmí číst až při dalším snímku nebo při puštění.
+    fn klavesy_stisku(&mut self, ui: &Ui) -> egui::Modifiers {
+        if let Some(m) = ui.input(|v| {
+            v.events.iter().rev().find_map(|e| match e {
+                egui::Event::PointerButton {
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => Some(*modifiers),
+                _ => None,
+            })
+        }) {
+            self.stisk = m;
+        }
+        self.stisk
     }
     fn klepni(&mut self, i: usize, aktualni: usize, m: egui::Modifiers) -> usize {
         if m.shift {
@@ -361,8 +380,8 @@ impl Aplikace {
                 && let Some(b) = o.interact_pointer_pos()
             {
                 let i = m.snimek(b.x, n);
-                let (modifikatory, stisk) =
-                    ui.input(|v| (v.modifiers, v.pointer.primary_pressed()));
+                let modifikatory = self.osa.klavesy_stisku(ui);
+                let stisk = ui.input(|v| v.pointer.primary_pressed());
                 let i = if k == 0 {
                     i
                 } else if stisk || !(modifikatory.shift || modifikatory.command) {
@@ -1309,10 +1328,9 @@ impl Aplikace {
                     });
                 }
             });
+        let klavesy = self.osa.klavesy_stisku(ui);
         if let Some(i) = jdi {
-            let i = self
-                .osa
-                .klepni(i, self.pohled.snimek, ui.input(|v| v.modifiers));
+            let i = self.osa.klepni(i, self.pohled.snimek, klavesy);
             self.jdi(i);
             self.osa.k_radku = None;
         }

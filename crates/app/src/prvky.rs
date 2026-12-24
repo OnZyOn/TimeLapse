@@ -525,6 +525,14 @@ pub fn posuvnik_id(
             *v = m.hodnota((bod.x + posun - drazka.left()) / drazka.width());
         }
     } else {
+        // Krátké ťuknutí: stisk i puštění přišly v jediném snímku, tažení je nevidělo.
+        if o.clicked()
+            && ui.input(|i| i.pointer.primary_pressed())
+            && let Some(bod) = o.interact_pointer_pos()
+            && (x_hodnoty(*v) - bod.x).abs() > 9.
+        {
+            *v = m.hodnota((bod.x - drazka.left()) / drazka.width());
+        }
         ui.data_mut(|d| d.remove::<f32>(uchop));
     }
     if o.has_focus() {

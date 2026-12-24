@@ -48,6 +48,41 @@ fn pas_vybere_jednotlive_fotky_i_rozsah_a_preda_je_ai() {
     assert!(h.state().vzorove_pro_ai().is_empty());
 }
 
+/// Rychlý klik: modifikátor se uvolní dřív než tlačítko myši.
+#[test]
+fn vyber_prezije_modifikator_pusteny_pred_tlacitkem() {
+    let _cip = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = s_projektem(d.path(), VELKE, 1., 10);
+    let mut klik = |i: usize, m: Modifiers| {
+        let r = h.state().osa.plocha.unwrap();
+        let pos = pos2(
+            r.left() + r.width() * (i as f32 + 0.5) / 10.,
+            r.bottom() - 12.,
+        );
+        let tl = |pressed, modifiers| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers,
+        };
+        h.event(Event::PointerMoved(pos));
+        h.run_steps(1);
+        h.event(Event::ModifiersChanged(m));
+        h.event(tl(true, m));
+        h.run_steps(1);
+        h.event(Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(2);
+        h.event(tl(false, Modifiers::NONE));
+        h.run_steps(2);
+        h.state().oznacene()
+    };
+    assert_eq!(klik(2, Modifiers::COMMAND), [2]);
+    assert_eq!(klik(7, Modifiers::COMMAND), [2, 7]);
+    assert_eq!(klik(5, Modifiers::SHIFT), [5, 6, 7]);
+    assert!(klik(1, Modifiers::NONE).is_empty());
+}
+
 #[test]
 fn oznaceni_zachova_vzhled_a_tah_upravi_jen_vybrane_klice() {
     let _cip = cip();
@@ -185,4 +220,25 @@ fn vlozeni_vzhled_i_reset_nahradi_cely_vyber() {
         assert_eq!(p(&h).klice[&3], cil);
         assert_eq!(p(&h).klice[&8], cil);
     }
+}
+
+/// Ťuknutí na trackpad pošle stisk i puštění v jediném snímku.
+#[test]
+fn kratke_tuknuti_nastavi_posuvnik() {
+    let _cip = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = s_projektem(d.path(), VELKE, 1., 10);
+    let pos = h.get_by_label("Expozice").rect().center() + vec2(35., 0.);
+    h.event(Event::PointerMoved(pos));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run_steps(3);
+    assert!(p(&h).upravy(h.state().pohled.snimek).expozice > 0.);
 }
