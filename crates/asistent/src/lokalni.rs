@@ -417,29 +417,59 @@ pub fn stahni_model(model: &str, stop: &AtomicBool, postup: &dyn Fn(f32)) -> Vys
     }
 }
 
-const POSUVNIKY: &[&str] = &[
-    "kontrast",
-    "svetla",
-    "stiny",
-    "bila",
-    "cerna",
-    "teplejsi",
-    "purpurovejsi",
-    "zivost",
-    "sytost",
-    "zretelnost",
-    "opar",
-    "textura",
-    "vinetace",
+/// Anglické názvy malé modely chápou spolehlivěji.
+const POSUVNIKY: [&str; 14] = [
+    "exposure",
+    "contrast",
+    "highlights",
+    "shadows",
+    "whites",
+    "blacks",
+    "warmth",
+    "tint",
+    "vibrance",
+    "saturation",
+    "clarity",
+    "dehaze",
+    "texture",
+    "vignette",
 ];
+
+/// Přičte relativní změnu −100 až 100 k jednomu posuvníku.
+fn pricti(u: &mut Upravy, posuvnik: &str, zmena: f32) {
+    let cil = match posuvnik {
+        "exposure" => {
+            u.expozice += zmena / 50.;
+            return;
+        }
+        "warmth" => {
+            u.teplota = 1e6 / (1e6 / u.teplota - zmena * 0.9).clamp(1e6 / 12000., 500.);
+            return;
+        }
+        "contrast" => &mut u.kontrast,
+        "highlights" => &mut u.svetla,
+        "shadows" => &mut u.stiny,
+        "whites" => &mut u.bila,
+        "blacks" => &mut u.cerna,
+        "tint" => &mut u.odstin,
+        "vibrance" => &mut u.zivost,
+        "saturation" => &mut u.sytost,
+        "clarity" => &mut u.zretelnost,
+        "dehaze" => &mut u.opar,
+        "texture" => &mut u.detail.textura,
+        "vignette" => &mut u.vinetace,
+        _ => return,
+    };
+    *cil = (*cil + zmena).clamp(-100., 100.);
+}
 
 fn preved(v: &Value, cile: &[usize], d: &Dotaz) -> Vysledek<Navrh> {
     let mut klice = BTreeMap::new();
-    for r in v["upravy"].as_array().ok_or_else(chyba)? {
+    for r in v["frames"].as_array().ok_or_else(chyba)? {
         if klice.len() == 50 {
             break;
         }
-        let Some(i) = r["snimek"].as_u64().and_then(|i| usize::try_from(i).ok()) else {
+        let Some(i) = r["frame"].as_u64().and_then(|i| usize::try_from(i).ok()) else {
             continue;
         };
         if !cile.contains(&i) || klice.contains_key(&i) {
@@ -453,36 +483,20 @@ fn preved(v: &Value, cile: &[usize], d: &Dotaz) -> Vysledek<Navrh> {
             .map(|(_, u)| u)
             .unwrap_or(&d.prehled.upravy)
             .clone();
-        let zmena = |k: &str| r[k].as_f64().unwrap_or_default().clamp(-100., 100.).round() as f32;
-        u.expozice += r["expozice_ev"].as_f64().unwrap_or_default().clamp(-3., 3.) as f32;
-        let teplejsi = zmena("teplejsi");
-        if teplejsi != 0. {
-            u.teplota = 1e6 / (1e6 / u.teplota - teplejsi * 0.9).clamp(1e6 / 12000., 500.);
-        }
-        for (k, v) in POSUVNIKY.iter().zip([
-            &mut u.kontrast,
-            &mut u.svetla,
-            &mut u.stiny,
-            &mut u.bila,
-            &mut u.cerna,
-            &mut u.teplota,
-            &mut u.odstin,
-            &mut u.zivost,
-            &mut u.sytost,
-            &mut u.zretelnost,
-            &mut u.opar,
-            &mut u.detail.textura,
-            &mut u.vinetace,
-        ]) {
-            if *k != "teplejsi" {
-                *v += zmena(k);
+        let mut pouzite = Vec::new();
+        for z in r["changes"].as_array().ok_or_else(chyba)? {
+            let (Some(s), Some(h)) = (z["slider"].as_str(), z["value"].as_f64()) else {
+                continue;
+            };
+            if !pouzite.contains(&s) {
+                pouzite.push(s);
+                pricti(&mut u, s, h.clamp(-100., 100.).round() as f32);
             }
         }
-        u.detail.textura = u.detail.textura.clamp(-100., 100.);
         klice.insert(i, u);
     }
     Navrh {
-        vysvetleni: v["vysvetleni"].as_str().ok_or_else(chyba)?.into(),
+        vysvetleni: v["explanation"].as_str().ok_or_else(chyba)?.into(),
         klice: (!klice.is_empty()).then_some(klice),
         jen_klice: !d.oznacene.is_empty(),
         ..Default::default()
@@ -515,11 +529,15 @@ pub(crate) fn zeptej(model: Option<&str>, d: &Dotaz, stop: &AtomicBool) -> Vysle
     if cile.is_empty() {
         return Err(jadro::t!("Chybí snímky k úpravě.", "No frames to edit.").into());
     }
-    let mut vlastnosti = json!({"snimek":{"type":"integer","enum":cile},"expozice_ev":{"type":"number","minimum":-3,"maximum":3}});
-    for k in POSUVNIKY {
-        vlastnosti[k] = json!({"type":"integer","minimum":-100,"maximum":100});
-    }
-    let schema = objekt(json!({"vysvetleni":{"type":"string"},"upravy":pole(objekt(vlastnosti))}));
+    // Vypisuje jen to, co mění. U úplného seznamu posuvníků se malé modely zacyklí.
+    let zmena = objekt(json!({"slider":{"type":"string","enum":POSUVNIKY},
+        "value":{"type":"integer","minimum":-100,"maximum":100}}));
+    let mezi = |p: Value, max: usize| json!({"type":"array","minItems":1,"maxItems":max,"items":p});
+    let snimek = objekt(json!({"frame":{"type":"integer","enum":cile},
+        "changes":mezi(zmena, POSUVNIKY.len())}));
+    let schema = json!({"type":"object","additionalProperties":false,
+        "required":["explanation","frames"],
+        "properties":{"explanation":{"type":"string"},"frames":mezi(snimek, cile.len().min(50))}});
     let mut dotaz = d.clone();
     dotaz.nahledy.truncate(if *vidi { 4 } else { 0 });
     let nahledy = proces::priprav_nahledy(&dotaz)?;
@@ -530,7 +548,13 @@ pub(crate) fn zeptej(model: Option<&str>, d: &Dotaz, stop: &AtomicBool) -> Vysle
     };
     let jazyk = jadro::t!("Czech", "English");
     let prompt = format!(
-        "Suggest relative photo edits only at these frame indexes: {cile:?}. Use each index once, at most 50 edits. The app interpolates the rest. Sliders: 20 is visible, 50 is strong, 0 means no change. Use whole numbers except EV. Positive teplejsi warms. Example: warmer with lifted shadows = teplejsi 20, stiny 20, other sliders 0. Explain in {jazyk}. Preview indexes in order: {indexy:?}. Frame statistics: {}. Request: {}",
+        r#"You are a professional photo retoucher. Choose slider changes for the photos at frame indexes {cile:?}. List only sliders you change, each once, and every frame once.
+Scale: 10 subtle, 20 visible, 40 strong, 70 extreme. Positive = more, negative = less.
+exposure 50 = one stop brighter. warmth + warm, - cool. tint + magenta, - green. shadows, highlights, whites, blacks: + brighter, - darker. vignette negative = darker edges. dehaze + clearer.
+Example for "warm sunset, lift shadows": {{"slider":"warmth","value":35}},{{"slider":"shadows","value":25}},{{"slider":"highlights","value":-20}},{{"slider":"vibrance","value":15}}
+Explain in {jazyk} in one or two short sentences what you changed. Compact JSON without line breaks.
+Preview frame indexes in order: {indexy:?}. Frame brightness: {}.
+Request: {}"#,
         json!(d.prehled.statistiky),
         d.zadani
     );
@@ -543,28 +567,35 @@ pub(crate) fn zeptej(model: Option<&str>, d: &Dotaz, stop: &AtomicBool) -> Vysle
                 .collect::<Vec<_>>()
         );
     }
+    // Malé modely se občas zacyklí, proto má odpověď strop a jeden nový pokus.
+    let strop = 400 + 200 * cile.len().min(50);
     let mut data = json!({"model":model,"stream":false,"think":false,"format":schema,
-        "options":{"temperature":0.2,"num_ctx":8192},"messages":[zprava]});
-    let (mut stav, mut v) = json_http("/api/chat", Some(&data), stop, do_kdy)?;
-    if v["error"]
-        .as_str()
-        .is_some_and(|e| e.to_ascii_lowercase().contains("think"))
-    {
-        data.as_object_mut().unwrap().remove("think");
-        (stav, v) = json_http("/api/chat", Some(&data), stop, do_kdy)?;
+        "options":{"temperature":0.2,"num_ctx":8192,"num_predict":strop},"messages":[zprava]});
+    let mut obsah = None;
+    for pokus in 0..2 {
+        data["options"]["seed"] = json!(pokus + 1);
+        let (mut stav, mut v) = json_http("/api/chat", Some(&data), stop, do_kdy)?;
+        if v["error"]
+            .as_str()
+            .is_some_and(|e| e.to_ascii_lowercase().contains("think"))
+        {
+            data.as_object_mut().unwrap().remove("think");
+            (stav, v) = json_http("/api/chat", Some(&data), stop, do_kdy)?;
+        }
+        if let Some(e) = v["error"].as_str() {
+            return Err(e.into());
+        }
+        if stav != 200 {
+            return Err(chyba());
+        }
+        obsah = v["message"]["content"]
+            .as_str()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok());
+        if obsah.is_some() {
+            break;
+        }
     }
-    if let Some(e) = v["error"].as_str() {
-        return Err(e.into());
-    }
-    if stav != 200 {
-        return Err(chyba());
-    }
-    preved(
-        &serde_json::from_str(v["message"]["content"].as_str().ok_or_else(chyba)?)
-            .map_err(|_| chyba())?,
-        &cile,
-        d,
-    )
+    preved(&obsah.ok_or_else(chyba)?, &cile, d)
 }
 
 #[cfg(test)]

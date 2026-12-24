@@ -182,7 +182,8 @@ impl Projekt {
         let mut zapis = self.clone();
         zapis.verze = if self.skvrny.is_empty()
             && self.export.rozliseni != Rozliseni::K16
-            && self.klice.values().all(|u| !u.pokrocile()) {
+            && self.klice.values().all(|u| !u.pokrocile())
+        {
             1
         } else {
             VERZE_PROJEKTU

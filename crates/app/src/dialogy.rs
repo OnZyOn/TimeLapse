@@ -966,8 +966,8 @@ impl Aplikace {
             ui,
             t!("Účty", "Accounts"),
             Some(t!(
-                "Asistent používá vaše předplatné přes oficiální nástroje v tomto Macu. Aplikace nikdy nevidí heslo ani přístupový klíč.",
-                "The assistant uses your subscription through the official tools on this Mac. TimeLapse never sees your password or access key."
+                "Claude a ChatGPT používají vaše předplatné, přihlásíte se na jejich oficiální stránce i účtem Google. Aplikace nikdy nevidí heslo ani přístupový klíč. Lokální AI běží v tomto Macu bez účtu.",
+                "Claude and ChatGPT use your subscription. You sign in on their official pages, with Google if you like. TimeLapse never sees your password or access key. Local AI runs on this Mac without an account."
             )),
         );
         for s in [Sluzba::Claude, Sluzba::ChatGpt, Sluzba::Lokalni] {
@@ -976,6 +976,7 @@ impl Aplikace {
                 .corner_radius(RADIUS_KARTY)
                 .inner_margin(egui::Margin::symmetric(14, 10))
                 .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     nadpis(ui, s.nazev());
                     ui.push_id(s as u8, |ui| self.ucet(ui, s));
                 });

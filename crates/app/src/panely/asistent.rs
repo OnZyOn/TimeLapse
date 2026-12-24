@@ -490,7 +490,7 @@ impl Aplikace {
             jadro::t!("Služba", "Service"),
             &mut sluzba,
             &[Sluzba::Claude, Sluzba::ChatGpt, Sluzba::Lokalni].map(|s| (s, s.nazev())),
-            w.min(290.),
+            w,
         ) {
             match crate::soubory::vymen_souhlas(
                 &self.prostredi.data,
