@@ -73,6 +73,9 @@ fn main() -> eframe::Result {
             let args: Vec<_> = std::env::args_os().skip(1).collect();
             if args.iter().any(|a| a == "--po-aktualizaci") {
                 aplikace.argumenty_aktualizace = Some(args);
+            } else if !args.is_empty() {
+                // Fotky, složka nebo projekt puštěné na ikonu aplikace.
+                aplikace.prijmi(args.iter().map(std::path::PathBuf::from).collect());
             }
             Ok(Box::new(aplikace))
         }),
