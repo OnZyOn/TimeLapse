@@ -157,16 +157,7 @@ pub fn otevri(p: &Path) {
 fn odhad(n: &NastaveniExportu, w: u32, h: u32, snimku: usize) -> u64 {
     let bodu = w as f64 * h as f64;
     let na_snimek = match n.format {
-        Format::H264 | Format::Hevc10 => {
-            let (hustota, mez) = if n.format == Format::Hevc10 {
-                (0.18, 240_000_000.)
-            } else {
-                (0.35, i32::MAX as f64)
-            };
-            let fps = f64::from(n.fps.max(1));
-            (bodu * hustota * (n.kvalita as f64 / 85.).powi(2) * fps).clamp(64_000., mez)
-                / (8. * fps)
-        }
+        Format::H264 | Format::Hevc10 => bodu * 0.35 * (n.kvalita as f64 / 85.).powi(2) / 8.,
         Format::ProRes422Hq => bodu * 0.45,
         Format::Jpg => bodu * 0.45 * (n.kvalita as f64 / 85.).powi(2),
         Format::Tiff16 => bodu * 6.,

@@ -58,7 +58,8 @@ fn main() {
         s,
         None,
         &Dotaz {
-            oznacene: vec![],
+            // Bez náhledu jde o celou sekvenci, s náhledem o jednu označenou fotku.
+            oznacene: if a.len() > 3 { vec![0] } else { vec![] },
             zadani: a[2].clone(),
             prehled,
             nahledy,

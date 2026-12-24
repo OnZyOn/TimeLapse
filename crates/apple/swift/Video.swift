@@ -43,10 +43,10 @@ private func nastaveni(_ druh: UInt32, _ w: UInt32, _ h: UInt32, _ fps: UInt32, 
         ]
     ]
     if druh != 2 {
-        let hustota = (druh == 1 ? 0.18 : 0.35) * pow(Double(kvalita) / 85, 2)
+        let hustota = 0.35 * pow(Double(kvalita) / 85, 2)
         let tok = Double(w) * Double(h) * Double(fps) * hustota
         volby[AVVideoCompressionPropertiesKey] = [
-            AVVideoAverageBitRateKey: Int(min(druh == 1 ? 240_000_000 : Double(Int32.max), max(64_000, tok))),
+            AVVideoAverageBitRateKey: Int(min(Double(Int32.max), max(64_000, tok))),
             AVVideoExpectedSourceFrameRateKey: fps,
             AVVideoMaxKeyFrameIntervalKey: fps,
             AVVideoAllowFrameReorderingKey: false,

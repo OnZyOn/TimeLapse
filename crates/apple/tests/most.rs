@@ -167,6 +167,29 @@ fn prores() {
     video(Format::ProRes422Hq, "mov", "apch");
 }
 
+/// Datový tok nesmí potichu klesnout: 0,35 bitu na bod při kvalitě 85.
+#[test]
+fn hevc_drzi_datovy_tok() {
+    let d = tempfile::tempdir().unwrap();
+    let c = d.path().join("sum.mp4");
+    let (w, h, n) = (1280u32, 720u32, 50u32);
+    let mut v = Video::novy(&c, Format::Hevc10, w, h, 25, 85).unwrap();
+    let mut s = 1u32;
+    for _ in 0..n {
+        let snimek: Vec<[u16; 4]> = (0..w * h)
+            .map(|_| {
+                s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+                [(s >> 16) as u16, (s >> 12) as u16, (s >> 8) as u16, 65535]
+            })
+            .collect();
+        v.pridej(&snimek).unwrap();
+    }
+    v.dokonci().unwrap();
+    let bity = std::fs::metadata(&c).unwrap().len() as f64 * 8.;
+    let na_bod = bity / f64::from(w * h * n);
+    assert!(na_bod > 0.3, "{na_bod}");
+}
+
 #[test]
 fn zruseni_a_liche_rozmery() {
     let d = tempfile::tempdir().unwrap();
