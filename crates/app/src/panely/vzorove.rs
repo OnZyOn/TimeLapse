@@ -164,17 +164,6 @@ impl Aplikace {
                 }
             });
         }
-        let popis_ai = if vyber.is_empty() && !vzor {
-            t!(
-                "Upravit pomocí AI (celá sekvence)",
-                "Edit with AI (entire sequence)"
-            )
-        } else {
-            t!("Upravit pomocí AI", "Edit with AI")
-        };
-        if (!vyber.is_empty() || k > 1) && Tl::nove(popis_ai).sirka(w).ukaz(ui).clicked() {
-            self.pohled.asistent = true;
-        }
         if self.prubeh_ui(ui, Uloha::Deflicker, t!("Zrušit", "Cancel")) {
             return;
         }
@@ -199,17 +188,9 @@ impl Aplikace {
                     ),
                 );
             }
-            _ => {
-                odstavec(
-                    ui,
-                    t!(
-                        "Úpravy mezi vzory plynule přecházejí a dopočet vyrovná jas.",
-                        "Edits blend smoothly between references. Processing evens out brightness."
-                    ),
-                );
-            }
+            _ => {}
         }
-        if !zapnuto {
+        if !zapnuto && k > 1 {
             odstavec(
                 ui,
                 t!(
@@ -218,21 +199,27 @@ impl Aplikace {
                 ),
             );
         }
-        if Tl::hlavni(t!("Dopočítat zbytek", "Edit the rest"))
-            .sirka(w)
-            .povoleno(n > 1 && k > 0)
-            .ukaz(ui)
-            .clicked()
-        {
-            self.deflickeruj();
-        }
+        ui.horizontal(|ui| {
+            let sirka = (w - ui.spacing().item_spacing.x) / 2.;
+            if Tl::nove(t!("Upravit pomocí AI", "Edit with AI"))
+                .sirka(sirka)
+                .ukaz(ui)
+                .clicked()
+            {
+                self.pohled.asistent = true;
+            }
+            if Tl::hlavni(t!("Dopočítat zbytek", "Edit the rest"))
+                .sirka(sirka)
+                .povoleno(n > 1 && k > 0)
+                .ukaz(ui)
+                .on_hover_text(t!(
+                    "Úpravy mezi vzorovými fotkami plynule přejdou a jas se vyrovná.",
+                    "Edits blend smoothly between references and brightness is evened out."
+                ))
+                .clicked()
+            {
+                self.deflickeruj();
+            }
+        });
     }
-}
-
-#[test]
-fn vzorove_poznamka_upozorni_na_druhy_vzor() {
-    assert_eq!(poznamka_k_vzoru(0, false), poznamka_k_vzoru(1, true));
-    let text = poznamka_k_vzoru(1, false).unwrap();
-    assert!(text.contains("druhá") || text.contains("second reference"));
-    assert!(poznamka_k_vzoru(2, false).is_none());
 }

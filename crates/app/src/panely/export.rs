@@ -397,7 +397,9 @@ impl Aplikace {
                             nazev_formatu(e.format)
                         )
                     };
+                    ui.add_space(4.);
                     zprava(ui, Ikona::Varovani, CHYBA, &d);
+                    ui.add_space(4.);
                     let oprava = match e.format {
                         Format::H264 if w.max(h) <= 8192
                             && self.podpora_exportu(Format::Hevc10, w, h) != Some(false) =>
@@ -411,10 +413,11 @@ impl Aplikace {
                         _ => None,
                     };
                     if let Some((f, popis)) = oprava
-                        && Tl::nove(popis).ukaz(ui).clicked()
+                        && Tl::nove(popis).sirka(ui.available_width()).ukaz(ui).clicked()
                     {
                         e.format = f;
                     }
+                    ui.add_space(4.);
                 } else if podpora.is_none() {
                     ui.label(jadro::t!("Ověřuje se podpora kodéru…", "Checking encoder support…"));
                 }
@@ -534,10 +537,11 @@ impl Aplikace {
                     && let Some((a, b)) = self.stroj.rozmery_exportu(&puvodni)
                     && w.max(h) > a.max(b)
                 {
-                    ui.label(jadro::tf!(
-                        "Fotky mají {a} × {b}, obraz se zvětší na {w} × {h}. Detaily nepřibudou.",
-                        "Photos are {a} × {b}. The picture will be enlarged to {w} × {h}. This adds no detail."
+                    odstavec(ui, jadro::tf!(
+                        "Fotky mají {a}\u{a0}×\u{a0}{b}, obraz se zvětší na {w}\u{a0}×\u{a0}{h}. Detaily nepřibudou.",
+                        "Photos are {a}\u{a0}×\u{a0}{b}. The picture will be enlarged to {w}\u{a0}×\u{a0}{h}. This adds no detail."
                     ));
+                    ui.add_space(6.);
                 }
                 udaj(
                     ui,

@@ -205,6 +205,7 @@ impl Aplikace {
                         }
                     }
                 });
+                ui.add_space(6.);
                 let mut smaz = None;
                 for (i, m) in u.masky.iter().enumerate() {
                     let cislo = i + 1;
@@ -247,6 +248,7 @@ impl Aplikace {
                 let Some(m) = u.masky.iter_mut().find(|m| m.id == id) else {
                     return;
                 };
+                ui.add_space(6.);
                 ui.push_id(("maska", id), |ui| nastaveni(ui, m));
                 let p = self.projekt().unwrap();
                 if p.klice.len() > 1 {
@@ -257,9 +259,11 @@ impl Aplikace {
                             "The mask moves smoothly between keyframes and fades out where missing."
                         ),
                     );
+                    ui.add_space(6.);
                     let chybi = |k: &Upravy| !k.masky.iter().any(|a| a.id == id);
                     let plno = p.klice.values().any(|k| chybi(k) && k.masky.len() >= MASEK);
                     if Tl::nove(t!("Přidat do všech klíčů", "Add to all keyframes"))
+                        .sirka(ui.available_width())
                         .povoleno(!plno && p.klice.values().any(chybi))
                         .ukaz(ui)
                         .clicked()
@@ -307,6 +311,8 @@ impl Aplikace {
                         "Click the photo to remove a spot at the same location in every frame. Drag the source to adjust it."
                     ),
                 );
+                ui.add_space(6.);
+                let w = ui.available_width();
                 let aktivni = self.pohled.nastroj == Nastroj::Skvrny;
                 if Tl::nove(if aktivni {
                     t!("Hotovo", "Done")
@@ -314,6 +320,7 @@ impl Aplikace {
                     t!("Odstranit skvrny", "Remove spots")
                 })
                 .ikona(Ikona::Skvrna)
+                .sirka(w)
                 .ukaz(ui)
                 .clicked()
                 {
@@ -339,7 +346,7 @@ impl Aplikace {
                             vychozi: 0.8,
                             krok: 0.05,
                             desetin: 2,
-                            jednotka: "%",
+                            jednotka: t!("\u{a0}%", "%"),
                             ..Rozsah::KLADNY
                         },
                         None,
@@ -356,7 +363,9 @@ impl Aplikace {
                         ),
                     );
                 }
+                ui.add_space(6.);
                 smaz = Tl::nove(t!("Smazat všechny", "Delete all"))
+                    .sirka(w)
                     .povoleno(ma)
                     .ukaz(ui)
                     .clicked();

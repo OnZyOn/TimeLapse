@@ -28,7 +28,10 @@ fn logika_uprav_prenasi_absolutni_hodnoty_a_cele_parametry() {
     assert_eq!(u.expozice, 0.);
     assert_eq!(u.kontrast, -10.);
     assert_eq!(u.krivka, aktualni.krivka);
-    assert_eq!(u.hsl, aktualni.hsl);
+    // Barvy se slučují po složkách, cizí úprava jiné barvy zůstane.
+    let mut hsl = cil.hsl;
+    hsl[0][1] = 20.;
+    assert_eq!(u.hsl, hsl);
     assert_eq!(Aplikace::sluc_upravy(&cil, &zaklad, &zaklad), cil);
 }
 

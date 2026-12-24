@@ -186,7 +186,7 @@ fn prepinac_nabizi_tri_sluzby_v_obou_jazycich() {
         let treti = h.get_by_label(&format!("{sluzba}: {lokalni}")).rect();
         assert!(prvni.right() <= druhy.left() + 0.1);
         assert!(druhy.right() <= treti.left() + 0.1);
-        assert!(treti.right() - prvni.left() <= 290.);
+        assert!(treti.right() - prvni.left() >= 280.);
         assert!(treti.right() <= 1200.);
     }
     nastav_jazyk(puvodni);

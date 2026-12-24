@@ -687,7 +687,7 @@ impl Aplikace {
             };
             // Text se vyhne čáře přehrávání, ať ho neprotíná.
             let hlava = m.x(self.pohled.snimek as f64).clamp(r.left(), r.right());
-            let w = p.layout_no_wrap(s.into(), male(), TEXT3).size().x / 2. + 12.;
+            let w = p.layout_no_wrap(s.into(), male(), TEXT3).size().x / 2. + 24.;
             let x = r.center().x;
             let x = if (x - hlava).abs() >= w {
                 x

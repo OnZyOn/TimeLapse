@@ -205,6 +205,7 @@ pub fn import(slozka: &Path) -> stroj::Import {
 
 pub fn obrazovky() {
     let _c = cip();
+    nove_casti();
     for (s, v) in [("1100", MALE), ("1512", VELKE)] {
         let d = tempfile::tempdir().unwrap();
         let mut h = aplikace(d.path(), v, 1.);
@@ -346,4 +347,60 @@ pub fn obrazovky() {
         cekej(&mut h);
         uloz(&mut h, &format!("asistent-navrh-{s}"));
     }
+}
+
+/// Úpravy, masky, vzorové fotky, lokální AI a velké rozlišení.
+fn nove_casti() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = s_projektem(d.path(), vec2(1512., 1500.), 1., 60);
+    h.state_mut().uprav(|p| {
+        let mut u = Upravy::default();
+        for (i, k) in u.tonovani.kola.iter_mut().enumerate() {
+            k.odstin = 70. * i as f32 + 30.;
+            k.sytost = 40.;
+        }
+        p.klice = BTreeMap::from([(0, u.clone()), (24, u.clone()), (59, u)]);
+    });
+    h.state_mut().jdi(24);
+    cekej(&mut h);
+    uloz(&mut h, "karta-vzorove");
+    klepni(&mut h, t!("Světlo", "Light"));
+    klepni(&mut h, t!("Barva", "Color"));
+    klepni(&mut h, t!("Barevné tónování", "Color grading"));
+    klepni(&mut h, t!("Detail", "Detail"));
+    klepni(&mut h, t!("Efekty", "Effects"));
+    cekej(&mut h);
+    uloz(&mut h, "tonovani-detail-efekty");
+    for s in [
+        t!("Barevné tónování", "Color grading"),
+        t!("Detail", "Detail"),
+        t!("Efekty", "Effects"),
+        t!("Masky", "Masks"),
+    ] {
+        klepni(&mut h, s);
+    }
+    klepni(&mut h, t!("Elipsa", "Ellipse"));
+    cekej(&mut h);
+    uloz(&mut h, "maska-elipsa");
+    klepni(&mut h, t!("Přechod", "Gradient"));
+    cekej(&mut h);
+    uloz(&mut h, "maska-prechod");
+    klepni(&mut h, t!("Masky", "Masks"));
+    klepni(&mut h, t!("Skvrny na snímači", "Sensor dust"));
+    klepni(&mut h, t!("Odstranit skvrny", "Remove spots"));
+    let r = h.state().nahled.obraz.unwrap();
+    mys(&mut h, r.center(), true);
+    mys(&mut h, r.center(), false);
+    cekej(&mut h);
+    uloz(&mut h, "skvrny");
+    let mut e = p(&h).export.clone();
+    e.rozliseni = Rozliseni::K16;
+    h.state_mut().uprav(|p| p.export = e);
+    h.state_mut().nastav_krok(Krok::Export);
+    cekej(&mut h);
+    uloz(&mut h, "export-16k");
+    h.state_mut().pohled.asistent = true;
+    h.state_mut().nastaveni.sluzba = asistent::Sluzba::Lokalni;
+    h.run_steps(3);
+    uloz(&mut h, "lokalni-ai");
 }

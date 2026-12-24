@@ -581,7 +581,7 @@ impl Aplikace {
                 }
             }
         }
-        ui.add_space(6.);
+        ui.add_space(10.);
         self.ucet(ui, sluzba);
         if let Some(n) = self.asist.navrh.clone() {
             delitko(ui);
@@ -598,6 +598,7 @@ impl Aplikace {
             Sluzba::ChatGpt => &mut self.nastaveni.model_chatgpt,
             Sluzba::Lokalni => &mut self.nastaveni.model_lokalni,
         };
+        ui.add_space(4.);
         let jmeno = |s: &str| {
             let mut z = s.chars();
             z.next()
@@ -625,7 +626,8 @@ impl Aplikace {
             jadro::t!("Co má asistent připravit", "What should the assistant do?"),
         );
         let vyber = self.vzorove_pro_ai();
-        if !vyber.is_empty() {
+        let volba_rozsahu = !vyber.is_empty();
+        if volba_rozsahu {
             let oznacene = jadro::tf!("Označené ({})", "Selected ({})", vyber.len());
             let bezi = self.asist.bezi();
             ui.add_enabled_ui(!bezi, |ui| {
@@ -672,6 +674,9 @@ impl Aplikace {
                     )
                 ),
             );
+        }
+        if volba_rozsahu {
+            ui.add_space(8.);
         }
         let mut zadani = std::mem::take(&mut self.asist.zadani);
         pole_s_id(
