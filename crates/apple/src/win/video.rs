@@ -3,11 +3,11 @@ mod barvy;
 use jadro::{Chyba, Format, Vysledek, t};
 use std::{
     ffi::c_void,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     ptr::null_mut,
     sync::{
-        LazyLock, Mutex,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -200,7 +200,6 @@ impl Volby {
         unsafe {
             let a = m.atributy()?;
             a.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, hw as u32)?;
-            a.SetUINT32(&MF_MPEG4SINK_MOOV_BEFORE_MDAT, self.sit as u32)?;
             let z: IMFSinkWriter =
                 vytvor(|p| (m.zapis)(PCWSTR(c.as_ptr()), null_mut(), a.as_raw(), p))?;
             let (kod, profil, barva) = if self.deset {
@@ -274,13 +273,22 @@ impl Drop for Docasny {
 }
 impl Docasny {
     fn novy(c: &Path) -> Vysledek<Self> {
+        let (guard, file) = Self::vytvor(c)?;
+        // Media Foundation opens the reserved path itself.
+        drop(file);
+        Ok(guard)
+    }
+    fn vytvor(c: &Path) -> Vysledek<(Self, fs::File)> {
         let id = unsafe { CoCreateGuid() }.map_err(chyba)?;
         let p = c.with_file_name(format!(".timelapse-{id:?}.mp4"));
-        fs::File::create_new(&p)?;
-        Ok(Self {
-            cesta: p,
-            smazat: true,
-        })
+        let file = fs::File::create_new(&p)?;
+        Ok((
+            Self {
+                cesta: p,
+                smazat: true,
+            },
+            file,
+        ))
     }
 }
 fn platny(f: Format, w: u32, h: u32) -> bool {
@@ -368,11 +376,19 @@ fn pracuj(
     v: Volby,
     rx: mpsc::Receiver<Option<Vec<u8>>>,
     tx: &mpsc::Sender<Odpoved>,
+    prepis: &AtomicBool,
 ) -> Odpoved {
-    let (_com, m) = spust()?;
+    let vytvareni = t!("vytváření", "creating");
+    let zapisovani = t!("zápis", "writing");
+    let dokonceni = t!("dokončení", "finishing");
+    let krok = |krok, e: Chyba| -> Chyba { format!("Media Foundation ({krok}): {e}").into() };
+    let (_com, m) = spust().map_err(|e| krok(vytvareni, e))?;
     let tmp = Docasny::novy(c)?;
     let cesta = cesta(&tmp.cesta)?;
-    let otevri = |hw| v.otevri(m, &cesta, hw).map_err(|e| kodovani(e, v.deset));
+    let otevri = |hw| {
+        v.otevri(m, &cesta, hw)
+            .map_err(|e| krok(vytvareni, kodovani(e, v.deset)))
+    };
     let mut hw = PODPORA
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -393,19 +409,54 @@ fn pracuj(
                 if n == 0 {
                     return Err(t!("Video nemá snímky.", "Video has no frames.").into());
                 }
-                unsafe { z.Finalize() }.map_err(chyba)?;
+                unsafe { z.Finalize() }.map_err(|e| krok(dokonceni, e.to_string().into()))?;
+                drop(z);
+                if v.sit {
+                    prepis.store(true, Ordering::Release);
+                    let mut novy = None;
+                    let mut input = io::BufReader::new(fs::File::open(&tmp.cesta)?);
+                    let vysledek = crate::mp4::fast_start(
+                        &mut input,
+                        || {
+                            let (guard, file) =
+                                Docasny::vytvor(c).map_err(|e| io::Error::other(e.to_string()))?;
+                            novy = Some(guard);
+                            Ok(io::BufWriter::new(file))
+                        },
+                        || {
+                            if rx.try_recv() == Err(mpsc::TryRecvError::Disconnected) {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::Interrupted,
+                                    "MP4 rewrite cancelled",
+                                ));
+                            }
+                            Ok(())
+                        },
+                    );
+                    drop(input);
+                    if let Err(e) = vysledek {
+                        if e.kind() == io::ErrorKind::Interrupted {
+                            return Err(Chyba::Zruseno);
+                        }
+                        return Err(e.into());
+                    }
+                    if let Some(novy) = novy {
+                        return Ok(Some(novy));
+                    }
+                }
                 return Ok(Some(tmp));
             }
             Ok(Some(data)) => {
                 if let Err(e) = zapis(m, &z, i, &data, n, v.fps) {
                     // Před prvním přijatým snímkem lze celý zápis bezpečně opakovat.
                     if n != 0 || !hw {
-                        return Err(kodovani(e, v.deset));
+                        return Err(krok(zapisovani, kodovani(e, v.deset)));
                     }
                     drop(z);
                     hw = false;
                     (z, i) = otevri(false)?;
-                    zapis(m, &z, i, &data, n, v.fps).map_err(|e| kodovani(e, v.deset))?;
+                    zapis(m, &z, i, &data, n, v.fps)
+                        .map_err(|e| krok(zapisovani, kodovani(e, v.deset)))?;
                 }
                 n += 1;
             }
@@ -421,6 +472,7 @@ pub struct Video {
     tx: Option<mpsc::Sender<Option<Vec<u8>>>>,
     rx: mpsc::Receiver<Odpoved>,
     vlakno: Option<thread::JoinHandle<()>>,
+    prepis: Arc<AtomicBool>,
 }
 impl Drop for Video {
     fn drop(&mut self) {
@@ -479,8 +531,10 @@ impl Video {
         let (tx, vstup) = mpsc::channel();
         let (odp, rx) = mpsc::channel();
         let p = cil.clone();
+        let prepis = Arc::new(AtomicBool::new(false));
+        let prepis_vlakna = Arc::clone(&prepis);
         let vlakno = thread::Builder::new().spawn(move || {
-            let vysledek = pracuj(&p, v, vstup, &odp);
+            let vysledek = pracuj(&p, v, vstup, &odp, &prepis_vlakna);
             let _ = odp.send(vysledek);
         })?;
         let mut video = Self {
@@ -489,6 +543,7 @@ impl Video {
             tx: Some(tx),
             rx,
             vlakno: Some(vlakno),
+            prepis,
         };
         video.cekej(&AtomicBool::new(false))?;
         Ok(video)
@@ -496,9 +551,14 @@ impl Video {
     fn cekej(&mut self, stop: &AtomicBool) -> Odpoved {
         let zacatek = Instant::now();
         loop {
-            if stop.load(Ordering::Relaxed) || zacatek.elapsed() >= Duration::from_secs(300) {
+            if stop.load(Ordering::Relaxed)
+                || (zacatek.elapsed() >= Duration::from_secs(300)
+                    && !self.prepis.load(Ordering::Acquire))
+            {
                 self.tx.take();
-                self.vlakno.take();
+                if !self.prepis.load(Ordering::Acquire) {
+                    self.vlakno.take();
+                }
                 return Err(if stop.load(Ordering::Relaxed) {
                     Chyba::Zruseno
                 } else {
@@ -557,6 +617,9 @@ impl Video {
             unsafe { MoveFileW(PCWSTR(od.as_ptr()), PCWSTR(kam.as_ptr())) }.map_err(chyba)
         };
         presun().map_err(|e| {
+            if self.v.sit {
+                return e;
+            }
             tmp.smazat = false;
             jadro::tf!(
                 "Přejmenování videa selhalo ({e}). Hotové video zůstalo v {}.",
@@ -691,12 +754,15 @@ fn pixely(s: &IMFSample, t: &IMFMediaType) -> Win<SnimekVidea> {
     let radky = if nv { y + y / 2 } else { y };
     let stride = unsafe { t.GetUINT32(&MF_MT_DEFAULT_STRIDE) }.unwrap_or(krok as u32) as i32;
     let sirka = stride.unsigned_abs() as usize;
-    let krok = if sirka >= krok && sirka * radky == data.len() {
+    let krok = if sirka >= krok && sirka.checked_mul(radky) == Some(data.len()) {
+        if nv && (stride < 0 || !sirka.is_multiple_of(2)) {
+            return Err(E_FAIL.into());
+        }
         sirka
     } else {
         krok
     };
-    if data.len() < radky * krok {
+    if radky.checked_mul(krok).is_none_or(|n| data.len() < n) {
         return Err(E_FAIL.into());
     }
     use barvy::srgb;

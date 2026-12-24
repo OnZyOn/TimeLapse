@@ -17,3 +17,6 @@ mod fotky;
 #[cfg(all(test, target_os = "macos"))]
 #[path = "win/barvy.rs"]
 mod barvy;
+
+#[cfg(any(windows, test))]
+mod mp4;
