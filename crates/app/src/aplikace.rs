@@ -2180,8 +2180,8 @@ fn zprava_o_vyrovnani(
     }
     match (rezim, castecne) {
         (jadro::RezimStabilizace::Zamknout, true) => jadro::t!(
-            "Záběr je vyrovnaný jen zčásti, kamera se hodně posouvá. Zkuste Dron letí.",
-            "The footage is only partly stabilized because the camera moves a lot. Try Flying."
+            "Záběr je vyrovnaný jen zčásti, kamera se hodně posouvá. Zkuste volbu Kamera jede.",
+            "The footage is only partly stabilized because the camera moves a lot. Try Moving."
         ),
         (jadro::RezimStabilizace::Plynule, true) => jadro::t!(
             "Záběr je vyrovnaný jen zčásti. Pomůže vyšší přiblížení.",

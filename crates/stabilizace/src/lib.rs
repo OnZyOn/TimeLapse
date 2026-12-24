@@ -31,9 +31,20 @@ pub fn zmer(
     meze.extend([0, n]);
     meze.sort_unstable();
     meze.dedup();
+    let mut male = Vec::new();
+    let mut drzaky = Vec::new();
     let mut indexy = Vec::new();
     let mut rady_indexu = vec![0..0; n];
     for m in meze.windows(2) {
+        let rozsah = m[0]..m[1];
+        match parovani::mala_vrstva(&snimky[rozsah.clone()], &over)? {
+            Some(parovani::Vrstva::Stativ(p)) => {
+                male.push((rozsah, p));
+                continue;
+            }
+            Some(parovani::Vrstva::Drzak(b)) => drzaky.push((m[0], b)),
+            None => {}
+        }
         let zac = indexy.len();
         for i in m[0]..m[1] {
             if snimky[i]
@@ -81,6 +92,9 @@ pub fn zmer(
     for m in meze.windows(2) {
         let rozsah = pary.partition_point(|p| p.i < m[0])..pary.partition_point(|p| p.i < m[1]);
         let cast = &mut pary[rozsah];
+        if let Some((_, bunky)) = drzaky.iter().find(|(i, _)| *i == m[0]) {
+            parovani::bez_drzaku(cast, bunky, k);
+        }
         parovani::pevne_body(cast, k, &over)?;
         // Pro kontrolu ponecháme místní volbu před hlasováním kotev.
         mistni.extend(
@@ -90,13 +104,17 @@ pub fn zmer(
         );
         parovani::vyber_pohyb(cast, k, &over)?;
     }
-    if pary.is_empty() {
+    if pary.is_empty() && male.is_empty() {
         return Err(chyba());
     }
     postup(n + 1, celkem);
-    let (g, zkresleni) = vypocet::kalibrace(&pary, z, &over)?;
+    let (g, zkresleni) = if pary.is_empty() {
+        (0., z.zkresleni)
+    } else {
+        vypocet::kalibrace(&pary, z, &over)?
+    };
     postup(n + 2, celkem);
-    let (pozy, kroky) = vypocet::vyres(
+    let (mut pozy, kroky) = vypocet::vyres(
         &mut pary,
         &mut mistni,
         &mut meze,
@@ -104,7 +122,12 @@ pub fn zmer(
         koeficient(zkresleni),
         &over,
     )?;
-    if indexy.len() < 2 || pozy.iter().filter(|p| !p.odhad).count() * 2 < indexy.len() {
+    let mut pocet = indexy.len();
+    for (rozsah, p) in male {
+        pocet += rozsah.len();
+        pozy[rozsah].copy_from_slice(&p);
+    }
+    if pocet < 2 || pozy.iter().filter(|p| !p.odhad).count() * 2 < pocet {
         return Err(chyba());
     }
     postup(celkem, celkem);

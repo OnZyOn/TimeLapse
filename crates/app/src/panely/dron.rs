@@ -69,8 +69,8 @@ impl Aplikace {
             odstavec(
                 ui,
                 t!(
-                    "Vyrovná natáčení, posuny a zkreslení záběru z dronu. Aplikace sama pozná, jestli dron visel, nebo letěl.",
-                    "Corrects rotation, drift, and distortion in drone footage. It detects whether the drone was hovering or flying."
+                    "Vyrovná natáčení, posuny a zkreslení. Pomůže i stativu ve větru a kolejnici. Aplikace sama pozná, jestli kamera stála, nebo jela.",
+                    "Corrects rotation, drift, and distortion. It also helps with a tripod in the wind and a slider. The app detects whether the camera was still or moving."
                 ),
             );
         }
@@ -79,11 +79,11 @@ impl Aplikace {
             prepinac_s_id(
                 ui,
                 "Let",
-                t!("Let dronu", "Drone flight"),
+                t!("Pohyb kamery", "Camera motion"),
                 &mut s.rezim,
                 &[
-                    (RezimStabilizace::Zamknout, t!("Dron visí", "Hovering")),
-                    (RezimStabilizace::Plynule, t!("Dron letí", "Flying")),
+                    (RezimStabilizace::Zamknout, t!("Kamera stojí", "Still")),
+                    (RezimStabilizace::Plynule, t!("Kamera jede", "Moving")),
                 ],
                 w,
             );
@@ -269,8 +269,8 @@ impl Aplikace {
                         odstavec(
                             ui,
                             t!(
-                                "Kamera se během záběru hodně posouvá. Zkuste Dron letí.",
-                                "The camera moves a lot in this footage. Try Flying."
+                                "Kamera se během záběru hodně posouvá. Zkuste volbu Kamera jede.",
+                                "The camera moves a lot in this footage. Try Moving."
                             ),
                         );
                     }

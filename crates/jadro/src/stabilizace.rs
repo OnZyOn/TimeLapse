@@ -1007,6 +1007,43 @@ impl Projekt {
         self.stabilizace = Some(s);
         Some(k)
     }
+    /// Kolejnice nebo hlava s motorem: kamera jede rovně a stejně rychle. Je to záměr,
+    /// i když by se krátká jízda dala zamknout na místě.
+    fn rovnomerna_jizda(&self) -> bool {
+        let Some(m) = self.stabilizace.as_ref().and_then(|s| s.mereni.as_ref()) else {
+            return false;
+        };
+        let mut meze = vec![0, m.pozy.len()];
+        meze.extend(m.strihy.iter().copied().filter(|&i| i < m.pozy.len()));
+        meze.sort_unstable();
+        meze.windows(2).any(|z| {
+            let pozy = &m.pozy[z[0]..z[1]];
+            let n = pozy.len() as f64;
+            if n < 12. {
+                return false;
+            }
+            // Přímka nejmenších čtverců pro obě osy.
+            let stred = (n - 1.) / 2.;
+            let suma = n * (n * n - 1.) / 12.;
+            let (mut draha, mut odchylka) = (0., 0.);
+            for osa in [|p: &Poza| p.x, |p: &Poza| p.y] {
+                let prumer = pozy.iter().map(osa).sum::<f64>() / n;
+                let body = || {
+                    (0..)
+                        .map(|i| f64::from(i) - stred)
+                        .zip(pozy.iter().map(osa))
+                };
+                let smer = body().map(|(t, v)| t * v).sum::<f64>() / suma;
+                draha += (smer * (n - 1.)).powi(2);
+                odchylka += body()
+                    .map(|(t, v)| (v - prumer - smer * t).powi(2))
+                    .sum::<f64>()
+                    / n;
+            }
+            // Dráha aspoň asi 4 body při šířce 1024.
+            draha.sqrt() > 0.006 && odchylka.sqrt() < 0.08 * draha.sqrt()
+        })
+    }
     /// Pozná letící dron: záběr nejde zamknout na místě, nebo by ho to stálo
     /// znatelně víc z obrazu než vyhlazení dráhy.
     pub fn dron_leti(&self) -> bool {
@@ -1017,6 +1054,9 @@ impl Projekt {
             s.dokresleni = false;
             p.plan_stabilizace()
         };
+        if self.rovnomerna_jizda() {
+            return true;
+        }
         let sila = self.stabilizace.as_ref().map_or(0., |s| s.sila);
         plan(RezimStabilizace::Zamknout)
             .zip(plan(RezimStabilizace::Plynule))
@@ -1474,6 +1514,29 @@ mod testy {
             assert_eq!(p.dron_leti(), leti, "posun {posun}, měřítko {meritko}");
         }
         assert!(!projekt(Stabilizace::default(), &[[4000, 3000]; 3]).dron_leti());
+    }
+
+    #[test]
+    fn jizda_po_kolejnici_zustane() {
+        for (draha, chveni, bloudi, jede) in [
+            (0.07, 0.002, 0., true),
+            (0.03, 0., 0., true),
+            (0.004, 0., 0., false),
+            (0.03, 0.02, 0., false),
+            (0.03, 0., 0.02, false),
+        ] {
+            let pozy = trepani(60).into_iter().enumerate().map(|(i, p)| {
+                let t = i as f64 / 59.;
+                Poza::ze_slozek([
+                    draha * t + chveni / 0.02 * p.x + bloudi * (t * 9.).sin(),
+                    chveni / 0.02 * p.y,
+                    0.,
+                    0.,
+                ])
+            });
+            let p = projekt(stab(pozy.collect(), 0.), &[[6000, 4000]; 60]);
+            assert_eq!(p.dron_leti(), jede, "{draha} {chveni} {bloudi}");
+        }
     }
 
     // Přímé kroky odpovídající zadané skutečné dráze.

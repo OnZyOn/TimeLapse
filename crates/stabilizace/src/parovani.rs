@@ -124,38 +124,42 @@ impl Par {
         (4. * self.sirka.max((4. - self.sirka * self.sirka).sqrt()) / 1024.).max(2. * self.pixel)
     }
     fn odhad(&self, body: &[Shoda]) -> Option<Poza> {
-        let n = body.len();
-        if n < MIN_BODU {
+        if body.len() < MIN_BODU {
             return None;
         }
-        let mut poza = Poza::default();
-        let mut stav = 233u64;
-        let mut los = || {
-            stav = stav.wrapping_mul(6364136223846793005).wrapping_add(1);
-            ((stav >> 24) % n as u64) as usize
-        };
-        let mez = self.mez().powi(2);
-        let mut nej = 0.;
-        for _ in 0..128 {
-            if nej > 0.85 * n as f64 {
-                break;
-            }
-            let Some(p) = dvojice(body[los()], body[los()]) else {
-                continue;
-            };
-            let m = p.matice(0.);
-            let skore = body
-                .iter()
-                .map(|b| b.vaha * (1. - b.chyba(&m) / mez).max(0.))
-                .sum::<f64>();
-            if skore > nej {
-                nej = skore;
-                poza = p
-            }
-        }
-        poza = crate::vypocet::dolad(poza, 0., body, self.mez() * 0.55);
-        podpora(body, &poza.matice(0.), mez).then_some(poza)
+        let poza = model(body, self.mez());
+        podpora(body, &poza.matice(0.), self.mez().powi(2)).then_some(poza)
     }
+}
+
+fn model(body: &[Shoda], mez: f64) -> Poza {
+    let n = body.len();
+    let mut poza = Poza::default();
+    let mut stav = 233u64;
+    let mut los = || {
+        stav = stav.wrapping_mul(6364136223846793005).wrapping_add(1);
+        ((stav >> 24) % n as u64) as usize
+    };
+    let mez2 = mez.powi(2);
+    let mut nej = 0.;
+    for _ in 0..128 {
+        if nej > 0.85 * n as f64 {
+            break;
+        }
+        let Some(p) = dvojice(body[los()], body[los()]) else {
+            continue;
+        };
+        let m = p.matice(0.);
+        let skore = body
+            .iter()
+            .map(|b| b.vaha * (1. - b.chyba(&m) / mez2).max(0.))
+            .sum::<f64>();
+        if skore > nej {
+            nej = skore;
+            poza = p
+        }
+    }
+    crate::vypocet::dolad(poza, 0., body, mez * 0.55)
 }
 
 pub fn podpora(body: &[Shoda], m: &Matice, mez: f64) -> bool {
@@ -568,4 +572,186 @@ pub fn over_dlouhe(
     pary.retain(|_| nechat.next().unwrap());
     pary.sort_by_key(|p| (p.i, p.j));
     Ok(())
+}
+
+// U malé vrstvy nelze bezpečně extrapolovat natočení a měřítko do protějšího rohu.
+fn posun(body: &[Shoda], pixel: f64) -> Option<(Poza, [bool; 192])> {
+    let blizke: Vec<_> = body
+        .iter()
+        .filter(|b| b.chyba(&JEDNOTKOVA) <= (5. * pixel).powi(2))
+        .collect();
+    if blizke.len() < 12 {
+        return None;
+    }
+    let [x, y] = [0, 1].map(|i| {
+        let mut d: Vec<_> = blizke.iter().map(|b| b.b[i] - b.a[i]).collect();
+        let n = d.len();
+        *d.select_nth_unstable_by(n / 2, f64::total_cmp).1
+    });
+    let q = Poza {
+        x,
+        y,
+        ..Poza::default()
+    };
+    let m = q.matice(0.);
+    let mut bunky = [false; 192];
+    let mut n = 0;
+    for b in blizke {
+        if b.chyba(&m) < (0.9 * pixel).powi(2) {
+            n += 1;
+            bunky[b.bunka] = true;
+        }
+    }
+    (n >= 12 && bunky.iter().filter(|&&b| b).count() >= 6).then_some((q, bunky))
+}
+
+// Po vyřazení držáku ověříme podporu scény i na krátkých hranách.
+pub fn bez_drzaku(pary: &mut [Par], bunky: &[bool; 192], k: f64) {
+    for p in pary {
+        let body: Vec<_> = p
+            .body
+            .iter()
+            .filter(|b| !bunky[b.bunka])
+            .map(|b| b.oprav(k))
+            .collect();
+        if let Some(q) = p.odhad(&body) {
+            p.poza = q;
+            p.druha = None;
+            p.body.retain(|b| !bunky[b.bunka]);
+        }
+    }
+}
+
+pub enum Vrstva {
+    Stativ(Vec<Poza>),
+    Drzak(Box<[bool; 192]>),
+}
+
+// Jestliže jediná přeživší podobnost stojí na rohu a ani její body
+// nesnesou společný posun, je bezpečnější korekci vynechat.
+fn roh(body: &[Shoda], pixel: f64) -> Option<(Poza, [bool; 192])> {
+    if body.len() < 12 {
+        return None;
+    }
+    let q = model(body, 3. * pixel);
+    let m = q.matice(0.);
+    let mut bunky = [false; 192];
+    let mut n = 0;
+    let mut d = [0.; 2];
+    let mut suma = 0.;
+    for b in body.iter().filter(|b| b.chyba(&m) < (3. * pixel).powi(2)) {
+        bunky[b.bunka] = true;
+        n += 1;
+        let [x, y] = zobraz(&m, b.a);
+        d[0] += x - b.a[0];
+        d[1] += y - b.a[1];
+        suma += (x - b.a[0]).powi(2) + (y - b.a[1]).powi(2);
+    }
+    let pocet = bunky.iter().filter(|&&b| b).count();
+    if n < 12 || !(6..MIN_BUNEK).contains(&pocet) {
+        return None;
+    }
+    let f = n as f64;
+    let rozptyl = suma / f - (d[0].powi(2) + d[1].powi(2)) / f.powi(2);
+    (rozptyl > (2. * pixel).powi(2)).then_some((q, bunky))
+}
+
+// Dlouhé páry měříme před filtrem podpora: po rozpadu mraků mohou zbýt
+// jen shody na skále. Každý snímek hlasuje nejvýše jednou.
+pub fn mala_vrstva(
+    s: &[Option<Rysy>],
+    over: &(impl Fn() -> Vysledek<()> + Sync),
+) -> Vysledek<Option<Vrstva>> {
+    use rayon::prelude::*;
+    let n = s.len();
+    if n < 24 || s.iter().any(Option::is_none) {
+        return Ok(None);
+    }
+    let r = |i: usize| s[i].as_ref().unwrap();
+    let [w, h] = r(0).rozmer.map(|v| v as f64);
+    let pixel = 2. / w.hypot(h);
+    let vzorek = (0..8usize)
+        .into_par_iter()
+        .map(|i| {
+            over()?;
+            let j = i * (n / 2 - 1) / 7;
+            // Různé rozestupy omezí náhodnou shodu s periodou chvění.
+            let i = n - n / 2 + [0, 2, 1, 3, 5, 4, 6, 7][i] * (n / 2 - 1) / 7;
+            let body = shody(r(i), r(j));
+            let maly = posun(&body, pixel);
+            let hlas = maly.or_else(|| roh(&body, pixel)).map(|(q, bunky)| {
+                let pocet = bunky.iter().filter(|&&b| b).count();
+                let m = q.matice(0.);
+                let mez = if maly.is_some() { 1.5 } else { 3. };
+                let jine: Vec<_> = body
+                    .into_iter()
+                    .filter(|b| b.chyba(&m) > (mez * pixel).powi(2))
+                    .collect();
+                let mut scena = [false; 192];
+                if jine.len() > pocet && jine.len() >= 12 {
+                    let mat = model(&jine, 2. * pixel).matice(0.);
+                    for b in jine {
+                        if b.chyba(&mat) < (1.5 * pixel).powi(2) {
+                            scena[b.bunka] = true;
+                        }
+                    }
+                }
+                (
+                    bunky,
+                    maly.is_some(),
+                    scena.iter().filter(|&&b| b).count() > pocet,
+                )
+            });
+            Ok(hlas)
+        })
+        .collect::<Vysledek<Vec<_>>>()?;
+    let mut hlasy = [0; 192];
+    let (mut shod, mut male, mut jina) = (0, 0, 0);
+    for (bunky, maly, konkurence) in vzorek.into_iter().flatten() {
+        shod += 1;
+        male += usize::from(maly);
+        jina += usize::from(konkurence);
+        for (h, b) in hlasy.iter_mut().zip(bunky) {
+            *h += usize::from(b)
+        }
+    }
+    let pevne = hlasy.map(|h| 2 * h >= shod);
+    let pocet = pevne.iter().filter(|&&b| b).count();
+    if shod < 7 || !(6..40).contains(&pocet) {
+        return Ok(None);
+    }
+    if jina >= 3 {
+        return Ok((male >= 7 && jina >= 6).then(|| Vrstva::Drzak(Box::new(pevne))));
+    }
+    if male < 7 {
+        let mut kvadranty = [0; 4];
+        for (i, &b) in pevne.iter().enumerate() {
+            kvadranty[2 * (i / 96) + (i % 16) / 8] += usize::from(b);
+        }
+        let roh = kvadranty.contains(&pocet);
+        return Ok(
+            (roh && male == 0 && jina == 0).then(|| Vrstva::Stativ(vec![Poza::default(); n]))
+        );
+    }
+    // Přímo proti prvnímu snímku, aby se nesčítal šum sousedních posunů.
+    let mut kotva = r(0).clone();
+    kotva.body.retain(|b| pevne[b.bunka]);
+    let pozy = (0..n)
+        .into_par_iter()
+        .map(|i| {
+            over()?;
+            Ok(posun(&shody(&kotva, r(i)), pixel).map(|(q, _)| Poza {
+                x: -q.x,
+                y: -q.y,
+                ..Poza::default()
+            }))
+        })
+        .collect::<Vysledek<Vec<_>>>()?;
+    let Some(mut pozy) = pozy.into_iter().collect::<Option<Vec<_>>>() else {
+        return Ok(None);
+    };
+    if pozy.iter().all(|p| p.x.hypot(p.y) <= 0.7 * pixel) {
+        pozy.fill(Poza::default())
+    }
+    Ok(Some(Vrstva::Stativ(pozy)))
 }

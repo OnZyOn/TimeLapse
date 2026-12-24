@@ -212,7 +212,7 @@ fn dron_sekce_rezim_varovani_a_reset() {
     klepni(&mut h, "Dron");
     h.get_by_label("Vyrovnat záběr z dronu");
     // Před prvním měřením se režim nevolí, aplikace ho pozná sama.
-    assert!(h.query_by_label("Let dronu: Dron letí").is_none());
+    assert!(h.query_by_label("Pohyb kamery: Kamera jede").is_none());
 
     h.state_mut()
         .uprav(|p| p.korekce = vec![Default::default(); 6]);
@@ -248,7 +248,7 @@ fn dron_sekce_rezim_varovani_a_reset() {
         h.get_by_label(text);
     }
     let pred = p(&h).stabilizace.clone();
-    klepni(&mut h, "Let dronu: Dron letí");
+    klepni(&mut h, "Pohyb kamery: Kamera jede");
     assert_eq!(
         p(&h).stabilizace.as_ref().unwrap().rezim,
         RezimStabilizace::Plynule
@@ -426,7 +426,7 @@ fn dron_sam_pozna_let() {
         RezimStabilizace::Plynule
     );
     // Volba uživatele platí i po novém měření.
-    klepni(&mut h, "Let dronu: Dron visí");
+    klepni(&mut h, "Pohyb kamery: Kamera stojí");
     klepni(&mut h, "Změřit znovu");
     pockej_na_mereni(&mut h);
     assert_eq!(
@@ -460,7 +460,7 @@ fn dron_prvni_mereni_a_omezena_sila() {
     for (rezim, text) in [
         (
             RezimStabilizace::Zamknout,
-            "Záběr je vyrovnaný jen zčásti, kamera se hodně posouvá. Zkuste Dron letí.",
+            "Záběr je vyrovnaný jen zčásti, kamera se hodně posouvá. Zkuste volbu Kamera jede.",
         ),
         (
             RezimStabilizace::Plynule,

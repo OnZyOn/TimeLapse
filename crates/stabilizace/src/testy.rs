@@ -719,8 +719,35 @@ fn male_skoky_u_kotev() {
     }
 }
 
+// Nezávislá kontrola na zeleném kanálu, normalizovaná korelace okolí 37 × 37.
+fn korelace(a: &[u8], b: &[u8], x: i32, y: i32) -> (f64, i32, i32) {
+    let mut nej = (-1., 0, 0);
+    for dy in -28..=28 {
+        for dx in -70..=70 {
+            let (mut u, mut v, mut uu, mut vv, mut uv) = (0., 0., 0., 0., 0.);
+            for j in (-18..=18).step_by(3) {
+                for i in (-18..=18).step_by(3) {
+                    let k = (y + j) * 1024 + x + i;
+                    let p = a[k as usize] as f64;
+                    let q = b[(k - dy * 1024 - dx) as usize] as f64;
+                    u += p;
+                    v += q;
+                    uu += p * p;
+                    vv += q * q;
+                    uv += p * q;
+                }
+            }
+            let r = (169. * uv - u * v) / ((169. * uu - u * u) * (169. * vv - v * v)).sqrt();
+            if r > nej.0 {
+                nej = (r, dx, dy)
+            }
+        }
+    }
+    nej
+}
+
 #[test]
-#[ignore = "Vyžaduje POHYB_DATA s řadami 000..089.ppm"]
+#[ignore = "Vyžaduje POHYB_DATA s řadami 60 nebo 90 snímků PPM"]
 fn pohyb_data() {
     use half::f16;
     let cesta = std::env::var("POHYB_DATA").unwrap();
@@ -733,6 +760,9 @@ fn pohyb_data() {
         })
     });
     for sada in [
+        "stativ-mraky",
+        "stativ-jezero",
+        "stativ-hory",
         "stativ-more",
         "stativ-kanal",
         "stativ-namesti",
@@ -742,7 +772,12 @@ fn pohyb_data() {
         "let-cuknuti",
     ] {
         let t = Instant::now();
-        let s: Vec<_> = (0..90)
+        let n = if matches!(sada, "stativ-mraky" | "stativ-jezero" | "stativ-hory") {
+            60
+        } else {
+            90
+        };
+        let s: Vec<_> = (0..n)
             .into_par_iter()
             .map(|i| {
                 let d = std::fs::read(format!("{cesta}/{sada}/{i:03}.ppm")).unwrap();
@@ -778,6 +813,27 @@ fn pohyb_data() {
         let t2 = Instant::now();
         let m = zmer(&s, Z, || Ok(()), |_, _| {}).unwrap();
         let p = &m.pozy;
+        let meritko = p
+            .iter()
+            .map(|q| ((q.meritko - p[0].meritko).exp() - 1.).abs() * 100.)
+            .fold(0., f64::max);
+        let roh = p
+            .iter()
+            .map(|q| {
+                let mat = krat(
+                    &inverze(&p[0].matice(m.perspektiva)),
+                    &q.matice(m.perspektiva),
+                );
+                let mut max: f64 = 0.;
+                for x in [-512., 512.] {
+                    for y in [-512. * h / w, 512. * h / w] {
+                        let [u, v] = zobraz(&mat, [x / r, y / r]);
+                        max = max.max((u * r - x).hypot(v * r - y));
+                    }
+                }
+                max
+            })
+            .fold(0., f64::max);
         let posun = p
             .iter()
             .map(|q| (q.x - p[0].x).hypot(q.y - p[0].y) * r)
@@ -796,15 +852,57 @@ fn pohyb_data() {
             .sqrt()
             * r;
         eprintln!(
-            "{sada}: {posun:.4} px, {uhel:.5}°, RMS Δ² {rms:.5} px, celkem {:?}, zmer {:?}",
+            "{sada}: roh {roh:.4} px, {meritko:.5} %, {posun:.4} px, {uhel:.5}°, RMS Δ² {rms:.5} px, celkem {:?}, zmer {:?}",
             t.elapsed(),
             t2.elapsed()
         );
         if std::env::var_os("POHYB_POZY").is_some() {
             eprintln!("POSE {sada} {:?}", p);
         }
-        if sada.starts_with("stativ-") {
-            assert!(posun < 0.2, "{sada}: {posun} px");
+        if n == 60 {
+            let cti = |i: usize| {
+                std::fs::read(format!("{cesta}/{sada}/{i:03}.ppm"))
+                    .unwrap()
+                    .splitn(4, |&v| v == 10)
+                    .nth(3)
+                    .unwrap()
+                    .iter()
+                    .skip(1)
+                    .step_by(3)
+                    .copied()
+                    .collect::<Vec<_>>()
+            };
+            let a = cti(0);
+            for t in [15, 30, 45, 59] {
+                let b = cti(t);
+                let body = match sada {
+                    "stativ-jezero" => [(180, 350), (340, 350), (660, 350)],
+                    "stativ-hory" => [(180, 345), (260, 345), (340, 315)],
+                    _ => [(740, 610), (820, 634), (900, 610)],
+                };
+                for (x, y) in body {
+                    let (ncc, dx, dy) = korelace(&a, &b, x, y);
+                    let k = koeficient(m.zkresleni);
+                    let bod = [
+                        ((x - dx) as f64 - w / 2.) / r,
+                        ((y - dy) as f64 - h / 2.) / r,
+                    ];
+                    let [u, v] = zkresli(zobraz(&p[t].matice(m.perspektiva), narovnej(bod, k)), k);
+                    let chyba = (u * r + w / 2. - x as f64).hypot(v * r + h / 2. - y as f64);
+                    eprintln!("NCC {sada} {t} {x} {y} {ncc:.3} {dx} {dy} chyba {chyba:.3}");
+                    if sada != "stativ-mraky" {
+                        let mez = if sada == "stativ-jezero" { 5. } else { 1.5 };
+                        assert!(ncc > 0.85 && chyba < mez, "{sada} {t}: {ncc}, {chyba} px");
+                    }
+                }
+            }
+        }
+        match sada {
+            "stativ-mraky" => assert!(roh < 1.5 && uhel < 0.05 && meritko < 0.1),
+            "stativ-jezero" => assert!(roh < 31.),
+            "stativ-hory" => assert!(roh < 39.),
+            _ if sada.starts_with("stativ-") => assert!(posun < 0.2, "{sada}: {posun} px"),
+            _ => {}
         }
     }
 }
@@ -933,4 +1031,67 @@ fn malo_pevnych_bunek_nebo_neuplne_odhady() {
         parovani::pevne_body(&mut pary, 0., &|| Ok(())).unwrap();
         assert!(pary.iter().all(|p| p.druha.is_some()));
     }
+}
+
+fn roh_pod_mraky(leti: bool, chveni: f64, prach: bool) {
+    let pohyb = |i: usize| chveni * (i as f64 * 1.7).sin();
+    let s: Vec<_> = (0..60)
+        .map(|i| {
+            let mut r = Rysy {
+                rozmer: [1024, 768],
+                body: Vec::new(),
+            };
+            for j in 0..if prach { 546 } else { 600 } {
+                let roh = j >= 540;
+                let (x, y) = if roh && !prach {
+                    (
+                        720. + 270. * (sum(j, 1) + 0.5),
+                        535. + 210. * (sum(j, 2) + 0.5),
+                    )
+                } else {
+                    (
+                        85. + 900. * (sum(j, 1) + 0.5),
+                        30. + 700. * (sum(j, 2) + 0.5),
+                    )
+                };
+                let x = x - if roh { pohyb(i) } else { i as f64 };
+                // Oblaka po několika snímcích ztratí původní popis, krajina při letu ne.
+                let id = if leti || roh {
+                    j
+                } else {
+                    j + 1000 * ((i as i32 + j % 12) / 12)
+                };
+                r.body.push(rysy::Bod {
+                    p: [(x - 512.) * PX, (y - 384.) * PX],
+                    bunka: y as usize / 64 * 16 + x as usize / 64,
+                    kod: std::array::from_fn(|k| {
+                        ((sum(id, k as i32 + 3) + 0.5) * u64::MAX as f64) as u64
+                    }),
+                });
+            }
+            Some(r)
+        })
+        .collect();
+    let m = zmer(&s, Z, || Ok(()), |_, _| {}).unwrap();
+    for (i, p) in m.pozy.iter().enumerate() {
+        let dx = if leti { i as f64 } else { pohyb(i) };
+        assert!((p.x / PX - dx).hypot(p.y / PX) < 0.2, "{i}: {p:?}");
+        assert!(p.natoceni.abs() + p.meritko.abs() < 0.0003);
+    }
+}
+#[test]
+fn stativ_v_rohu() {
+    roh_pod_mraky(false, 0., false)
+}
+#[test]
+fn chveni_v_rohu() {
+    roh_pod_mraky(false, 2., false)
+}
+#[test]
+fn drzak_v_rohu_za_letu() {
+    roh_pod_mraky(true, 0., false)
+}
+#[test]
+fn prach_za_letu() {
+    roh_pod_mraky(true, 0., true)
 }
