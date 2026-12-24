@@ -57,7 +57,10 @@ fn hladce(k: &[f32; 5], x: f32) -> f32 {
     .clamp(0., 1.)
 }
 
-fn editor_krivky(ui: &mut Ui, k: &mut [f32; 5]) -> bool {
+const BARVY_KRIVEK: [Color32; 4] = [TEXT, VZORKY[0], VZORKY[3], VZORKY[5]];
+
+fn editor_krivky(ui: &mut Ui, krivky: &mut [[f32; 5]; 4], kanal: usize, nazev: &str) {
+    let barva = BARVY_KRIVEK[kanal];
     let w = ui.available_width();
     let (r, _) = ui.allocate_exact_size(vec2(w, (w * 0.62).min(190.)), Sense::hover());
     let v = r.shrink2(vec2(10., 10.));
@@ -74,17 +77,27 @@ fn editor_krivky(ui: &mut Ui, k: &mut [f32; 5]) -> bool {
         Stroke::new(1., PRVEK_VYBRANY),
     );
     let bod = |x: f32, y: f32| pos2(v.left() + x * v.width(), v.bottom() - y * v.height());
-    let b = (0..=80)
-        .map(|i| i as f32 / 80.)
-        .map(|x| bod(x, hladce(k, x)))
-        .collect();
-    p.add(Shape::line(b, Stroke::new(1.75, TEXT)));
-    let pred = *k;
+    let cara = |k: &[f32; 5]| {
+        (0..=80)
+            .map(|i| i as f32 / 80.)
+            .map(|x| bod(x, hladce(k, x)))
+            .collect()
+    };
+    for (i, k) in krivky.iter().enumerate() {
+        if i != kanal {
+            p.add(Shape::line(
+                cara(k),
+                Stroke::new(1., BARVY_KRIVEK[i].gamma_multiply(0.35)),
+            ));
+        }
+    }
+    let k = &mut krivky[kanal];
+    p.add(Shape::line(cara(k), Stroke::new(1.75, barva)));
     for i in 0..5 {
         let c = bod(i as f32 / 4., k[i]);
         let o = ui.interact(
             Rect::from_center_size(c, Vec2::splat(22.)),
-            ui.scope_id().with(("bod-krivky", i)),
+            ui.scope_id().with(("bod-krivky", kanal, i)),
             Sense::click_and_drag(),
         );
         if o.double_clicked() {
@@ -103,7 +116,7 @@ fn editor_krivky(ui: &mut Ui, k: &mut [f32; 5]) -> bool {
         p.circle_filled(
             c,
             if nad { 5.5 } else { 4. },
-            if nad { MODRA_SVETLA } else { TEXT },
+            if nad { Color32::WHITE } else { barva },
         );
         let popis = [
             jadro::t!("Černá", "Blacks"),
@@ -116,7 +129,7 @@ fn editor_krivky(ui: &mut Ui, k: &mut [f32; 5]) -> bool {
             WidgetInfo::slider(
                 true,
                 k[i] as f64,
-                jadro::tf!("Křivka: {popis}", "Curve: {popis}"),
+                jadro::tf!("Křivka {nazev}: {popis}", "{nazev} curve: {popis}"),
             )
         });
         o.on_hover_cursor(egui::CursorIcon::ResizeVertical)
@@ -126,17 +139,70 @@ fn editor_krivky(ui: &mut Ui, k: &mut [f32; 5]) -> bool {
                 (k[i] * 100.).round()
             ));
     }
-    *k != pred
+}
+
+fn auto_ton(h: &[u32; 256], u: &Upravy) -> Upravy {
+    let mut nove = u.clone();
+    let pocet: u64 = h.iter().map(|&n| u64::from(n)).sum();
+    if pocet == 0 {
+        return nove;
+    }
+    let percentil = |podil: u64| {
+        let poradi = (pocet * podil).div_ceil(1000);
+        let mut soucet = 0;
+        h.iter()
+            .position(|&n| {
+                soucet += u64::from(n);
+                soucet >= poradi
+            })
+            .unwrap_or(255) as f32
+            / 255.
+    };
+    let linearni = |x: f32| {
+        if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let displej = |x: f32| {
+        if x <= 0.0031308 {
+            x * 12.92
+        } else {
+            1.055 * x.powf(1. / 2.4) - 0.055
+        }
+    };
+    let (c, m, b) = (percentil(5), percentil(500), percentil(995));
+    let expozice = if (m - 0.45).abs() <= 0.025 {
+        0.
+    } else {
+        (linearni(0.45) / linearni(m.max(1. / 255.)))
+            .log2()
+            .clamp(-1.5, 1.5)
+    };
+    nove.expozice = (u.expozice + expozice).clamp(-5., 5.);
+    // Krajní tóny odhadneme po změně expozice. Kolem cíle necháme toleranci.
+    let zisk = (nove.expozice - u.expozice).exp2();
+    let (dolni, horni) = (displej(linearni(c) * zisk), displej(linearni(b) * zisk));
+    let dopln = |hodnota: f32, delta: f32| (hodnota + delta.clamp(-12., 12.)).clamp(-100., 100.);
+    let prepal = (horni - 0.98).max(0.);
+    nove.bila = dopln(u.bila, 30. * (0.90 - horni).max(0.) - 55. * prepal);
+    nove.cerna = dopln(u.cerna, -35. * (dolni - 0.08).max(0.));
+    nove.svetla = dopln(u.svetla, -30. * prepal);
+    nove.stiny = dopln(u.stiny, 45. * (0.025 - dolni).max(0.));
+    nove.kontrast = dopln(u.kontrast, 18. * (0.68 - (horni - dolni)).max(0.));
+    nove
 }
 
 impl Aplikace {
     fn histogram_ui(&mut self, ui: &mut Ui) {
         let klic = (self.pohled.snimek, self.klic_obrazu());
-        if self.panel.histogram_klic != Some(klic) && self.pohled.hraje.is_none() {
+        if self.panel.histogram_klic != Some(klic)
+            && self.pohled.hraje.is_none()
+            && let Some(h) = self.stroj.histogram(self.pohled.snimek)
+        {
             self.panel.histogram_klic = Some(klic);
-            if let Some(h) = self.stroj.histogram(self.pohled.snimek) {
-                self.panel.histogram = Some(h);
-            }
+            self.panel.histogram = Some(h);
         }
         let (r, o) = ui.allocate_exact_size(vec2(ui.available_width(), 92.), Sense::hover());
         let p = ui.painter().with_clip_rect(r);
@@ -191,88 +257,6 @@ impl Aplikace {
         }
     }
 
-    /// Řádek, který vždy říká, čeho se úprava dotkne.
-    fn dosah(&mut self, ui: &mut Ui) {
-        let Some(p) = self.projekt() else { return };
-        let i = self.pohled.snimek;
-        let klicu = p.klice.len();
-        let je = p.klice.contains_key(&i);
-        let poradi = p.klice.range(..=i).count();
-        let (ikona, barva, s, d) = match (klicu, je) {
-            (0 | 1, _) => (
-                Ikona::Klic,
-                TEXT2,
-                jadro::t!(
-                    "Úpravy platí pro celou sekvenci",
-                    "Edits apply to the entire sequence"
-                )
-                .to_owned(),
-                jadro::t!(
-                    "Další klíč (K) dovolí plynulou změnu v čase.",
-                    "Add a keyframe (K) to vary edits over time."
-                ),
-            ),
-            (_, true) => (
-                Ikona::KlicPlny,
-                MODRA_SVETLA,
-                jadro::tf!(
-                    "Upravujete klíč {poradi} na snímku {}",
-                    "Editing keyframe {poradi} on frame {}",
-                    i + 1
-                ),
-                jadro::t!(
-                    "Mezi klíči se hodnoty mění plynule.",
-                    "Values change smoothly between keyframes."
-                ),
-            ),
-            _ => (
-                Ikona::Klic,
-                VAROVANI,
-                jadro::tf!(
-                    "Úprava vytvoří klíč na snímku {}",
-                    "Editing will add a keyframe on frame {}",
-                    i + 1
-                ),
-                jadro::t!(
-                    "Teď vidíte hodnoty dopočítané mezi klíči.",
-                    "These values are interpolated between keyframes."
-                ),
-            ),
-        };
-        let (r, o) = ui.allocate_exact_size(vec2(ui.available_width(), 48.), Sense::hover());
-        let q = ui.painter();
-        q.rect_filled(r, CornerRadius::same(RADIUS), PRVEK.gamma_multiply(0.55));
-        ikony::kresli(
-            q,
-            ikony::stred(Rect::from_center_size(
-                pos2(r.left() + 20., r.center().y),
-                Vec2::splat(20.),
-            )),
-            ikona,
-            barva,
-        );
-        let w = r.width() - 48.;
-        text_do(
-            q,
-            pos2(r.left() + 38., r.center().y - 9.),
-            egui::Align2::LEFT_CENTER,
-            &s,
-            zaklad(),
-            TEXT,
-            w,
-        );
-        text_do(
-            q,
-            pos2(r.left() + 38., r.center().y + 9.),
-            egui::Align2::LEFT_CENTER,
-            d,
-            pismo(11.5),
-            TEXT2,
-            w,
-        );
-        o.widget_info(|| WidgetInfo::labeled(Role::Status, true, &s));
-    }
-
     pub(super) fn panel_upravy(&mut self, ui: &mut Ui) {
         self.sleduj_vyber_uprav();
         if self.pohled.orez.is_some() {
@@ -281,12 +265,15 @@ impl Aplikace {
         }
         self.histogram_ui(ui);
         ui.add_space(8.);
-        self.dosah(ui);
         self.karta_oznacenych(ui);
         ui.add_space(12.);
         let Some(p) = self.projekt() else { return };
         let mut u = p.upravy(self.pohled.snimek);
         let pred = u.clone();
+        let histogram = self.panel.histogram.as_ref().filter(|_| {
+            self.pohled.hraje.is_none()
+                && self.panel.histogram_klic == Some((self.pohled.snimek, self.klic_obrazu()))
+        });
         let raw = p.raw.is_some();
         let geo = p.geometrie.clone();
         let v = Upravy::default();
@@ -306,6 +293,15 @@ impl Aplikace {
             true,
             zm,
             |ui| {
+                if Tl::nove(jadro::t!("Automaticky", "Auto"))
+                    .povoleno(histogram.is_some_and(|h| h[3].iter().any(|&n| n != 0)))
+                    .ukaz(ui)
+                    .clicked()
+                    && let Some(h) = histogram
+                {
+                    u = auto_ton(&h[3], &u);
+                }
+                ui.add_space(6.);
                 posuvnik_s_popisem(
                     ui,
                     "Expozice",
@@ -363,12 +359,26 @@ impl Aplikace {
             "Křivka",
             jadro::t!("Křivka", "Curve"),
             false,
-            u.krivka != v.krivka,
+            u.krivka != v.krivka || u.krivky_rgb != v.krivky_rgb,
             |ui| {
-                editor_krivky(ui, &mut u.krivka);
+                let volby = [(0, jadro::t!("Jas", "Luma")), (1, "R"), (2, "G"), (3, "B")];
+                let kanal = vyber_index(
+                    ui,
+                    "Kanál křivky",
+                    jadro::t!("Kanál křivky", "Curve channel"),
+                    &volby,
+                );
+                ui.add_space(6.);
+                let [r, g, b] = u.krivky_rgb.0;
+                let mut krivky = [u.krivka, r, g, b];
+                editor_krivky(ui, &mut krivky, kanal, volby[kanal].1);
+                let [jas, r, g, b] = krivky;
+                u.krivka = jas;
+                u.krivky_rgb.0 = [r, g, b];
             },
         ) {
             u.krivka = v.krivka;
+            u.krivky_rgb = v.krivky_rgb;
         }
         let zm = u.teplota != v.teplota || [u.odstin, u.zivost, u.sytost] != [0.; 3];
         if sekce_s_id(ui, "Barva", jadro::t!("Barva", "Color"), true, zm, |ui| {
@@ -463,13 +473,20 @@ impl Aplikace {
         ) {
             u.hsl = v.hsl;
         }
-        let zm = [u.zretelnost, u.opar, u.doostreni, u.sum, u.vinetace] != [0.; 5];
+        sekce_tonovani(ui, &mut u, &v);
         if sekce_s_id(
             ui,
             "Detail",
             jadro::t!("Detail", "Detail"),
             false,
-            zm,
+            u.zretelnost != v.zretelnost
+                || u.opar != v.opar
+                || u.detail.textura != v.detail.textura
+                || u.doostreni != v.doostreni
+                || u.detail.polomer != v.detail.polomer
+                || u.detail.maskovani != v.detail.maskovani
+                || u.sum != v.sum
+                || u.detail.barevny_sum != v.detail.barevny_sum,
             |ui| {
                 posuvnik_s_popisem(
                     ui,
@@ -489,9 +506,42 @@ impl Aplikace {
                 );
                 posuvnik_s_popisem(
                     ui,
+                    "Textura",
+                    jadro::t!("Textura", "Texture"),
+                    &mut u.detail.textura,
+                    Rozsah::STO,
+                    None,
+                );
+                posuvnik_s_popisem(
+                    ui,
                     "Doostření",
                     jadro::t!("Doostření", "Sharpening"),
                     &mut u.doostreni,
+                    Rozsah::KLADNY,
+                    None,
+                );
+                posuvnik_s_popisem(
+                    ui,
+                    "Poloměr",
+                    jadro::t!("Poloměr", "Radius"),
+                    &mut u.detail.polomer,
+                    Rozsah {
+                        od: 0.5,
+                        do_: 3.,
+                        vychozi: 1.,
+                        krok: 0.1,
+                        desetin: 1,
+                        jednotka: "\u{a0}×",
+                        od_vychozi: true,
+                        ..Rozsah::KLADNY
+                    },
+                    None,
+                );
+                posuvnik_s_popisem(
+                    ui,
+                    "Maskování",
+                    jadro::t!("Maskování", "Masking"),
+                    &mut u.detail.maskovani,
                     Rozsah::KLADNY,
                     None,
                 );
@@ -505,16 +555,110 @@ impl Aplikace {
                 );
                 posuvnik_s_popisem(
                     ui,
+                    "Barevný šum",
+                    jadro::t!("Barevný šum", "Color noise"),
+                    &mut u.detail.barevny_sum,
+                    Rozsah::KLADNY,
+                    None,
+                );
+            },
+        ) {
+            u.zretelnost = v.zretelnost;
+            u.opar = v.opar;
+            u.detail.textura = v.detail.textura;
+            u.doostreni = v.doostreni;
+            u.detail.polomer = v.detail.polomer;
+            u.detail.maskovani = v.detail.maskovani;
+            u.sum = v.sum;
+            u.detail.barevny_sum = v.detail.barevny_sum;
+        }
+        if sekce_s_id(
+            ui,
+            "Efekty",
+            jadro::t!("Efekty", "Effects"),
+            false,
+            u.vinetace != v.vinetace
+                || u.detail.vinetace_stred != v.detail.vinetace_stred
+                || u.detail.vinetace_kulatost != v.detail.vinetace_kulatost
+                || u.detail.vinetace_mekkost != v.detail.vinetace_mekkost
+                || u.detail.zrno != v.detail.zrno
+                || u.detail.velikost_zrna != v.detail.velikost_zrna,
+            |ui| {
+                posuvnik_s_popisem(
+                    ui,
                     "Vinětace",
                     jadro::t!("Vinětace", "Vignette"),
                     &mut u.vinetace,
                     Rozsah::STO,
                     None,
                 );
+                if u.vinetace != 0. {
+                    posuvnik_s_popisem(
+                        ui,
+                        "Střed",
+                        jadro::t!("Střed", "Midpoint"),
+                        &mut u.detail.vinetace_stred,
+                        Rozsah {
+                            vychozi: 50.,
+                            od_vychozi: true,
+                            ..Rozsah::KLADNY
+                        },
+                        None,
+                    );
+                    posuvnik_s_popisem(
+                        ui,
+                        "Kulatost",
+                        jadro::t!("Kulatost", "Roundness"),
+                        &mut u.detail.vinetace_kulatost,
+                        Rozsah::STO,
+                        None,
+                    );
+                    posuvnik_s_popisem(
+                        ui,
+                        "Měkkost",
+                        jadro::t!("Měkkost", "Feather"),
+                        &mut u.detail.vinetace_mekkost,
+                        Rozsah {
+                            vychozi: 50.,
+                            od_vychozi: true,
+                            ..Rozsah::KLADNY
+                        },
+                        None,
+                    );
+                }
+                posuvnik_s_popisem(
+                    ui,
+                    "Zrno",
+                    jadro::t!("Zrno", "Grain"),
+                    &mut u.detail.zrno,
+                    Rozsah::KLADNY,
+                    None,
+                );
+                if u.detail.zrno != 0. {
+                    posuvnik_s_popisem(
+                        ui,
+                        "Velikost zrna",
+                        jadro::t!("Velikost zrna", "Grain size"),
+                        &mut u.detail.velikost_zrna,
+                        Rozsah {
+                            vychozi: 25.,
+                            od_vychozi: true,
+                            ..Rozsah::KLADNY
+                        },
+                        None,
+                    );
+                }
             },
         ) {
-            (u.zretelnost, u.opar, u.doostreni, u.sum, u.vinetace) = (0., 0., 0., 0., 0.);
+            u.vinetace = v.vinetace;
+            u.detail.vinetace_stred = v.detail.vinetace_stred;
+            u.detail.vinetace_kulatost = v.detail.vinetace_kulatost;
+            u.detail.vinetace_mekkost = v.detail.vinetace_mekkost;
+            u.detail.zrno = v.detail.zrno;
+            u.detail.velikost_zrna = v.detail.velikost_zrna;
         }
+        self.sekce_masek(ui, &mut u);
+        self.sekce_skvrn(ui);
         let mut orez = false;
         let mut otaceni = None;
         if sekce_s_id(
@@ -563,8 +707,6 @@ impl Aplikace {
         ) {
             self.uprav(|p| p.geometrie = Geometrie::default());
         }
-        self.sekce_masek(ui, &mut u);
-        self.sekce_skvrn(ui);
         if orez {
             self.prepni_orez();
         }
@@ -935,6 +1077,94 @@ impl Aplikace {
     }
 }
 
+fn vyber_index(ui: &mut Ui, klic: &str, nazev: &str, volby: &[(usize, &str)]) -> usize {
+    let id = ui.make_persistent_id(klic);
+    let mut index = ui.data_mut(|d| *d.get_temp_mut_or(id, 0));
+    if prepinac_s_id(ui, klic, nazev, &mut index, volby, ui.available_width()) {
+        ui.data_mut(|d| d.insert_temp(id, index));
+    }
+    index
+}
+
+fn sekce_tonovani(ui: &mut Ui, u: &mut Upravy, v: &Upravy) {
+    if sekce_s_id(
+        ui,
+        "Barevné tónování",
+        jadro::t!("Barevné tónování", "Color grading"),
+        false,
+        u.tonovani != v.tonovani,
+        |ui| {
+            let k = vyber_index(
+                ui,
+                "Rozsah tónování",
+                jadro::t!("Rozsah tónování", "Grading range"),
+                &[
+                    (0, jadro::t!("Stíny", "Shadows")),
+                    (1, jadro::t!("Střední", "Midtones")),
+                    (2, jadro::t!("Světla", "Highlights")),
+                    (3, jadro::t!("Celek", "Global")),
+                ],
+            );
+            ui.add_space(8.);
+            let kolo = &mut u.tonovani.kola[k];
+            ui.push_id(k, |ui| {
+                super::tonovani::kolo_ui(ui, kolo);
+                ui.add_space(4.);
+                posuvnik_s_popisem(
+                    ui,
+                    "Odstín tónování",
+                    jadro::t!("Odstín", "Hue"),
+                    &mut kolo.odstin,
+                    Rozsah {
+                        do_: 360.,
+                        jednotka: "\u{a0}°",
+                        ..Rozsah::KLADNY
+                    },
+                    None,
+                );
+                posuvnik_s_popisem(
+                    ui,
+                    "Sytost tónování",
+                    jadro::t!("Sytost", "Saturation"),
+                    &mut kolo.sytost,
+                    Rozsah::KLADNY,
+                    None,
+                );
+                posuvnik_s_popisem(
+                    ui,
+                    "Jas tónování",
+                    jadro::t!("Jas", "Luminance"),
+                    &mut kolo.jas,
+                    Rozsah::STO,
+                    None,
+                );
+            });
+            posuvnik_s_popisem(
+                ui,
+                "Vyvážení",
+                jadro::t!("Vyvážení", "Balance"),
+                &mut u.tonovani.vyvazeni,
+                Rozsah::STO,
+                None,
+            );
+            posuvnik_s_popisem(
+                ui,
+                "Prolnutí",
+                jadro::t!("Prolnutí", "Blending"),
+                &mut u.tonovani.prolnuti,
+                Rozsah {
+                    vychozi: 50.,
+                    od_vychozi: true,
+                    ..Rozsah::KLADNY
+                },
+                None,
+            );
+        },
+    ) {
+        u.tonovani = v.tonovani;
+    }
+}
+
 fn sekce_s_id(
     ui: &mut Ui,
     klic: &str,
@@ -1127,7 +1357,61 @@ fn volba(ui: &mut Ui, ano: &str, povoleno: bool) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::hladce;
+    use super::{auto_ton, hladce};
+    use jadro::Upravy;
+
+    #[test]
+    fn auto_ton_prazdny_a_vyvazeny_histogram() {
+        let u = Upravy {
+            expozice: 0.5,
+            kontrast: 10.,
+            ..Default::default()
+        };
+        assert_eq!(auto_ton(&[0; 256], &u), u);
+        let mut h = [0; 256];
+        h[0] = 1;
+        h[10] = u32::MAX;
+        h[115] = u32::MAX;
+        h[243] = u32::MAX;
+        h[255] = 1;
+        assert_eq!(auto_ton(&h, &u), u);
+    }
+
+    #[test]
+    fn auto_ton_omezi_expozici_a_meni_jen_svetlo() {
+        let u = Upravy {
+            sytost: 15.,
+            ..Default::default()
+        };
+        let mut h = [0; 256];
+        h[2] = 100;
+        let tmavy = auto_ton(&h, &u);
+        assert_eq!(tmavy.expozice, 1.5);
+        assert!(tmavy.bila > 0. && tmavy.stiny > 0. && tmavy.kontrast > 0.);
+        assert_eq!(
+            Upravy {
+                expozice: u.expozice,
+                bila: u.bila,
+                stiny: u.stiny,
+                kontrast: u.kontrast,
+                ..tmavy
+            },
+            u
+        );
+
+        h[2] = 0;
+        h[250] = 100;
+        let svetly = auto_ton(&h, &u);
+        assert!(svetly.expozice < 0. && svetly.expozice >= -1.5);
+        assert!(svetly.cerna < 0.);
+
+        h[250] = 0;
+        h[115] = 100;
+        h[255] = 1;
+        let prepal = auto_ton(&h, &u);
+        assert!(prepal.svetla < 0. && prepal.bila < 0.);
+    }
+
     #[test]
     fn krivka_prochazi_body_a_neklesa() {
         let k = [0., 0.1, 0.5, 0.5, 1.];

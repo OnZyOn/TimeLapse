@@ -1,5 +1,6 @@
 mod spolecne;
 
+use egui_kittest::kittest::Queryable;
 use jadro::{Geometrie, Upravy};
 use spolecne::*;
 use timelapse::aplikace::Aplikace;
@@ -131,4 +132,110 @@ fn logika_uprav_nazev_vzhledu_je_idempotentni() {
     assert_eq!(nazev_vzhledu(".. Sunset"), "Sunset");
     assert_eq!(nazev_vzhledu(" a."), "a");
     assert_eq!(nazev_vzhledu("a/b"), "a-b");
+}
+
+#[test]
+fn krivka_upravuje_jen_vybrany_kanal_a_reset_vsechny() {
+    use eframe::egui::vec2;
+    use jadro::t;
+
+    let _c = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = s_projektem(d.path(), VELKE, 1., 12);
+    let mut u = Upravy {
+        expozice: 0.5,
+        ..Default::default()
+    };
+    u.krivka[2] = 0.45;
+    u.krivky_rgb.0[1][2] = 0.6;
+    h.state_mut().zapis_upravy(u.clone());
+    h.run_steps(2);
+    klepni(&mut h, t!("Světlo", "Light"));
+    klepni(&mut h, t!("Křivka", "Curve"));
+    klepni(&mut h, t!("Kanál křivky: R", "Curve channel: R"));
+    let bod = h
+        .get_by_label(t!("Křivka R: Střední tóny", "R curve: Midtones"))
+        .rect()
+        .center();
+    tahni(&mut h, bod, bod - vec2(0., 18.));
+    let nove = p(&h).upravy(0);
+    assert!(nove.krivky_rgb.0[0][2] > 0.5);
+    assert_eq!(nove.krivky_rgb.0[1..], u.krivky_rgb.0[1..]);
+    assert_eq!(nove.krivka, u.krivka);
+    klepni(&mut h, t!("Vynulovat: Křivka", "Reset Curve"));
+    assert_eq!(
+        p(&h).upravy(0),
+        Upravy {
+            expozice: 0.5,
+            ..Default::default()
+        }
+    );
+}
+
+#[test]
+fn tonovani_kolo_meni_zvoleny_rozsah_a_resetuje_sekci() {
+    use eframe::egui::vec2;
+    use jadro::t;
+
+    let _c = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = s_projektem(d.path(), vec2(VELKE.x, 1200.), 1., 12);
+    klepni(&mut h, t!("Světlo", "Light"));
+    klepni(&mut h, t!("Barva", "Color"));
+    klepni(&mut h, t!("Barevné tónování", "Color grading"));
+    klepni(
+        &mut h,
+        t!("Rozsah tónování: Celek", "Grading range: Global"),
+    );
+    let stred = h
+        .get_by_label(t!("Kolo odstínu a sytosti", "Hue and saturation wheel"))
+        .rect()
+        .center();
+    tahni(&mut h, stred, stred + vec2(0., 45.));
+    let tonovani = p(&h).upravy(0).tonovani;
+    assert!((tonovani.kola[3].odstin - 90.).abs() < 1.);
+    assert!(tonovani.kola[3].sytost > 60.);
+    assert_eq!(tonovani.kola[..3], [jadro::Kolo::default(); 3]);
+    klepni(
+        &mut h,
+        t!("Vynulovat: Barevné tónování", "Reset Color grading"),
+    );
+    assert_eq!(p(&h).upravy(0).tonovani, jadro::Tonovani::default());
+}
+
+#[test]
+fn reset_detailu_a_efektu_maji_vlastni_hodnoty() {
+    use jadro::t;
+
+    let _c = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = s_projektem(d.path(), VELKE, 1., 12);
+    let mut u = Upravy {
+        vinetace: -20.,
+        ..Default::default()
+    };
+    u.detail.textura = 10.;
+    u.detail.polomer = 2.;
+    u.detail.zrno = 15.;
+    u.detail.velikost_zrna = 40.;
+    u.detail.vinetace_stred = 70.;
+    h.state_mut().zapis_upravy(u.clone());
+    h.run_steps(2);
+    klepni(&mut h, t!("Světlo", "Light"));
+    klepni(&mut h, t!("Barva", "Color"));
+    klepni(&mut h, t!("Vynulovat: Detail", "Reset Detail"));
+    u.detail.textura = 0.;
+    u.detail.polomer = 1.;
+    assert_eq!(p(&h).upravy(0), u);
+
+    klepni(&mut h, t!("Efekty", "Effects"));
+    h.get_by_label(t!("Střed", "Midpoint"));
+    h.get_by_label(t!("Velikost zrna", "Grain size"));
+    klepni(&mut h, t!("Vynulovat: Efekty", "Reset Effects"));
+    assert_eq!(p(&h).upravy(0), Upravy::default());
+    assert!(h.query_by_label(t!("Střed", "Midpoint")).is_none());
+    assert!(
+        h.query_by_label(t!("Velikost zrna", "Grain size"))
+            .is_none()
+    );
 }
