@@ -31,7 +31,9 @@ impl Aplikace {
     }
 
     fn obsah_dronu(&mut self, ui: &mut Ui) {
-        if self.prubeh_ui(ui, Uloha::Stabilizace, t!("Zrušit", "Cancel")) {
+        if self.meri_pohyb.is_some()
+            && self.prubeh_ui(ui, Uloha::Stabilizace, t!("Zrušit", "Cancel"))
+        {
             return;
         }
         let Some(p) = self.projekt() else { return };
@@ -41,6 +43,15 @@ impl Aplikace {
         let w = ui.available_width();
         let zmereno = p.pohyb_zmeren();
         if zmereno {
+            if !s.zapnuto && self.kontrola_dronu().is_some_and(|k| k.klidny) {
+                odstavec(
+                    ui,
+                    t!(
+                        "Záběr je klidný, vyrovnání nepotřebuje.",
+                        "The shot is steady; it needs no stabilization."
+                    ),
+                );
+            }
             zaskrtnuti(
                 ui,
                 &mut s.zapnuto,
@@ -145,9 +156,19 @@ impl Aplikace {
                 &mut s.dokresleni,
                 t!("Dokreslit okraje", "Fill in edges"),
             );
+            if let stroj::StavDokresleni::Uceni(q) = self.stroj.stav_dokresleni() {
+                let x = (100. * q.podil()).round() as u32;
+                odstavec(
+                    ui,
+                    tf!(
+                        "Učím se záběr pro dokreslení… {x} %",
+                        "Learning the shot to fill in edges… {x}%"
+                    ),
+                );
+            }
             if let Some(plan) = self.plan_dronu() {
                 let (n, nejvic) = self.okraje_dronu();
-                if !s.dokresleni {
+                if !s.dokresleni || plan.okraje.is_empty() {
                     let zoom = (plan.priblizeni_bez_dokresleni * 100.).round() as u32;
                     odstavec(
                         ui,

@@ -8,3 +8,6 @@ publish.workspace = true
 jadro.workspace = true
 half.workspace = true
 rayon.workspace = true
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+matrixmultiply = { version = "0.3", features = ["threading"] }

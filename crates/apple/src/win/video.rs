@@ -42,21 +42,41 @@ static MF: LazyLock<Option<Mf>> = LazyLock::new(|| unsafe {
     let p = knihovna(w!("mfplat.dll"))?;
     let rw = knihovna(w!("mfreadwrite.dll"))?;
     macro_rules! funkce {
-        ($dll:expr,$jmeno:literal) => {
-            std::mem::transmute::<unsafe extern "system" fn() -> isize, _>(GetProcAddress(
+        ($dll:expr, $jmeno:literal, $typ:ty) => {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, $typ>(GetProcAddress(
                 $dll,
                 s!($jmeno),
             )?)
         };
     }
-    let start: unsafe extern "system" fn(u32, u32) -> HRESULT = funkce!(p, "MFStartup");
+    let start: unsafe extern "system" fn(u32, u32) -> HRESULT = funkce!(
+        p,
+        "MFStartup",
+        unsafe extern "system" fn(u32, u32) -> HRESULT
+    );
     let mf = Mf {
-        atributy: funkce!(p, "MFCreateAttributes"),
-        typ: funkce!(p, "MFCreateMediaType"),
-        vzorek: funkce!(p, "MFCreateSample"),
-        pamet: funkce!(p, "MFCreateMemoryBuffer"),
-        zapis: funkce!(rw, "MFCreateSinkWriterFromURL"),
-        cteni: funkce!(rw, "MFCreateSourceReaderFromURL"),
+        atributy: funkce!(
+            p,
+            "MFCreateAttributes",
+            unsafe extern "system" fn(Ven, u32) -> HRESULT
+        ),
+        typ: funkce!(p, "MFCreateMediaType", Vytvor),
+        vzorek: funkce!(p, "MFCreateSample", Vytvor),
+        pamet: funkce!(
+            p,
+            "MFCreateMemoryBuffer",
+            unsafe extern "system" fn(u32, Ven) -> HRESULT
+        ),
+        zapis: funkce!(
+            rw,
+            "MFCreateSinkWriterFromURL",
+            unsafe extern "system" fn(PCWSTR, Ptr, Ptr, Ven) -> HRESULT
+        ),
+        cteni: funkce!(
+            rw,
+            "MFCreateSourceReaderFromURL",
+            unsafe extern "system" fn(PCWSTR, Ptr, Ven) -> HRESULT
+        ),
     };
     start(MF_VERSION, MFSTARTUP_FULL).ok().ok()?;
     Some(mf)
@@ -85,6 +105,33 @@ fn spust() -> Vysledek<(Com, &'static Mf)> {
 }
 fn chyba(e: windows::core::Error) -> Chyba {
     format!("Media Foundation: {e}").into()
+}
+fn dlouha_cesta(p: &Path) -> std::io::Result<Vec<u16>> {
+    use std::{
+        os::windows::ffi::OsStrExt,
+        path::{Component, Prefix},
+    };
+
+    let p = std::path::absolute(p)?;
+    let mut cesta = p.as_os_str().encode_wide();
+    let mut v: Vec<_> = match p.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(_) => r"\\?\".encode_utf16().collect(),
+            Prefix::UNC(..) => {
+                cesta.next();
+                cesta.next();
+                r"\\?\UNC\".encode_utf16().collect()
+            }
+            _ => Vec::new(),
+        },
+        _ => return Err(std::io::ErrorKind::InvalidInput.into()),
+    };
+    v.extend(cesta);
+    if v.contains(&0) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    v.push(0);
+    Ok(v)
 }
 fn cesta(p: &Path) -> Vysledek<HSTRING> {
     let s = HSTRING::from(p.as_os_str());
@@ -214,10 +261,15 @@ fn zapis(m: &Mf, z: &IMFSinkWriter, i: u32, data: &[u8], n: i64, fps: u32) -> Wi
     }
 }
 
-struct Docasny(PathBuf);
+struct Docasny {
+    cesta: PathBuf,
+    smazat: bool,
+}
 impl Drop for Docasny {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        if self.smazat {
+            let _ = fs::remove_file(&self.cesta);
+        }
     }
 }
 impl Docasny {
@@ -225,14 +277,17 @@ impl Docasny {
         let id = unsafe { CoCreateGuid() }.map_err(chyba)?;
         let p = c.with_file_name(format!(".timelapse-{id:?}.mp4"));
         fs::File::create_new(&p)?;
-        Ok(Self(p))
+        Ok(Self {
+            cesta: p,
+            smazat: true,
+        })
     }
 }
 fn platny(f: Format, w: u32, h: u32) -> bool {
     w > 0
         && h > 0
-        && w % 2 == 0
-        && h % 2 == 0
+        && w.is_multiple_of(2)
+        && h.is_multiple_of(2)
         && match f {
             Format::H264 => w.min(h) <= 4320 && w as u64 * h as u64 <= 7680 * 4320,
             Format::Hevc10 => w.max(h) <= 8192,
@@ -273,7 +328,7 @@ pub fn umi(format: Format, w: u32, h: u32) -> bool {
         let data = vec![0; (w * h) as usize * 3 / 2 * if deset { 2 } else { 1 }];
         for hw in [true, false] {
             let tmp = Docasny::novy(&std::env::temp_dir().join("test.mp4"))?;
-            let c = cesta(&tmp.0)?;
+            let c = cesta(&tmp.cesta)?;
             if v.otevri(m, &c, hw)
                 .and_then(|(z, i)| {
                     zapis(m, &z, i, &data, 0, 30)?;
@@ -316,7 +371,7 @@ fn pracuj(
 ) -> Odpoved {
     let (_com, m) = spust()?;
     let tmp = Docasny::novy(c)?;
-    let cesta = cesta(&tmp.0)?;
+    let cesta = cesta(&tmp.cesta)?;
     let otevri = |hw| v.otevri(m, &cesta, hw).map_err(|e| kodovani(e, v.deset));
     let mut hw = PODPORA
         .lock()
@@ -492,11 +547,24 @@ impl Video {
         if stop.load(Ordering::Relaxed) {
             return Err(Chyba::Zruseno);
         }
-        let tmp = self.posli(None, stop)?.ok_or(Chyba::Zruseno)?;
+        let mut tmp = self.posli(None, stop)?.ok_or(Chyba::Zruseno)?;
         if stop.load(Ordering::Relaxed) {
             return Err(Chyba::Zruseno);
         }
-        unsafe { MoveFileW(&cesta(&tmp.0)?, &cesta(&self.cil)?) }.map_err(chyba)
+        let presun = || -> Vysledek<()> {
+            let od = dlouha_cesta(&tmp.cesta)?;
+            let kam = dlouha_cesta(&self.cil)?;
+            unsafe { MoveFileW(PCWSTR(od.as_ptr()), PCWSTR(kam.as_ptr())) }.map_err(chyba)
+        };
+        presun().map_err(|e| {
+            tmp.smazat = false;
+            jadro::tf!(
+                "Přejmenování videa selhalo ({e}). Hotové video zůstalo v {}.",
+                "Could not rename the video ({e}). The finished video was kept at {}.",
+                tmp.cesta.display()
+            )
+            .into()
+        })
     }
 }
 
@@ -731,9 +799,13 @@ mod testy {
         let mut v = novy()?;
         v.pridej(&snimek)?;
         fs::write(&c, b"original")?;
-        assert!(v.dokonci().is_err());
-        assert_eq!(fs::read(c)?, b"original");
-        assert_eq!(fs::read_dir(d.path())?.count(), 1);
+        let err = v.dokonci().unwrap_err().to_string();
+        assert_eq!(fs::read(&c)?, b"original");
+        let soubory = fs::read_dir(d.path())?.collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(soubory.len(), 2);
+        let tmp = soubory.iter().map(|s| s.path()).find(|p| *p != c).unwrap();
+        assert!(err.contains(&tmp.display().to_string()));
+        assert!(fs::metadata(tmp)?.len() > 0);
         Ok(())
     }
 }

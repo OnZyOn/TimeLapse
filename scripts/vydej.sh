@@ -31,8 +31,20 @@ unset TIMELAPSE_BIN
 over_strom
 [ "$(git rev-parse HEAD)" = "$revize" ] || { echo "Revize se během sestavení změnila." >&2; exit 1; }
 
-if [ "$#" -eq 2 ]; then
-    printf 'Plán vydání %s z revize %s\nZIP: %s\nPoznámky: %s\n' "$znacka" "$revize" "$zip" "$poznamky"
+plan=$#
+# Aktualizátory čtou assets[].digest z GitHub API. ZIP pro macOS
+# přikládáme jako první i při vydání s balíčky pro Windows.
+set -- "$zip"
+for soubor in "$koren/dist/TimeLapse-$verze-Windows.zip" \
+              "$koren/dist/TimeLapse-$verze-Windows-instalace.exe"; do
+    if [ -f "$soubor" ]; then
+        set -- "$@" "$soubor"
+    fi
+done
+shasum -a 256 "$@"
+
+if [ "$plan" -eq 2 ]; then
+    printf 'Plán vydání %s z revize %s\nPoznámky: %s\n' "$znacka" "$revize" "$poznamky"
     exit 0
 fi
 
@@ -40,4 +52,4 @@ repo=OnZyOn/TimeLapse
 command -v gh >/dev/null
 git tag -a "$znacka" "$revize" -m "TimeLapse $verze"
 git push "https://github.com/$repo.git" "refs/tags/$znacka"
-gh release create "$znacka" "$zip" --repo "$repo" --verify-tag --title "TimeLapse $verze" --notes-file "$poznamky"
+gh release create "$znacka" "$@" --repo "$repo" --verify-tag --title "TimeLapse $verze" --notes-file "$poznamky"

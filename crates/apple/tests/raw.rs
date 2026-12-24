@@ -1,3 +1,4 @@
+#![cfg(target_os = "macos")]
 use apple::{nacti, volby_raw};
 use jadro::VolbyRaw;
 use std::path::Path;

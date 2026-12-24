@@ -1,3 +1,4 @@
+#![cfg(target_os = "macos")]
 use apple::*;
 use jadro::Format;
 use std::{ffi::CString, os::unix::ffi::OsStrExt, path::Path};

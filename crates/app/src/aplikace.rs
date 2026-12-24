@@ -222,7 +222,7 @@ pub struct Aplikace {
     /// Co má stroj právě nastavené: revize projektu a zda jde o návrh asistenta.
     odeslano: Option<(u64, bool)>,
     plan_dronu: PlanDronu,
-    meri_pohyb: Option<jadro::Stabilizace>,
+    pub(crate) meri_pohyb: Option<jadro::Stabilizace>,
     zmereny_pohyb: Option<jadro::MereniPohybu>,
     otisk_behu: Option<(u64, Vec<usize>)>,
     pub krivky: Arc<stroj::Krivky>,
@@ -246,13 +246,18 @@ impl Aplikace {
         };
         let probuzeni = Arc::new(AtomicU64::new(0));
         let (p, c) = (probuzeni.clone(), ctx.clone());
-        let stroj = Stroj::novy(
+        let limity = rs.as_ref().map_or((8192, 256 << 20), |r| {
+            let l = r.device.limits();
+            (l.max_texture_dimension_2d, l.max_buffer_size)
+        });
+        let stroj = Stroj::s_limity(
             motor,
             prostredi.mezipamet.clone(),
             Box::new(move || {
                 p.fetch_add(1, Relaxed);
                 c.request_repaint();
             }),
+            limity,
         );
         let nastaveni = Nastaveni::nacti(&prostredi);
         let opustene = opustene(&prostredi);
@@ -880,8 +885,17 @@ impl Aplikace {
                 .filter_map(|(i, s)| s.vynechan.then_some(i))
                 .ne(k.vynechane.iter().copied())
         {
-            let plan = p.plan_stabilizace();
-            let kontrola = plan.as_ref().and_then(|plan| p.kontrola_stabilizace(plan));
+            let plan = self.stroj.plan_stabilizace(p);
+            let kontrola = if let Some(plan) = &plan {
+                p.kontrola_stabilizace(plan)
+            } else if p.pohyb_zmeren() && p.stabilizace.as_ref().is_some_and(|s| !s.zapnuto) {
+                let mut q = p.clone();
+                q.stabilizace.as_mut().unwrap().zapnuto = true;
+                q.plan_stabilizace()
+                    .and_then(|plan| q.kontrola_stabilizace(&plan))
+            } else {
+                None
+            };
             let mut okraje = (0, 0_f32);
             if let Some(plan) = &plan {
                 for okraj in &plan.okraje {
@@ -1927,6 +1941,7 @@ impl Aplikace {
                 Uloha::Import => jadro::t!("Čtení fotografií", "Reading photos"),
                 Uloha::Nahledy => jadro::t!("Příprava náhledů", "Generating previews"),
                 Uloha::Deflicker => jadro::t!("Odstranění blikání", "Removing flicker"),
+                Uloha::Stabilizace if self.meri_pohyb.is_none() => &q.popis,
                 Uloha::Stabilizace => jadro::t!("Měření pohybu", "Measuring motion"),
                 Uloha::Export => "Export",
             };
@@ -2134,6 +2149,13 @@ fn zprava_o_vyrovnani(
     zapnuto: bool,
     kontrola: Option<&jadro::stabilizace::Kontrola>,
 ) -> String {
+    if !zapnuto && kontrola.is_some_and(|k| k.klidny) {
+        return jadro::t!(
+            "Záběr je klidný, vyrovnání nepotřebuje.",
+            "The shot is steady; it needs no stabilization."
+        )
+        .into();
+    }
     if !zapnuto {
         return jadro::t!(
             if prvni {
@@ -2223,6 +2245,11 @@ impl eframe::App for Aplikace {
         self.udalosti();
         self.uloz_zmereny_pohyb();
         self.obnov_plan_dronu();
+        if self.meri_pohyb.is_none()
+            && matches!(self.stroj.stav_dokresleni(), stroj::StavDokresleni::Chybi)
+        {
+            self.stroj.nauc_dokresleni();
+        }
         self.asistent_logika();
         self.aktualizuj();
         self.zavirani();

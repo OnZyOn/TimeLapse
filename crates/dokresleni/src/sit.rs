@@ -41,7 +41,7 @@ unsafe extern "C" {
     );
 }
 
-fn nasob(a: &[f32], b: &[f32], c: &mut [f32], k: usize, ta: bool, tb: bool) {
+fn nasob(a: &[f32], b: &[f32], c: &mut [f32], k: usize, ta: bool, tb: bool, beta: f32) {
     let (m, n) = (a.len() / k, b.len() / k);
     assert!(m <= i32::MAX as usize && a.len() == m * k && b.len() == k * n && c.len() == m * n);
     #[cfg(target_os = "macos")]
@@ -59,20 +59,57 @@ fn nasob(a: &[f32], b: &[f32], c: &mut [f32], k: usize, ta: bool, tb: bool) {
             if ta { m } else { k } as _,
             b.as_ptr(),
             if tb { k } else { n } as _,
-            if ta { 1. } else { 0. },
+            beta,
             c.as_mut_ptr(),
             n as _,
         )
     };
     #[cfg(not(target_os = "macos"))]
-    for i in 0..m {
-        for j in 0..n {
-            let mut s = if ta { c[i * n + j] } else { 0. };
-            for l in 0..k {
-                s += a[if ta { l * m + i } else { i * k + l }]
-                    * b[if tb { j * k + l } else { l * n + j }]
+    {
+        let (rsa, csa) = if ta { (1, m) } else { (k, 1) };
+        let (rsb, csb) = if tb { (1, k) } else { (n, 1) };
+        // Slice lengths match the logical dimensions, and C is a separate row-major output.
+        unsafe {
+            matrixmultiply::sgemm(
+                m,
+                k,
+                n,
+                1.,
+                a.as_ptr(),
+                rsa as isize,
+                csa as isize,
+                b.as_ptr(),
+                rsb as isize,
+                csb as isize,
+                beta,
+                c.as_mut_ptr(),
+                n as isize,
+                1,
+            )
+        };
+    }
+}
+
+#[test]
+fn nasob_transpozice() {
+    for ta in [false, true] {
+        for tb in [false, true] {
+            let a = if ta {
+                [1., 4., 2., 5., 3., 6.]
+            } else {
+                [1., 2., 3., 4., 5., 6.]
+            };
+            let b = if tb {
+                [1., 5., 9., 2., 6., 10., 3., 7., 11., 4., 8., 12.]
+            } else {
+                [1., 2., 3., 4., 5., 6., 7., 8., 9., 10., 11., 12.]
+            };
+            for beta in [0., 1.] {
+                let mut c = [7.; 8];
+                nasob(&a, &b, &mut c, 3, ta, tb, beta);
+                let expected = [38., 44., 50., 56., 83., 98., 113., 128.];
+                assert_eq!(c, expected.map(|x| x + beta * 7.));
             }
-            c[i * n + j] = s;
         }
     }
 }
@@ -154,9 +191,9 @@ impl Vrstva<'_> {
             }
             if let Some((dy, dv)) = &mut zpet {
                 let dy = &dy[p * b..][..l * b];
-                nasob(sl, dy, dv, l, true, false);
+                nasob(sl, dy, dv, l, true, false, 1.);
                 let ds = &mut ds[..l * r];
-                nasob(dy, v, ds, b, false, true);
+                nasob(dy, v, ds, b, false, true, 0.);
                 for (j, radek) in ds.chunks_exact(r).enumerate() {
                     for (kus, q) in radek.chunks_exact(a).zip(okna(t, p + j, k, d)) {
                         for (o, g) in y[q * a..][..a].iter_mut().zip(kus) {
@@ -165,7 +202,7 @@ impl Vrstva<'_> {
                     }
                 }
             } else {
-                nasob(sl, v, &mut y[p * b..][..l * b], r, false, false);
+                nasob(sl, v, &mut y[p * b..][..l * b], r, false, false, 0.);
             }
         }
         if zpet.is_none() && i != 7 {

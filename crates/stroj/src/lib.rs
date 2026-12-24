@@ -161,6 +161,7 @@ pub struct Nahled {
 #[derive(Clone)]
 pub struct Stroj(Arc<Vnitrek>);
 struct Vnitrek {
+    limity: (u32, u64),
     motor: Motor,
     stav: Mutex<Stav>,
     exporty: PathBuf,
@@ -205,7 +206,11 @@ impl Stav {
         {
             return;
         }
-        if let Some((stop, _)) = self.bezi.get(&Uloha::Stabilizace) {
+        if let Some((stop, prubeh)) = self.bezi.get(&Uloha::Stabilizace) {
+            // Výběr snímků mění měření pohybu, naučený záběr zůstává.
+            if prubeh.popis == uloha_stabilizace::popis_uceni() {
+                return;
+            }
             stop.store(true, Relaxed);
         }
         for u in &mut self.udalosti {
@@ -283,7 +288,7 @@ fn vlakno(jmeno: &str, f: impl FnOnce() + Send + 'static) -> std::io::Result<()>
 impl Stroj {
     /// `probud` se volá z libovolného vlákna, když má rozhraní co překreslit.
     pub fn novy(motor: Motor, _mezipamet: PathBuf, probud: Box<dyn Fn() + Send + Sync>) -> Self {
-        Self::vytvor(motor, _mezipamet, probud)
+        Self::s_limity(motor, _mezipamet, probud, (8192, 256 << 20))
     }
     /// Přečte složky a soubory na pozadí. Výsledek přijde jako `Udalost::Importovano`.
     pub fn importuj(&self, cesty: Vec<PathBuf>) {
@@ -292,6 +297,9 @@ impl Stroj {
     /// Volá se po otevření projektu a po každé jeho změně. Sám pozná, co se musí přepočítat.
     pub fn nastav(&self, p: &Projekt) {
         self.zmena(p)
+    }
+    pub fn plan_stabilizace(&self, p: &Projekt) -> Option<Plan> {
+        dokresleni::plan_pro_gpu(p, self.0.limity)
     }
     pub fn zavri(&self) {
         self.zavreni(false)
@@ -401,7 +409,12 @@ fn hlidej<T>(f: impl FnOnce() -> Vysledek<T>) -> Vysledek<T> {
     })
 }
 impl Stroj {
-    fn vytvor(motor: Motor, cesta: PathBuf, probud: Box<dyn Fn() + Send + Sync>) -> Self {
+    pub fn s_limity(
+        motor: Motor,
+        cesta: PathBuf,
+        probud: Box<dyn Fn() + Send + Sync>,
+        limity: (u32, u64),
+    ) -> Self {
         let (budik, rx) = std::sync::mpsc::sync_channel(1);
         thread::spawn(move || {
             while rx.recv().is_ok() {
@@ -422,6 +435,7 @@ impl Stroj {
         let uklid = exporty.clone();
         thread::spawn(move || export::uklid(&uklid));
         let s = Self(Arc::new(Vnitrek {
+            limity,
             exporty,
             motor,
             stav: Mutex::default(),

@@ -955,6 +955,7 @@ impl Prace {
         });
         self.postup(0, pocet, jadro::t!("Export snímků", "Exporting frames"));
         let zrno = delka > 1 && p.klice.values().any(|u| u.detail.zrno > 0.);
+        let prodlouzene = Mutex::new(Vec::new());
         let mut nahrady = proud(
             &plan,
             delka,
@@ -987,19 +988,23 @@ impl Prace {
             },
             |i, o| {
                 let zdroj = (o.sirka as f32, o.vyska as f32);
-                let (o, okraj) = pripravi_zdroj(
+                let (o, okraj, nouzove) = pripravi_zdroj(
                     o,
                     v.plan.as_deref().map(|plan| (plan, &p.geometrie)),
+                    self.s.0.limity,
                     i,
                     |j| sousede.as_ref().unwrap().nacti(self, p, j),
                     v.sit.get(),
                     || self.over(),
                 )?;
+                if nouzove {
+                    zam(&prodlouzene).push(i + 1);
+                }
                 let z = self.s.0.motor.nahraj(&o);
                 drop(o);
                 self.over()?;
                 let mut q = v.param(&self.s, i, Rezim::Po, None);
-                q.okraj = okraj;
+                v.nastav_okraj(&mut q, i, okraj);
                 q.bez_zrna = delka > 1;
                 q.geometrie = geometrie(&q.geometrie, zdroj, &n);
                 if pevne {
@@ -1107,6 +1112,9 @@ impl Prace {
                 .flat_map(|&i| p.snimky[i].zdroje())
                 .map(|f| f.cesta.as_path()),
         )?;
+        nahrady.extend(prodlouzene.into_inner().unwrap());
+        nahrady.sort_unstable();
+        nahrady.dedup();
         omez_nahrady(&mut nahrady, indexy, zapis);
         self.over()?;
         if jeden.is_some() {

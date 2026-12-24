@@ -206,7 +206,14 @@ fn main() {
     else {
         unreachable!()
     };
-    let (mut p, _) = import.projekt(1);
+    // Expoziční řady spojí jako aplikace, SERIE=1 je nechá zvlášť.
+    let serie = std::env::var("SERIE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .or(import.serie.as_ref().map(|s| s.delka))
+        .unwrap_or(1);
+    println!("Fotek na snímek: {serie}");
+    let (mut p, _) = import.projekt(serie);
     if let Some(kam) = std::env::var_os("PROJEKT") {
         p.uloz(Path::new(&kam)).unwrap();
     }
@@ -298,6 +305,14 @@ fn main() {
         return;
     }
     if let Some(cil) = video {
+        // SIT=Reels OTOCIT=1 POSUN=0.3 vyzkouší export pro sociální sítě.
+        if let Ok(sit) = std::env::var("SIT") {
+            p.export.cil = serde_json::from_value(sit.into()).unwrap();
+            p.export.fps = 30;
+        }
+        let cislo = |j: &str| std::env::var(j).ok().and_then(|v| v.parse::<f32>().ok());
+        p.export.otoceni = cislo("OTOCIT").unwrap_or(0.) as u8;
+        p.export.posun = cislo("POSUN").unwrap_or(0.5);
         if std::env::var_os("OSM_K").is_some() {
             p.export.rozliseni = jadro::Rozliseni::K8;
             p.export.format = jadro::Format::Hevc10;
@@ -306,6 +321,7 @@ fn main() {
         s.exportuj(cil, None);
         cekej(&s, Uloha::Export, |u| matches!(u, Udalost::Exportovano(..)));
     }
+    p.export = jadro::NastaveniExportu::default();
     // Kontrola na hotových snímcích: vyrovnané fotky změříme znovu.
     p.export.format = jadro::Format::Jpg;
     p.export.rozliseni = jadro::Rozliseni::FullHd;

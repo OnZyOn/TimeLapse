@@ -42,6 +42,15 @@ impl Verze {
             r.krivky = Arc::new(k)
         }
     }
+    fn param_mereni(&self, s: &Stroj, i: usize, max: Option<u32>) -> Parametry {
+        let mut q = self.param(s, i, Rezim::Po, max);
+        if let Some(p) = &self.plan
+            && !p.okraje.is_empty()
+        {
+            q.zobrazeni = p.bez_okraju.as_ref().map(|b| b.zobrazeni[i]);
+        }
+        q
+    }
     fn zmer(
         &self,
         s: &Stroj,
@@ -66,7 +75,7 @@ impl Verze {
             }
         };
         over()?;
-        let mut q = self.param(s, i, Rezim::Po, None);
+        let mut q = self.param_mereni(s, i, None);
         q.korekce = k;
         let vstup = vzorek.obraz();
         over()?;
@@ -264,7 +273,7 @@ impl Stroj {
         let mut fotky = vec![];
         for i in vyber_podkladu(p, oznacene) {
             let Ok(z) = v.zdroj(self, i) else { continue };
-            let q = v.param(self, i, Rezim::Po, Some(768));
+            let q = v.param_mereni(self, i, Some(768));
             let o = self.0.motor.vykresli_linearne(&z, &q)?;
             let m = zmer(&o, &[]);
             a.statistiky.push(asistent::Statistika {
@@ -548,4 +557,60 @@ fn po_zruseni_pripravy_meri_kazdy_snimek_jednou() {
     assert_eq!(p.cekaji, [1]);
     p.dopln(&a, false, |_| false);
     assert_eq!(p.pripravene, [0, 1, 2]);
+}
+
+#[test]
+fn jas_pri_chveni_svetleho_okraje() {
+    let tmp = tempfile::tempdir().unwrap();
+    let posuny = [28, -28, 0, -28, 28];
+    let mut fotky = vec![];
+    for (i, posun) in posuny.iter().enumerate() {
+        let cesta = tmp.path().join(format!("{i}.png"));
+        image::RgbImage::from_fn(320, 240, |x, _| {
+            let x = x as i32 + posun;
+            image::Rgb(
+                [if (28..34).contains(&x) || x >= 178 {
+                    200u8
+                } else {
+                    70
+                }; 3],
+            )
+        })
+        .save(&cesta)
+        .unwrap();
+        fotky.push(Fotka {
+            meta: apple::metadata(&cesta).unwrap(),
+            cesta,
+        });
+    }
+    let mut p = Projekt::novy("Dron", seskup(fotky, 1).0);
+    p.stabilizace = Some(Stabilizace {
+        mereni: Some(MereniPohybu {
+            pozy: posuny
+                .map(|x| Poza::ze_slozek([f64::from(x) / 200., 0., 0., 0.]))
+                .to_vec(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let plan = p.plan_stabilizace().unwrap();
+    assert!(plan.okraje[0][0] > 0.);
+    let maly = dokresleni::plan_pro_gpu(&p, (320, u64::MAX)).unwrap();
+    assert!(maly.okraje.is_empty() && maly.priblizeni > 1.);
+    assert_eq!(plan.bez_okraju.as_deref(), Some(&maly));
+    let Ok(m) = Motor::samostatny() else { return };
+    let s = Stroj::novy(m, tmp.path().into(), Box::new(|| {}));
+    s.nastav(&p);
+    let v = s.verze().unwrap();
+    let jas: Vec<_> = (0..posuny.len())
+        .map(|i| {
+            let m = v.zmer(&s, i, Korekce::default(), || Ok(())).unwrap();
+            assert!(!m.dlazdice.is_empty());
+            m.median
+        })
+        .collect();
+    assert!(jas.iter().all(|x| (x - jas[0]).abs() < 0.01), "{jas:?}");
+    p.snimky[2].vynechan = true;
+    s.nastav(&p);
+    assert!(Arc::ptr_eq(&v.sit, &s.verze().unwrap().sit));
 }

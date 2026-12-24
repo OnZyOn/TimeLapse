@@ -92,7 +92,9 @@ mod testy {
         assert_eq!(preved(&a, 2, false), [16, 235, 16, 235, 128, 128]);
         let b = preved(&a, 2, true);
         assert_eq!(
-            b.chunks_exact(2)
+            b.as_chunks::<2>()
+                .0
+                .iter()
                 .map(|v| u16::from_le_bytes([v[0], v[1]]))
                 .collect::<Vec<_>>(),
             [64, 940, 64, 940, 512, 512].map(|v| v << 6)

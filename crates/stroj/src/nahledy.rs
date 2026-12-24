@@ -2,7 +2,7 @@ use super::*;
 use crate::dokresleni::{chybi, pripravi_zdroj};
 use half::f16;
 use obraz::Zdroj;
-type TexturaZdroj = (Zdroj, [u32; 4]);
+type TexturaZdroj = (Zdroj, [u32; 4], bool);
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::AtomicUsize;
 
@@ -110,8 +110,11 @@ pub(super) struct Ram {
     male: Lru<usize, Option<Arc<Maly>>>,
     obrazy: Lru<usize, Arc<Obraz>>,
     gpu: Lru<(usize, u64), TexturaZdroj>,
+    sousede: Lru<(usize, Option<u32>), Arc<Obraz>>,
+    nouzovy: Option<(Klic, wgpu::Texture)>,
     velke: Lru<(usize, u32, u64), TexturaZdroj>,
     textury: Lru<Klic, (wgpu::Texture, bool)>,
+    nouzovy_hist: Option<((usize, u64), Hist)>,
     hist: Lru<(usize, u64), Hist>,
     svetlo: Vec<Option<[f32; 3]>>,
     neuplne: HashSet<usize>,
@@ -135,6 +138,9 @@ impl Ram {
         self.exportuje = bezi;
         if bezi {
             self.velke.0.clear();
+            self.sousede.0.clear();
+            self.nouzovy_hist = None;
+            self.nouzovy = None;
             self.textury.0.retain(|((_, _, max, _), _)| *max <= 1024);
             self.gpu.0.truncate(kopie(ram(), true));
             self.omez();
@@ -161,6 +167,8 @@ impl Ram {
         }
         self.male.0.retain(|(_, m)| m.is_some());
         if zmena {
+            self.nouzovy_hist = None;
+            self.nouzovy = None;
             self.textury
                 .0
                 .retain(|((i, ..), _)| self.stav[*i] != StavSnimku::Ceka);
@@ -189,6 +197,7 @@ impl Ram {
 pub(super) struct Data {
     pub ram: Mutex<Ram>,
     zamky: Vec<Mutex<()>>,
+    ostry: Mutex<()>,
     priorita: Priorita,
     pub mereni: AtomicU64,
 }
@@ -246,7 +255,7 @@ fn zmena_mereni(a: &Projekt, b: &Projekt) -> bool {
         })
 }
 
-fn plan(p: &Projekt, stara: Option<&Verze>) -> Option<Arc<jadro::Plan>> {
+fn plan(p: &Projekt, stara: Option<&Verze>, limity: (u32, u64)) -> Option<Arc<jadro::Plan>> {
     if let Some(v) = stara
         && v.p.stabilizace == p.stabilizace
         && v.p.geometrie == p.geometrie
@@ -255,7 +264,7 @@ fn plan(p: &Projekt, stara: Option<&Verze>) -> Option<Arc<jadro::Plan>> {
     {
         return v.plan.clone();
     }
-    p.plan_stabilizace().map(Arc::new)
+    dokresleni::plan_pro_gpu(p, limity).map(Arc::new)
 }
 
 impl Stroj {
@@ -293,11 +302,12 @@ impl Stroj {
                     ..Default::default()
                 }),
                 zamky: (0..n).map(|_| Mutex::new(())).collect(),
+                ostry: Mutex::default(),
                 priorita: Priorita::default(),
                 mereni: AtomicU64::new(0),
             })
         };
-        let plan = plan(p, stara.as_ref());
+        let plan = plan(p, stara.as_ref(), self.0.limity);
         let merit = stejna.is_none_or(|v| {
             zmena_mereni(&v.p, p)
                 || v.p.geometrie != p.geometrie
@@ -318,7 +328,7 @@ impl Stroj {
         });
         let mut v = Verze {
             potreba: stejny_plan.map(|v| v.potreba.clone()).unwrap_or_default(),
-            sit: stejny_vyber.map(|v| v.sit.clone()).unwrap_or_default(),
+            sit: stejna.map(|v| v.sit.clone()).unwrap_or_default(),
             rev_zdroje: stejny_plan
                 .and(stejny_vyber)
                 .map_or_else(|| stejna.map_or(1, |v| v.rev + 1), |v| v.rev_zdroje),
@@ -449,7 +459,9 @@ impl Stroj {
             .is_some_and(|a| Arc::ptr_eq(&a.data, &v.data))
         {
             zam(&self.0.fronta).zadane.remove(&t);
-            if let Err(e) = r {
+            if let Err(e) = r
+                && !matches!(e, Chyba::Zruseno)
+            {
                 stav.udalosti.push(Udalost::Chyba {
                     uloha: Uloha::Nahledy,
                     text: e.to_string(),
@@ -475,7 +487,12 @@ impl Stroj {
         let h = {
             let mut a = zam(&v.data.ram);
             a.obnov_opar(i);
-            a.hist.dej(&(i, v.rev))
+            a.hist.dej(&(i, v.rev)).or_else(|| {
+                a.nouzovy_hist
+                    .as_ref()
+                    .filter(|(k, _)| *k == (i, v.rev))
+                    .map(|(_, h)| h.clone())
+            })
         };
         if h.is_none() {
             self.zadej(&v, Ukol::Histogram(i, v.rev), 1)
@@ -500,12 +517,22 @@ impl Stroj {
                 && (if j == i { a.hra } else { i.abs_diff(j) <= 3 });
         }
         if a.posledni.is_none_or(|(j, _)| i != j) {
+            a.nouzovy_hist = None;
+            a.nouzovy = None;
             a.posledni = Some((i, Instant::now()))
         }
         let smer = if a.zpet { -1 } else { 1 };
         let hra = a.hra;
         let exportuje = a.exportuje;
         a.obnov_opar(i);
+        if let Some((_, t)) = a.nouzovy.as_ref().filter(|(j, _)| *j == k) {
+            return Some(Nahled {
+                sirka: t.width(),
+                vyska: t.height(),
+                textura: t.clone(),
+                docasny: true,
+            });
+        }
         let x = a.textury.dej(&k);
         let zaloha = a
             .textury
@@ -650,21 +677,24 @@ impl Verze {
         }
         let o = self.nacti_pracovni(s, i, viditelny)?;
         let z = if chybi(self.plan.as_deref(), i) {
-            let (o, b) = pripravi_zdroj(
+            let (o, b, nouzove) = pripravi_zdroj(
                 Arc::unwrap_or_clone(o),
                 self.plan.as_deref().map(|p| (p, &self.p.geometrie)),
+                s.0.limity,
                 i,
                 |j| self.nacti_pracovni(s, j, viditelny),
                 self.sit.get(),
                 || Ok(()),
             )?;
-            (s.0.motor.nahraj(&o), b)
+            (s.0.motor.nahraj(&o), b, nouzove)
         } else {
-            (s.0.motor.nahraj(&o), [0; 4])
+            (s.0.motor.nahraj(&o), [0; 4], false)
         };
         let mut a = zam(&self.data.ram);
         let n = kopie(ram(), a.exportuje);
-        a.gpu.vloz(k, z.clone(), n);
+        if !z.2 {
+            a.gpu.vloz(k, z.clone(), n);
+        }
         Ok(z)
     }
     pub(super) fn param(&self, s: &Stroj, i: usize, r: Rezim, max: Option<u32>) -> Parametry {
@@ -744,13 +774,16 @@ impl Verze {
                 zam(ram).male.vloz(i, x, 320)
             }
             Ukol::Histogram(i, rev) if rev == self.rev => {
-                if let Ok((z, okraj)) = self.zdroj_pro(s, i, false) {
+                if let Ok((z, okraj, nouzove)) = self.zdroj_pro(s, i, false) {
                     let mut q = self.param_pro(s, i, Rezim::Po, Some(1024), false);
-                    q.okraj = okraj;
+                    self.nastav_okraj(&mut q, i, okraj);
                     let v = m.vykresli(&z, &q)?;
-                    zam(ram)
-                        .hist
-                        .vloz((i, rev), Arc::new(obraz::histogram(&v)), 8)
+                    let hist = Arc::new(obraz::histogram(&v));
+                    if nouzove {
+                        zam(ram).nouzovy_hist = Some(((i, rev), hist))
+                    } else {
+                        zam(ram).hist.vloz((i, rev), hist, 8)
+                    }
                 }
             }
             Ukol::Zobraz(k) | Ukol::Ostry(k) => {
@@ -776,7 +809,22 @@ impl Verze {
                     ((pravy - l) * x as f32).max((b - t) * y as f32) / w.max(h).max(1) as f32;
                 let priblizeni = self.plan.as_ref().map_or(1., |p| p.priblizeni);
                 let cil = ((max as f32 * priblizeni / pomer).ceil() as u32).min(w.max(h));
-                let (z, okraj) = if ostry && cil > 1024 {
+                let (z, okraj, nouzove) = if ostry && cil > 1024 {
+                    let _z = zam(&self.data.ostry);
+                    let over = || {
+                        if s.verze()
+                            .is_none_or(|v| v.rev != rev || !Arc::ptr_eq(&v.data, &self.data))
+                        {
+                            return Err(Chyba::Zruseno);
+                        }
+                        let a = zam(ram);
+                        if a.exportuje || a.posledni.is_some_and(|(j, _)| j != i) {
+                            Err(Chyba::Zruseno)
+                        } else {
+                            Ok(())
+                        }
+                    };
+                    over()?;
                     let ulozeny = {
                         let mut a = zam(ram);
                         if a.exportuje {
@@ -790,29 +838,48 @@ impl Verze {
                         let _prednost = self.data.priorita.zacni();
                         let max = (cil < w.max(h)).then_some(cil);
                         let o = self.dekoduj(i, max, true)?;
-                        let (o, b) = pripravi_zdroj(
+                        let (o, b, nouzove) = pripravi_zdroj(
                             o,
                             self.plan.as_deref().map(|p| (p, &self.p.geometrie)),
+                            s.0.limity,
                             i,
-                            |j| self.dekoduj(j, max, true).map(Arc::new),
-                            self.sit.get(),
-                            || {
-                                if zam(ram).exportuje {
-                                    Err(Chyba::Zruseno)
-                                } else {
-                                    Ok(())
+                            |j| {
+                                over()?;
+                                if let Some(o) = zam(ram).sousede.dej(&(j, max)) {
+                                    return Ok(o);
                                 }
+                                let o = Arc::new(self.dekoduj(j, max, true)?);
+                                over()?;
+                                let mut a = zam(ram);
+                                if !a.exportuje {
+                                    a.sousede.vloz((j, max), o.clone(), 4);
+                                    let mut volno = limit(crate::ram(), false) / 2;
+                                    a.sousede.0.retain(|(_, o)| {
+                                        let vel = o.data.capacity() * 8;
+                                        if vel > volno {
+                                            return false;
+                                        }
+                                        volno -= vel;
+                                        true
+                                    });
+                                }
+                                Ok(o)
                             },
+                            self.sit.get(),
+                            over,
                         )?;
                         if zam(ram).exportuje {
                             return Ok(());
                         }
-                        let z = (m.nahraj(&o), b);
+                        over()?;
+                        let z = (m.nahraj(&o), b, nouzove);
                         let mut a = zam(ram);
                         if a.exportuje {
                             return Ok(());
                         }
-                        a.velke.vloz((i, cil, self.rev_zdroje), z.clone(), 2);
+                        if !nouzove {
+                            a.velke.vloz((i, cil, self.rev_zdroje), z.clone(), 2);
+                        }
                         z
                     }
                 } else {
@@ -838,10 +905,16 @@ impl Verze {
                 } else {
                     q
                 };
-                q.okraj = okraj;
+                self.nastav_okraj(&mut q, i, okraj);
                 let tex = m.vykresli_texturu(&z, &q)?;
                 let mut a = zam(ram);
                 if (ostry || max > 1024) && a.exportuje {
+                    return Ok(());
+                }
+                if nouzove {
+                    if a.posledni.is_some_and(|(j, _)| j == i) {
+                        a.nouzovy = Some((k, tex));
+                    }
                     return Ok(());
                 }
                 a.textury.vloz(k, (tex, !ostry && cil > 1024), 10);
@@ -1022,7 +1095,7 @@ fn dron_plan_a_zruseni_mereni() {
     });
     let v = Verze {
         p: Arc::new(p.clone()),
-        plan: plan(&p, None),
+        plan: plan(&p, None, (16384, u64::MAX)),
         rev: 1,
         rev_zdroje: 1,
         sit: Default::default(),
@@ -1030,17 +1103,24 @@ fn dron_plan_a_zruseni_mereni() {
         data: Arc::new(Data {
             ram: Mutex::new(Ram::default()),
             zamky: vec![],
+            ostry: Mutex::default(),
             priorita: Priorita::default(),
             mereni: AtomicU64::new(0),
         }),
     };
     let puvodni = v.plan.as_ref().unwrap();
     p.klice.insert(0, Upravy::default());
-    assert!(Arc::ptr_eq(puvodni, &plan(&p, Some(&v)).unwrap()));
+    assert!(Arc::ptr_eq(
+        puvodni,
+        &plan(&p, Some(&v), (16384, u64::MAX)).unwrap()
+    ));
     p.geometrie.orez = [0.1, 0.1, 0.9, 0.9];
-    assert!(!Arc::ptr_eq(puvodni, &plan(&p, Some(&v)).unwrap()));
+    assert!(!Arc::ptr_eq(
+        puvodni,
+        &plan(&p, Some(&v), (16384, u64::MAX)).unwrap()
+    ));
     p.stabilizace.as_mut().unwrap().zapnuto = false;
-    assert!(plan(&p, Some(&v)).is_none());
+    assert!(plan(&p, Some(&v), (16384, u64::MAX)).is_none());
 
     let stop = Arc::new(AtomicBool::new(false));
     let mut stav = Stav {
@@ -1134,6 +1214,7 @@ fn rozkmitany_vyrez() {
         pripravi_zdroj(
             o.clone(),
             Some((&plan, &p.geometrie)),
+            (16384, u64::MAX),
             2,
             |_| panic!(),
             None,
@@ -1147,6 +1228,7 @@ fn rozkmitany_vyrez() {
         pripravi_zdroj(
             o.clone(),
             Some((&plan, &p.geometrie)),
+            (16384, u64::MAX),
             0,
             cti,
             None,
@@ -1154,26 +1236,76 @@ fn rozkmitany_vyrez() {
         ),
         Err(Chyba::Zruseno)
     ));
-    let (bez, _) = pripravi_zdroj(
+    assert!(matches!(
+        pripravi_zdroj(
+            o.clone(),
+            Some((&plan, &p.geometrie)),
+            (16384, u64::MAX),
+            0,
+            |_| Err(Chyba::Zruseno),
+            None,
+            || Ok(())
+        ),
+        Err(Chyba::Zruseno)
+    ));
+    let (_, b, _) = pripravi_zdroj(
         o.clone(),
         Some((&plan, &p.geometrie)),
+        (320, u64::MAX),
+        0,
+        |_| panic!(),
+        None,
+        || Ok(()),
+    )
+    .unwrap();
+    assert_eq!(b, [0; 4]);
+    let prvni = plan.sousede(0, 3)[0].0;
+    let dalsi = std::cell::Cell::new(false);
+    pripravi_zdroj(
+        o.clone(),
+        Some((&plan, &p.geometrie)),
+        (16384, u64::MAX),
+        0,
+        |j| {
+            if j == prvni {
+                return Err("Vadný soused".into());
+            }
+            dalsi.set(true);
+            cti(j)
+        },
+        None,
+        || Ok(()),
+    )
+    .unwrap();
+    assert!(dalsi.get());
+    let (bez, _, nouzove) = pripravi_zdroj(
+        o.clone(),
+        Some((&plan, &p.geometrie)),
+        (16384, u64::MAX),
         0,
         |_| Err("Vadný soused".into()),
         None,
         || Ok(()),
     )
     .unwrap();
+    assert!(nouzove);
     assert!(bez.data.iter().all(|b| b[0].to_f32() > 0.));
     for n in 1..=2 {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(n)
             .build()
             .unwrap();
-        let (a, b) = pool
+        let (a, b, _) = pool
             .install(|| {
-                pripravi_zdroj(o.clone(), Some((&plan, &p.geometrie)), 0, cti, None, || {
-                    Ok(())
-                })
+                pripravi_zdroj(
+                    o.clone(),
+                    Some((&plan, &p.geometrie)),
+                    (16384, u64::MAX),
+                    0,
+                    cti,
+                    None,
+                    || Ok(()),
+                )
             })
             .unwrap();
         assert_eq!(b[0], (plan.okraje[0][0] * 320.).ceil() as u32);
@@ -1193,7 +1325,7 @@ fn rozkmitany_vyrez() {
     let s = Stroj::novy(m, tmp.path().into(), Box::new(|| {}));
     s.nastav(&p);
     let v = s.verze().unwrap();
-    let (z, okraj) = v.zdroj_pro(&s, 0, true).unwrap();
+    let (z, okraj, _) = v.zdroj_pro(&s, 0, true).unwrap();
     let mut q = v.param(&s, 0, Rezim::Po, None);
     q.okraj = okraj;
     over(&s.0.motor.vykresli_linearne(&z, &q).unwrap().data);

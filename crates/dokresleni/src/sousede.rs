@@ -57,7 +57,57 @@ impl Mrizka {
         if k == 0. { p } else { narovnej(p, k) }
     }
 }
+// Kladné hodnoty f16 mají stejné pořadí jako jejich bity. Hledáme
+// nahromadění na horním konci histogramu, ne jednotlivý horký pixel.
+fn bila(o: &Obraz) -> Barva {
+    let krok = (o.data.len() / 65536) | 1;
+    let mut hist = vec![[0u32; 3]; 0x7c00];
+    for p in o.data.iter().step_by(krok) {
+        for c in 0..3 {
+            if let Some(h) = hist.get_mut(p[c].to_bits() as usize) {
+                h[c] += 1;
+            }
+        }
+    }
+    let n = o.data.len().div_ceil(krok) as u32;
+    let mut mez = [f32::INFINITY; 3];
+    let mut ploche = 0;
+    for c in 0..3 {
+        let mut nad = 0;
+        for (i, h) in hist.iter().enumerate().rev() {
+            if h[c] >= (n / 2000).max(8) {
+                let v = f16::from_bits(i as u16).to_f32();
+                if h[c] + 2 >= n {
+                    ploche += 1;
+                }
+                if v > 0. && (h[c] + 2 < n || v >= 0.98) {
+                    mez[c] = 0.98 * v;
+                }
+                break;
+            }
+            nad += h[c];
+            if nad > (n / 10000).max(2) {
+                break;
+            }
+        }
+    }
+    // Dvě ploché barvy lišící se jen jedním kanálem nedokládají saturaci.
+    if let Some(c) = mez.iter().position(|v| v.is_finite())
+        && ploche == 2
+        && mez.iter().filter(|v| v.is_finite()).count() == 1
+        && hist.iter().filter(|h| h[c] > 0).take(3).count() < 3
+    {
+        mez[c] = f32::INFINITY;
+    }
+    mez
+}
+fn prepal(a: Barva, mez: Barva) -> bool {
+    (0..3).any(|c| a[c] >= mez[c])
+}
+
 struct Soused<'a> {
+    bila: Barva,
+    cilova: Barva,
     z: &'a Zdroj<'a>,
     m: Mrizka,
     k: f64,
@@ -114,6 +164,7 @@ struct Shoda {
     zisk: Barva,
     chyba: f32,
     pokryti: f32,
+    rozsah: [f32; 2],
 }
 fn zmer(cil: &Obraz, m: Mrizka, s: &Soused, str: Strana, i: usize) -> Shoda {
     let krok = str.delka as f32 / str.kroku as f32;
@@ -178,24 +229,49 @@ fn zmer(cil: &Obraz, m: Mrizka, s: &Soused, str: Strana, i: usize) -> Shoda {
         }
     }
     let mut zisky: [Vec<f32>; 3] = from_fn(|_| Vec::new());
-    for (p, a, _) in body {
+    let mut min = f32::INFINITY;
+    let mut max = 0f32;
+    let mut soucet = [0.; 3];
+    let mut vzor = 0.;
+    let mut pocet = 0;
+    for (p, a, l) in body {
+        min = min.min(l);
+        max = max.max(l);
         if let Some(b) = vzorek(s.z.obraz, posun(p, d)) {
+            if prepal(b, s.bila) && !prepal(a, s.cilova) {
+                continue;
+            }
+            for c in 0..3 {
+                soucet[c] += b[c];
+            }
+            vzor += l;
+            pocet += 1;
+            if prepal(a, s.cilova) || prepal(b, s.bila) {
+                continue;
+            }
             for j in 0..3 {
-                if (0.004..0.995).contains(&a[j]) && (0.004..0.995).contains(&b[j]) {
+                if a[j] > 0.004 && b[j] > 0.004 {
                     zisky[j].push(a[j] / b[j]);
                 }
             }
         }
     }
+    let dost = zisky.iter().all(|v| v.len() >= 12);
     let mut rozptyl = 0.;
     let zisk = zisky.map(|mut a| {
-        let z = median(&mut a, 1.).clamp(0.25, 4.);
+        let z = median(&mut a, 0.);
         for v in &mut a {
             *v = (*v / z - 1.).abs()
         }
         rozptyl += median(&mut a, 0.) / 3.;
         z
     });
+    // I při dobrém mediánu může větší část švu po korekci ujet.
+    let po = jas(from_fn(|c| soucet[c] * zisk[c]));
+    let mut chyba = 18. * e + 3. * rozptyl;
+    if !dost || chyba > 1.8 || (po - vzor).abs() > 0.25 * vzor + pocet as f32 * 0.0005 {
+        chyba = f32::INFINITY;
+    }
     let mut n = 0;
     for j in 0..8 {
         for h in 1..=4 {
@@ -211,8 +287,15 @@ fn zmer(cil: &Obraz, m: Mrizka, s: &Soused, str: Strana, i: usize) -> Shoda {
     Shoda {
         d,
         zisk,
-        chyba: 18. * e + 3. * rozptyl,
+        chyba,
         pokryti: n as f32 / 32.,
+        rozsah: [min * 0.65 - 0.003, max * 1.35 + 0.003],
+    }
+}
+
+impl Shoda {
+    fn tmavy(self) -> bool {
+        jas(self.zisk) > 4.01
     }
 }
 
@@ -253,17 +336,30 @@ fn priprav(
                         if rozdil < 1.5 {
                             a.d = mezi(a.d, b.d, 0.2);
                         }
+                        // Při skoku přes čtvrtinu vyřadíme méně spolehlivý odhad.
+                        if (a.chyba > b.chyba
+                            || (a.chyba == b.chyba
+                                && jas(a.zisk).ln().abs() > jas(b.zisk).ln().abs()))
+                            && (0..3).any(|c| (a.zisk[c] / b.zisk[c]).ln().abs() > 0.23)
+                        {
+                            a.chyba = f32::INFINITY;
+                        }
                         if (0..3).all(|c| (a.zisk[c] / b.zisk[c] - 1.).abs() < 0.08) {
                             a.zisk = mezi(a.zisk, b.zisk, 0.2);
                         }
                     }
                 }
             }
-            let mut poradi: Vec<_> = (0..r.len()).collect();
+            let mut poradi: Vec<_> = (0..r.len())
+                .filter(|&j| shody[j].chyba.is_finite())
+                .collect();
             poradi.sort_by(|&a, &b| {
                 let cena =
                     |j: usize| shody[j].chyba.min(1.5) - 0.25 * shody[j].pokryti + 0.025 * j as f32;
-                cena(a).total_cmp(&cena(b))
+                shody[a]
+                    .tmavy()
+                    .cmp(&shody[b].tmavy())
+                    .then_with(|| cena(a).total_cmp(&cena(b)))
             });
             Usek { shody, poradi }
         })
@@ -278,16 +374,26 @@ fn prolnout(a: Option<Vzorek>, b: Option<Vzorek>, t: f32) -> Option<Vzorek> {
     }
 }
 impl Usek {
-    fn barva(&self, zdroje: &[Soused], p: [f64; 2]) -> Option<Vzorek> {
+    fn barva(&self, zdroje: &[Soused], p: [f64; 2], svetly: bool) -> Option<Vzorek> {
         let mut prvni = None;
         let mut t = 0.;
         for &j in &self.poradi {
             let a = self.shody[j];
+            if prvni.is_some() && a.tmavy() {
+                break;
+            }
             let s = &zdroje[j];
             let o = s.z.obraz;
             let q = posun(s.bod(p), a.d);
             if let Some(b) = vzorek(o, q) {
-                let v = Some((from_fn(|c| b[c] * a.zisk[c]), 1. / (1. + a.chyba)));
+                if !svetly && prepal(b, s.bila) {
+                    continue;
+                }
+                let rgb = from_fn(|c| b[c] * a.zisk[c]);
+                if !(a.rozsah[0]..=a.rozsah[1]).contains(&jas(rgb)) {
+                    continue;
+                }
+                let v = Some((rgb, 1. / (1. + a.chyba)));
                 let rezerva = q[0]
                     .min(q[1])
                     .min(o.sirka as f32 - 1. - q[0])
@@ -455,6 +561,7 @@ fn cesta(
 }
 
 struct Pas {
+    svetla: Vec<bool>,
     str: Strana,
     useky: Vec<Usek>,
     sev: Vec<Sev>,
@@ -462,6 +569,9 @@ struct Pas {
     pasmo: i32,
 }
 impl Pas {
+    fn svetly(&self, u: i32) -> bool {
+        self.svetla[u.clamp(0, self.str.delka - 1) as usize]
+    }
     fn spoje(&self, zdroje: &[Soused], m: Mrizka, k: f64) -> Vec<Vec<Sev>> {
         let str = self.str;
         (1..str.kroku)
@@ -477,8 +587,8 @@ impl Pas {
                         let [x, y] = str.xy(u, i as i32 - self.pasmo);
                         let p = m.bod(x, y, k);
                         Some((
-                            self.useky[j - 1].barva(zdroje, p)?.0,
-                            self.useky[j].barva(zdroje, p)?.0,
+                            self.useky[j - 1].barva(zdroje, p, self.svetly(u))?.0,
+                            self.useky[j].barva(zdroje, p, self.svetly(u))?.0,
                         ))
                     },
                 )
@@ -499,13 +609,13 @@ impl Pas {
                 let t =
                     spoj[(d + self.pasmo).clamp(0, spoj.len() as i32 - 1) as usize].vaha(x as f32);
                 return prolnout(
-                    self.useky[j].barva(zdroje, p),
-                    self.useky[j - 1].barva(zdroje, p),
+                    self.useky[j].barva(zdroje, p, self.svetly(u)),
+                    self.useky[j - 1].barva(zdroje, p, self.svetly(u)),
                     t,
                 );
             }
         }
-        self.useky[f as usize].barva(zdroje, p)
+        self.useky[f as usize].barva(zdroje, p, self.svetly(u))
     }
 }
 
@@ -540,9 +650,16 @@ pub fn dopln(
     over()?;
     let k = if k.is_finite() { k } else { 0. };
     let m = Mrizka::nova(cil);
+    let cilova = if zdroje.is_empty() {
+        [f32::INFINITY; 3]
+    } else {
+        bila(cil)
+    };
     let zdroje: Vec<_> = zdroje
         .iter()
         .map(|z| Soused {
+            cilova,
+            bila: bila(z.obraz),
             z,
             m: Mrizka::nova(z.obraz),
             k,
@@ -573,6 +690,12 @@ pub fn dopln(
         };
         let useky = priprav(cil, m, &zdroje, str, &over)?;
         let mut pas = Pas {
+            svetla: (0..delka)
+                .map(|u| {
+                    let [x, y] = str.xy(u, 0);
+                    prepal(cti(cil, x as u32, y as u32), cilova)
+                })
+                .collect(),
             str,
             useky,
             sev: vec![],
@@ -851,6 +974,55 @@ mod testy {
     #[test]
     fn expozice() {
         assert!(pokus(1.3, 0., false, 0.) >= 38.);
+    }
+    #[test]
+    fn prepal_a_tmavy_soused() {
+        let cil = Obraz::z_funkce(W, H, |x, y| scena(x as f32, y as f32));
+        let svetly = Obraz::z_funkce(W, H, |x, y| {
+            let a = scena(x as f32 - 40., y as f32);
+            from_fn(|c| (8. * a[c]).min([1.1, 1.2, 1.3][c]))
+        });
+        let tmavy = Obraz::z_funkce(W, H, |x, y| scena(x as f32 - 40., y as f32).map(|v| v / 4.));
+        let z = [&svetly, &tmavy].map(|obraz| Zdroj {
+            obraz,
+            matice: posuv(&cil, 40., 0.),
+        });
+        for n in 1..=2 {
+            let d = dopln(&cil, vlevo(), 0., &z[..n], || Ok(())).unwrap();
+            for y in 0..H {
+                for x in 0..40 {
+                    let q = d.jistota[(y * (W + 40) + x) as usize];
+                    let a = d.obraz.rgb(x, y);
+                    assert!(a.into_iter().all(|v| v < 0.7));
+                    if n == 1 {
+                        assert_eq!(q, 0);
+                    } else {
+                        assert!(q > 128);
+                        assert!((a[1] - scena(x as f32 - 40., y as f32)[1]).abs() < 0.001);
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn prepal_za_hranou_pri_platnem_zisku() {
+        let cil = Obraz::z_funkce(W, H, |x, y| scena(x as f32, y as f32));
+        let obraz = Obraz::z_funkce(W, H, |x, y| {
+            if x < 20 {
+                [0.66, 0.65, 0.67]
+            } else {
+                scena(x as f32 - 40., y as f32)
+            }
+        });
+        let z = Zdroj {
+            obraz: &obraz,
+            matice: posuv(&cil, 40., 0.),
+        };
+        let d = dopln(&cil, vlevo(), 0., &[z], || Ok(())).unwrap();
+        for radek in d.jistota.as_chunks::<{ (W + 40) as usize }>().0 {
+            assert_eq!(radek[10], 0);
+            assert!(radek[30] > 128);
+        }
     }
     #[test]
     fn odchylka() {

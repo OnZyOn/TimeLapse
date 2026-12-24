@@ -229,7 +229,7 @@ fn matice(r: &RawImage, k: f32) -> M {
 // Planckova křivka v CIE 1960 uv, odstín ve směru normály.
 fn uv(k: f32) -> [f32; 2] {
     [
-        (0.86011776 + 1.5411825e-4 * k + 1.2864121e-7 * k * k)
+        (0.86011776 + 1.5411825e-4 * k + 1.286_412e-7 * k * k)
             / (1. + 8.424202e-4 * k + 7.081452e-7 * k * k),
         (0.31739873 + 4.2280625e-5 * k + 4.2048169e-8 * k * k)
             / (1. - 2.8974182e-5 * k + 1.6145605e-7 * k * k),
@@ -364,8 +364,10 @@ impl Optika {
                             dx: 1. / f(48),
                             dy: 1. / f(40),
                             data: d[76..]
-                                .chunks_exact(4)
-                                .map(|a| f32::from_be_bytes(a.try_into().unwrap()))
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
+                                .map(|a| f32::from_be_bytes(*a))
                                 .collect(),
                         });
                     }
@@ -427,12 +429,10 @@ fn raw(c: &Path, dummy: bool) -> Vysledek<(RawImage, f32, Optika)> {
                 .map(|e| e.force_f32(0))
         })
         .unwrap_or(0.);
-    if !dummy {
-        if let Ok(Some(i)) = d.ifd(WellKnownIFD::Raw) {
-            for tag in [DngTag::OpcodeList2, DngTag::OpcodeList3] {
-                if let Some(e) = i.get_entry(tag) {
-                    opt.pridej(e.value.get_data())
-                }
+    if !dummy && let Ok(Some(i)) = d.ifd(WellKnownIFD::Raw) {
+        for tag in [DngTag::OpcodeList2, DngTag::OpcodeList3] {
+            if let Some(e) = i.get_entry(tag) {
+                opt.pridej(e.value.get_data())
             }
         }
     }
@@ -643,7 +643,7 @@ const SRGB: M = [
 fn profil(b: &[u8]) -> (M, bool) {
     let mut red = 0.;
     if b.len() >= 132 {
-        for tag in b[132..].chunks_exact(12).take(cislo(b, 128)) {
+        for tag in b[132..].as_chunks::<12>().0.iter().take(cislo(b, 128)) {
             if &tag[..4] == b"rXYZ" {
                 let i = cislo(tag, 4);
                 if i + 20 <= b.len() {
@@ -723,7 +723,8 @@ fn uplny_jpeg(b: &[u8]) -> bool {
     }
     false
 }
-fn rastr(c: &Path, pix: bool) -> Vysledek<((u32, u32), Option<(DynamicImage, Vec<u8>)>)> {
+type Raster = ((u32, u32), Option<(DynamicImage, Vec<u8>)>);
+fn rastr(c: &Path, pix: bool) -> Vysledek<Raster> {
     use std::io::{Read, Seek, SeekFrom};
     let ext = c
         .extension()
@@ -833,7 +834,7 @@ pub fn nacti(c: &Path, max_strana: Option<u32>, raw: Option<&VolbyRaw>) -> Vysle
             .map(|i| {
                 let x = i as f32 / 65535.;
                 if adobe {
-                    x.powf(2.19921875)
+                    x.powf(2.199_218_8)
                 } else {
                     linearni(x)
                 }
@@ -869,8 +870,9 @@ fn srgb(o: &Obraz) -> Vec<[u8; 4]> {
         .collect()
 }
 pub fn nahled(c: &Path, max_strana: u32) -> Vysledek<(u32, u32, Vec<[u8; 4]>)> {
-    if je_raw(c) && max_strana > 0 {
-        if let Ok(im) = cti(c, || {
+    if je_raw(c)
+        && max_strana > 0
+        && let Ok(im) = cti(c, || {
             let s = RawSource::new(c)?;
             let d = rawler::get_decoder(&s).map_err(chyba)?;
             let mut im = d
@@ -892,13 +894,13 @@ pub fn nahled(c: &Path, max_strana: u32) -> Vysledek<(u32, u32, Vec<[u8; 4]>)> {
                 im.apply_orientation(o)
             }
             Ok(im.thumbnail(max_strana, max_strana).into_rgb8())
-        }) {
-            return Ok((
-                im.width(),
-                im.height(),
-                im.pixels().map(|p| [p[0], p[1], p[2], 255]).collect(),
-            ));
-        }
+        })
+    {
+        return Ok((
+            im.width(),
+            im.height(),
+            im.pixels().map(|p| [p[0], p[1], p[2], 255]).collect(),
+        ));
     }
     let im = nacti(c, Some(max_strana), None)?;
     Ok((im.sirka, im.vyska, srgb(&im)))

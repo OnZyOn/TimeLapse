@@ -1,4 +1,4 @@
-name: Kontrola macOS
+name: Kontrola macOS a Windows
 
 on: [push, pull_request]
 
@@ -20,3 +20,19 @@ jobs:
       - run: scripts/sestav.sh
         env:
           RUSTUP_TOOLCHAIN: stable
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+      - run: cargo +stable-x86_64-pc-windows-msvc test --workspace --locked
+      - uses: actions/upload-artifact@v6
+        if: ${{ !cancelled() && hashFiles('target/obrazovky/**') != '' }}
+        with:
+          name: obrazovky-windows
+          path: target/obrazovky/
+          if-no-files-found: ignore

@@ -134,6 +134,7 @@ fn dron_zmenseni_prumeruje_plochu() {
 use ::dokresleni::Sit;
 #[derive(Default)]
 pub(super) struct Model {
+    pokus: AtomicBool,
     sit: std::sync::OnceLock<Sit>,
     zamek: Mutex<()>,
 }
@@ -149,9 +150,10 @@ pub enum StavDokresleni {
     Chybi,
     Uceni(Prubeh),
     Pripraveno,
+    Pozastaveno,
 }
 
-fn popis_uceni() -> &'static str {
+pub(super) fn popis_uceni() -> &'static str {
     jadro::t!(
         "Učím se záběr pro dokreslení",
         "Learning the shot to fill in edges"
@@ -171,7 +173,7 @@ impl Verze {
 }
 impl Stroj {
     pub fn stav_dokresleni(&self) -> StavDokresleni {
-        let Some(v) = self.verze().filter(Verze::potrebuje_sit) else {
+        let Some(v) = self.verze().filter(|v| v.potreba.get() == Some(&true)) else {
             return StavDokresleni::NeniTreba;
         };
         if v.sit.get().is_some() {
@@ -180,12 +182,23 @@ impl Stroj {
         self.prubeh()
             .into_iter()
             .find(|p| p.popis == popis_uceni())
-            .map_or(StavDokresleni::Chybi, StavDokresleni::Uceni)
+            .map_or_else(
+                || {
+                    if v.sit.pokus.load(Relaxed) {
+                        StavDokresleni::Pozastaveno
+                    } else {
+                        StavDokresleni::Chybi
+                    }
+                },
+                StavDokresleni::Uceni,
+            )
     }
     /// Zrušení přes zrus(Uloha::Stabilizace). Dokončení probudí rozhraní.
     pub fn nauc_dokresleni(&self) {
         if matches!(self.stav_dokresleni(), StavDokresleni::Chybi)
             && !zam(&self.0.stav).bezi.contains_key(&Uloha::Stabilizace)
+            && let Some(v) = self.verze()
+            && !v.sit.pokus.swap(true, Relaxed)
         {
             self.spust_volitelne(Uloha::Stabilizace, |u| {
                 u.zajisti_sit()?;
@@ -209,14 +222,15 @@ impl Stroj {
         let dohled = self.0.rizeni.sleduj();
         self.0.bazen.spawn_fifo(move || {
             let _d = dohled;
-            if v.sit.get().is_none()
-                && v.potrebuje_sit()
+            if v.potrebuje_sit()
+                && v.sit.get().is_none()
                 && let Ok(_z) = v.sit.zamek.try_lock()
                 && let Some(k) = s.0.disk.klic_site(&v.p)
                 && let Some(sit) = s.0.disk.nacti_sit(&k)
             {
                 s.nastav_sit(&v, sit)
             }
+            s.bud();
         });
     }
 }
@@ -259,7 +273,11 @@ impl Prace {
         }
         self.over()?;
         if priklady.is_empty() {
-            return Ok(());
+            return Err(jadro::t!(
+                "Pro učení dokreslení se nepodařilo načíst žádný snímek.",
+                "No frames could be read for edge fill training."
+            )
+            .into());
         }
         let sit = Sit::nauc(&priklady, || self.over(), |i, n| self.postup(i, n, text))?;
         self.over()?;

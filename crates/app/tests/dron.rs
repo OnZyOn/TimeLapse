@@ -363,7 +363,7 @@ fn dron_skvrna_pouziva_souradnice_fotografie() {
 }
 
 fn pockej_na_mereni(h: &mut H) {
-    for _ in 0..500 {
+    for _ in 0..4000 {
         h.run_steps(1);
         if h.state().uloha(stroj::Uloha::Stabilizace).is_none() {
             h.run_steps(2);
