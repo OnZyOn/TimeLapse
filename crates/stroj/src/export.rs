@@ -404,14 +404,14 @@ impl Davka {
 }
 // Dvě vlny práce stačí pro překrytí dekódování a slučování. Počet
 // omezujeme i u malých fotek a při chybějících rozměrech v metadatech.
-fn vejde_se(aktivni: &[Davka], dalsi: &Davka) -> bool {
+fn vejde_se(aktivni: &[Davka], dalsi: &Davka, rozpocet: u64) -> bool {
     aktivni.is_empty()
         || (aktivni.iter().map(|d| d.pocet.max(1)).sum::<usize>() + dalsi.pocet.max(1)
             <= 2 * DEKODERY
             && aktivni
                 .iter()
                 .fold(dalsi.bajty, |b, d| b.saturating_add(d.bajty))
-                <= rozpocet())
+                <= rozpocet)
 }
 
 #[derive(Default)]
@@ -504,7 +504,7 @@ fn dekoduj(
             kontrola()?;
             // Rozpočet držíme až do potvrzení od GPU, včetně výsledků
             // hotových mimo pořadí. Příliš velká skupina projde sama.
-            while fronta.is_empty() && !vejde_se(&plan[prvni..dalsi], d) {
+            while fronta.is_empty() && !vejde_se(&plan[prvni..dalsi], d, rozpocet()) {
                 if uvolneno.recv().is_err() {
                     return Ok(());
                 }
@@ -513,7 +513,7 @@ fn dekoduj(
             while uvolneno.try_recv().is_ok() {
                 prvni += 1;
             }
-            while dalsi < plan.len() && vejde_se(&plan[prvni..dalsi], &plan[dalsi]) {
+            while dalsi < plan.len() && vejde_se(&plan[prvni..dalsi], &plan[dalsi], rozpocet()) {
                 let davka = &plan[dalsi];
                 let mut skupina = Vec::new();
                 for k in 0..davka.pocet {
@@ -665,9 +665,12 @@ mod testy_proudu {
         let male = [davka(0, 6000), davka(1, 6000)];
         let velke = [davka(0, 15000), davka(1, 15000)];
         assert_eq!(male[0].bajty, 768_000_000);
-        assert!(vejde_se(&male, &male[0]));
-        assert!(!vejde_se(&velke, &velke[0]));
-        assert!(vejde_se(&[], &davka(0, 50000)));
+        let (mac_24_gb, mac_8_gb) = (2_500_000_000, 1_073_741_824);
+        assert!(vejde_se(&male, &male[0], mac_24_gb));
+        assert!(!vejde_se(&velke, &velke[0], mac_24_gb));
+        // Menší paměť drží méně fotek, jedna dávka ale projde vždy.
+        assert!(!vejde_se(&male[..1], &male[1], mac_8_gb));
+        assert!(vejde_se(&[], &davka(0, 50000), mac_8_gb));
     }
 
     fn simuluj(
