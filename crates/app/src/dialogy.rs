@@ -917,19 +917,29 @@ impl Aplikace {
         );
         ui.add_space(20.);
         nadpis(ui, t!("Asistent", "Assistant"));
-        let mut s = self.nastaveni.souhlas;
-        if vypinac(
-            ui,
-            t!(
-                "Posílat zvolené službě zmenšené náhledy",
-                "Send small previews to the selected service"
-            ),
-            &mut s,
-        )
-        .changed()
-        {
-            self.nastaveni.souhlas = s;
-            self.nastaveni.uloz(&self.prostredi);
+        if self.nastaveni.sluzba == Sluzba::Lokalni {
+            odstavec(
+                ui,
+                t!(
+                    "Fotky ani zadání neopustí tento Mac.",
+                    "Photos and requests never leave this Mac."
+                ),
+            );
+        } else {
+            let mut s = self.nastaveni.souhlas;
+            if vypinac(
+                ui,
+                t!(
+                    "Posílat zvolené službě zmenšené náhledy",
+                    "Send small previews to the selected service"
+                ),
+                &mut s,
+            )
+            .changed()
+            {
+                self.nastaveni.souhlas = s;
+                self.nastaveni.uloz(&self.prostredi);
+            }
         }
         let mut co = Co::Zustat;
         tlacitka(ui, |ui| {
@@ -967,14 +977,14 @@ impl Aplikace {
                 "The assistant uses your subscription through the official tools on this Mac. TimeLapse never sees your password or access key."
             )),
         );
-        for s in [Sluzba::Claude, Sluzba::ChatGpt] {
+        for s in [Sluzba::Claude, Sluzba::ChatGpt, Sluzba::Lokalni] {
             egui::Frame::new()
                 .fill(PRVEK.gamma_multiply(0.7))
                 .corner_radius(RADIUS_KARTY)
                 .inner_margin(egui::Margin::symmetric(14, 10))
                 .show(ui, |ui| {
                     nadpis(ui, s.nazev());
-                    ui.push_id(s.nazev(), |ui| self.ucet(ui, s));
+                    ui.push_id(s as u8, |ui| self.ucet(ui, s));
                 });
             ui.add_space(8.);
         }

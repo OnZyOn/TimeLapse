@@ -11,12 +11,21 @@ use asistent::{Dotaz, Navrh, Sluzba, Stav};
 use eframe::egui::{self, Response, Stroke, Ui, WidgetInfo, accesskit::Role};
 use jadro::*;
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, Ordering::Relaxed},
+};
 use std::time::Instant;
 
-#[derive(PartialEq, Eq)]
+struct PraceLokalni {
+    prace: Prace<Vysledek<()>>,
+    postup: Option<Arc<AtomicU32>>,
+}
+
 struct KontextDotazu {
     projekt: std::path::PathBuf,
-    skupiny: Vec<usize>,
+    skupiny: Vec<Vec<std::path::PathBuf>>,
+    oznacene: Vec<usize>,
     sluzba: Sluzba,
 }
 
@@ -32,9 +41,11 @@ pub struct Asist {
     pub claude: Option<Stav>,
     pub chatgpt: Option<Stav>,
     pub lokalni: Option<Stav>,
-    kontrola: Option<Prace<[Stav; 2]>>,
+    kontrola: Option<Prace<[Stav; 3]>>,
     prihlaseni: Option<(Sluzba, Prace<Result<(), String>>)>,
     dotaz: Option<CekajiciDotaz>,
+    lokalni_prace: Option<PraceLokalni>,
+    cela_sekvence: bool,
     pub navrh: Option<Navrh>,
     pub ukaz_navrh: bool,
     pub chyba: Option<String>,
@@ -44,6 +55,9 @@ impl Asist {
         self.dotaz.is_some()
     }
     pub fn zastav(&self) {
+        if let Some(p) = &self.lokalni_prace {
+            p.prace.zastav();
+        }
         if let Some(d) = &self.dotaz {
             d.prace.zastav();
         }
@@ -66,41 +80,21 @@ impl Asist {
     }
 }
 
-/// Souhlas vybrané služby zůstává v nastavení, kde ho mění i dialog.
-fn cesta_souhlasu(data: &std::path::Path, sluzba: Sluzba) -> std::path::PathBuf {
-    data.join(match sluzba {
-        Sluzba::Claude => "souhlas-claude",
-        Sluzba::ChatGpt => "souhlas-chatgpt",
-        Sluzba::Lokalni => "souhlas-lokalni",
-    })
-}
-
-fn vymen_souhlas(
-    data: &std::path::Path,
-    puvodni: Sluzba,
-    souhlas: bool,
-    nova: Sluzba,
-) -> std::io::Result<bool> {
-    let nacteny = std::fs::read(cesta_souhlasu(data, nova)).is_ok_and(|d| d == b"1");
-    std::fs::create_dir_all(data)?;
-    std::fs::write(
-        cesta_souhlasu(data, puvodni),
-        if souhlas { b"1" } else { b"0" },
-    )?;
-    Ok(nacteny)
-}
-
-#[test]
-fn souhlas_patri_vybrane_sluzbe() {
-    let d = tempfile::tempdir().unwrap();
-    let (a, b) = (Sluzba::Claude, Sluzba::ChatGpt);
-    assert!(!vymen_souhlas(d.path(), a, true, b).unwrap());
-    assert!(vymen_souhlas(d.path(), b, true, a).unwrap());
-    assert!(vymen_souhlas(d.path(), a, false, b).unwrap());
-    assert!(!vymen_souhlas(d.path(), b, true, a).unwrap());
-}
-
-fn napady() -> [&'static str; 4] {
+fn napady(oznacene: bool) -> [&'static str; 4] {
+    if oznacene {
+        return [
+            jadro::t!(
+                "Sjednotit barvy a jas označených fotek",
+                "Match colors and brightness across selected photos"
+            ),
+            jadro::t!("Teplé večerní světlo", "Warm evening light"),
+            jadro::t!(
+                "Vytáhnout stíny bez přepalů",
+                "Lift shadows without clipping highlights"
+            ),
+            jadro::t!("Filmový vzhled", "Film look"),
+        ];
+    }
     [
         jadro::t!(
             "Teplý západ slunce bez blikání",
@@ -131,10 +125,14 @@ impl Aplikace {
             [
                 asistent::stav(Sluzba::Claude),
                 asistent::stav(Sluzba::ChatGpt),
+                asistent::stav(Sluzba::Lokalni),
             ]
         }));
     }
     pub fn prihlas(&mut self, s: Sluzba) {
+        if self.prostredi.offline || self.asist.prihlaseni.is_some() || s == Sluzba::Lokalni {
+            return;
+        }
         let ctx = self.ctx.clone();
         self.asist.prihlaseni = Some((
             s,
@@ -146,12 +144,32 @@ impl Aplikace {
     pub fn zrus_prihlaseni(&mut self) {
         self.asist.prihlaseni = None;
     }
-    fn kontext_dotazu(&self) -> Option<KontextDotazu> {
+    fn kontext_dotazu(&self, oznacene: Vec<usize>) -> Option<KontextDotazu> {
         let o = self.otevreny.as_ref()?;
         Some(KontextDotazu {
             projekt: o.rozpracovana.clone(),
-            skupiny: o.p.snimky.iter().map(|s| s.fotky.len()).collect(),
+            skupiny: o
+                .p
+                .snimky
+                .iter()
+                .map(|s| s.fotky.iter().map(|f| f.cesta.clone()).collect())
+                .collect(),
+            oznacene,
             sluzba: self.nastaveni.sluzba,
+        })
+    }
+
+    fn plati_kontext(&self, k: &KontextDotazu) -> bool {
+        self.otevreny.as_ref().is_some_and(|o| {
+            let snimky = &o.p.snimky;
+            k.projekt == o.rozpracovana
+                && k.sluzba == self.nastaveni.sluzba
+                && snimky.len() == k.skupiny.len()
+                && k.oznacene.iter().all(|&i| i < snimky.len())
+                && snimky
+                    .iter()
+                    .zip(&k.skupiny)
+                    .all(|(s, skupina)| s.fotky.iter().map(|f| &f.cesta).eq(skupina))
         })
     }
 
@@ -177,9 +195,10 @@ impl Aplikace {
     pub fn asistent_logika(&mut self) {
         if let Some(v) = self.asist.kontrola.as_ref().and_then(Prace::hotovo) {
             self.asist.kontrola = None;
-            if let Some([a, b]) = v {
+            if let Some([a, b, l]) = v {
                 self.asist.claude = Some(a);
                 self.asist.chatgpt = Some(b);
+                self.asist.lokalni = Some(l);
             }
         }
         if let Some(v) = self.asist.prihlaseni.as_ref().and_then(|p| p.1.hotovo()) {
@@ -195,8 +214,23 @@ impl Aplikace {
             }
             self.obnov_ucty();
         }
+        if let Some(v) = self
+            .asist
+            .lokalni_prace
+            .as_ref()
+            .and_then(|p| p.prace.hotovo())
+        {
+            self.asist.lokalni_prace = None;
+            if let Some(Err(e)) = v
+                && !matches!(e, Chyba::Zruseno)
+            {
+                self.chyba(e.to_string());
+            }
+            self.asist.kontrola = None;
+            self.obnov_ucty();
+        }
         if let Some(d) = &self.asist.dotaz
-            && self.kontext_dotazu().as_ref() != Some(&d.kontext)
+            && !self.plati_kontext(&d.kontext)
         {
             self.zrus_dotaz();
         }
@@ -240,7 +274,7 @@ impl Aplikace {
         ));
         if self
             .projekt()
-            .is_some_and(|p| p.deflicker.zapnuto && p.snimky.len() > 1)
+            .is_some_and(|p| (n.jen_klice || p.deflicker.zapnuto) && p.snimky.len() > 1)
             && self.deflicker_plati() != Some(true)
         {
             self.dialog = Some(Dialog::SpustitDeflicker);
@@ -250,8 +284,11 @@ impl Aplikace {
         self.asist.navrh = None;
         self.asist.ukaz_navrh = false;
     }
-    fn zeptej_se(&mut self) {
-        let Some(kontext) = self.kontext_dotazu() else {
+    fn zeptej_se(&mut self, oznacene: Vec<usize>) {
+        if self.prostredi.offline {
+            return;
+        }
+        let Some(kontext) = self.kontext_dotazu(oznacene.clone()) else {
             return;
         };
         self.asist.chyba = None;
@@ -261,7 +298,7 @@ impl Aplikace {
             self.stroj.clone(),
             self.nastaveni.sluzba,
             self.asist.zadani.trim().to_owned(),
-            self.nastaveni.souhlas,
+            self.nastaveni.sluzba == Sluzba::Lokalni || self.nastaveni.souhlas,
             self.ctx.clone(),
         );
         let model = match sluzba {
@@ -274,7 +311,7 @@ impl Aplikace {
             kontext,
             prace: Prace::spust(&ctx, move |stop| {
                 let (prehled, nahledy) = stroj.podklady(souhlas).map_err(|e| e.to_string())?;
-                if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                if stop.load(Relaxed) {
                     return Err(jadro::t!("Dotaz byl zrušen.", "Request canceled.").into());
                 }
                 asistent::zeptej(
@@ -284,7 +321,7 @@ impl Aplikace {
                         zadani,
                         prehled,
                         nahledy,
-                        oznacene: vec![],
+                        oznacene,
                     },
                     stop,
                 )
@@ -293,98 +330,152 @@ impl Aplikace {
         });
     }
 
-    /// Stav účtu s jedinou akcí, která teď dává smysl.
-    pub fn ucet(&mut self, ui: &mut Ui, s: Sluzba) {
-        let prihlasuje = self.asist.prihlasuje() == Some(s);
-        let (popis, barva) = match self.asist.stav(s) {
-            _ if prihlasuje => (
-                jadro::t!(
-                    "Dokončete přihlášení v prohlížeči.",
-                    "Finish signing in in your browser."
-                )
-                .to_owned(),
-                TEXT2,
-            ),
-            None if self.prostredi.offline => {
-                (jadro::t!("Bez přístupu k síti", "Offline").into(), TEXT2)
+    fn spust_lokalni_praci(&mut self, stahnout: bool) {
+        if self.prostredi.offline || self.asist.lokalni_prace.is_some() {
+            return;
+        }
+        let postup = stahnout.then(|| Arc::new(AtomicU32::new(0)));
+        let ukazatel = postup.clone();
+        let ctx = self.ctx.clone();
+        let prace = Prace::spust(&self.ctx, move |stop| {
+            if let Some(ukazatel) = ukazatel {
+                asistent::stahni_model(asistent::DOPORUCENY, stop, &|podil| {
+                    ukazatel.store(podil.clamp(0., 1.).to_bits(), Relaxed);
+                    ctx.request_repaint();
+                })
+            } else {
+                asistent::spust_lokalni(stop)
             }
-            None => (
-                jadro::t!("Zjišťuje se stav účtu…", "Checking account…").into(),
-                TEXT2,
-            ),
-            Some(Stav::Chybi) => (
-                jadro::tf!(
-                    "Nástroj {} není nainstalovaný",
-                    "{} isn’t installed",
-                    if s == Sluzba::Claude {
-                        "claude"
-                    } else {
-                        "codex"
-                    }
-                ),
-                VAROVANI,
-            ),
-            Some(Stav::Neprihlasen | Stav::Nebezi | Stav::BezModelu) => {
-                (jadro::t!("Nepřihlášeno", "Not signed in").into(), VAROVANI)
-            }
-            Some(Stav::Prihlasen(_)) => (jadro::t!("Přihlášeno", "Signed in").into(), HOTOVO),
-        };
-        let muze = matches!(self.asist.stav(s), Some(Stav::Neprihlasen)) && !prihlasuje;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.;
-            let (r, _) = ui.allocate_exact_size(egui::vec2(8., RADEK), egui::Sense::hover());
-            ui.painter()
-                .circle_filled(r.center() + egui::vec2(0., 0.5), 4., barva);
-            popisek(ui, &popis, zaklad(), TEXT);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.set_height(RADEK);
-                if prihlasuje {
-                    if Tl::nove(jadro::t!("Zrušit", "Cancel")).ukaz(ui).clicked() {
-                        self.zrus_prihlaseni();
-                    }
-                } else if muze {
-                    if Tl::nove(jadro::t!("Přihlásit", "Sign in"))
-                        .ukaz(ui)
-                        .clicked()
-                    {
-                        self.prihlas(s);
-                    }
-                } else if self.asist.overuje() {
-                    cekani(ui);
-                } else {
-                    // Kresba ikony lícuje s pravým okrajem, tlačítko kolem ní o kousek přesahuje.
-                    let r = ui.max_rect();
-                    let c = egui::Rect::from_center_size(
-                        egui::pos2(r.right() - 8., r.center().y),
-                        egui::Vec2::splat(RADEK),
-                    );
-                    let mut u = ui.new_child(egui::UiBuilder::new().id_salt("obnovit").max_rect(c));
-                    if IkonaTl::nova(
-                        Ikona::Obnovit,
-                        jadro::t!("Znovu ověřit účet", "Check account again"),
-                    )
-                    .barva(TEXT2)
-                    .ukaz(&mut u)
-                    .clicked()
-                    {
-                        self.obnov_ucty();
-                    }
-                }
-            });
         });
-        if self.asist.stav(s) == Some(&Stav::Chybi) {
+        self.asist.lokalni_prace = Some(PraceLokalni { prace, postup });
+    }
+
+    pub fn ucet(&mut self, ui: &mut Ui, s: Sluzba) {
+        use jadro::{t, tf};
+        if self.prostredi.offline {
+            odstavec(ui, t!("Bez přístupu k síti", "Offline"));
+            return;
+        }
+        let tl =
+            |ui: &mut Ui, id, text| ui.push_id(id, |ui| Tl::nove(text).ukaz(ui).clicked()).inner;
+        let otevri = |ui: &Ui, url: String| ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+        if self.asist.prihlasuje() == Some(s) {
             odstavec(
                 ui,
-                jadro::tf!(
-                    "Nainstalujte oficiální nástroj {} a ověření zopakujte. Bez asistenta funguje všechno ostatní.",
-                    "Install the official {} tool and check again. All other features are still available.",
-                    if s == Sluzba::Claude {
-                        "Claude Code"
-                    } else {
-                        "Codex"
-                    }
+                t!(
+                    "Dokončete přihlášení v prohlížeči.",
+                    "Finish signing in in your browser."
                 ),
             );
+            ui.horizontal_wrapped(|ui| {
+                if let Some(url) = asistent::odkaz_prihlaseni()
+                    && tl(ui, "znovu", t!("Otevřít znovu", "Open again"))
+                {
+                    otevri(ui, url);
+                }
+                if tl(ui, "zrusit", t!("Zrušit", "Cancel")) {
+                    self.zrus_prihlaseni();
+                }
+            });
+            self.ctx.request_repaint_after_secs(0.5);
+            return;
+        }
+        if s == Sluzba::Lokalni
+            && let Some(p) = &self.asist.lokalni_prace
+        {
+            if let Some(postup) = &p.postup {
+                let podil = f32::from_bits(postup.load(Relaxed));
+                let procenta = podil * 100.;
+                odstavec(ui, tf!("{procenta:.0} %", "{procenta:.0}%"));
+                pruh(ui, podil);
+            } else {
+                odstavec(ui, t!("Spouští se Ollama…", "Starting Ollama…"));
+            }
+            if tl(ui, "zrusit", t!("Zrušit", "Cancel")) {
+                p.prace.zastav();
+            }
+            return;
+        }
+        match self.asist.stav(s) {
+            Some(Stav::Prihlasen(_)) => {
+                zprava(
+                    ui,
+                    Ikona::Hotovo,
+                    HOTOVO,
+                    if s == Sluzba::Lokalni {
+                        t!("Připraveno, běží v tomto Macu", "Ready, runs on this Mac")
+                    } else {
+                        t!("Přihlášeno", "Signed in")
+                    },
+                );
+            }
+            Some(Stav::Neprihlasen) => {
+                if ui
+                    .push_id("prihlasit", |ui| {
+                        Tl::hlavni(t!("Přihlásit", "Sign in"))
+                            .povoleno(self.asist.prihlasuje().is_none())
+                            .ukaz(ui)
+                            .clicked()
+                    })
+                    .inner
+                {
+                    self.prihlas(s);
+                }
+                odstavec(
+                    ui,
+                    tf!(
+                        "Otevře se oficiální stránka {}. Zvolte tam Pokračovat přes Google nebo jiný způsob, který používáte.",
+                        "The official {} page will open. Choose Continue with Google or your usual sign-in method.",
+                        s.nazev()
+                    ),
+                );
+            }
+            Some(Stav::Chybi) => {
+                odstavec(
+                    ui,
+                    match s {
+                        Sluzba::Lokalni => t!("Nainstalujte Ollamu.", "Install Ollama."),
+                        Sluzba::Claude => t!("Nainstalujte Claude Code.", "Install Claude Code."),
+                        Sluzba::ChatGpt => t!("Nainstalujte Codex.", "Install Codex."),
+                    },
+                );
+                let (url, prikaz) = asistent::navod(s);
+                ui.horizontal_wrapped(|ui| {
+                    if tl(ui, "navod", t!("Otevřít návod", "Installation guide")) {
+                        otevri(ui, url.into());
+                    }
+                    if s != Sluzba::Lokalni
+                        && tl(ui, "prikaz", t!("Kopírovat příkaz", "Copy command"))
+                    {
+                        ui.ctx().copy_text(prikaz.into());
+                    }
+                });
+                if tl(ui, "overit", t!("Znovu ověřit", "Check again")) {
+                    self.obnov_ucty();
+                }
+            }
+            Some(Stav::Nebezi) => {
+                odstavec(ui, t!("Ollama neběží.", "Ollama isn’t running."));
+                if tl(ui, "spustit", t!("Spustit", "Start")) {
+                    self.spust_lokalni_praci(false);
+                }
+            }
+            Some(Stav::BezModelu) => {
+                odstavec(
+                    ui,
+                    t!(
+                        "Velikost modelu je asi 9,5 GB.",
+                        "The model is about 9.5 GB."
+                    ),
+                );
+                if tl(ui, "stahnout", t!("Stáhnout model", "Download model")) {
+                    self.spust_lokalni_praci(true);
+                }
+            }
+            None => {
+                odstavec(ui, t!("Zjišťuje se stav účtu…", "Checking account…"));
+                self.obnov_ucty();
+            }
         }
     }
 
@@ -396,10 +487,10 @@ impl Aplikace {
             "Služba",
             jadro::t!("Služba", "Service"),
             &mut sluzba,
-            &[(Sluzba::Claude, "Claude"), (Sluzba::ChatGpt, "ChatGPT")],
-            w,
+            &[Sluzba::Claude, Sluzba::ChatGpt, Sluzba::Lokalni].map(|s| (s, s.nazev())),
+            w.min(290.),
         ) {
-            match vymen_souhlas(
+            match crate::soubory::vymen_souhlas(
                 &self.prostredi.data,
                 self.nastaveni.sluzba,
                 self.nastaveni.souhlas,
@@ -429,7 +520,11 @@ impl Aplikace {
             self.karta_navrhu(ui, &n);
             return;
         }
-        let modely = asistent::modely(sluzba);
+        let modely = if self.prostredi.offline && sluzba != Sluzba::Claude {
+            vec![]
+        } else {
+            asistent::modely(sluzba)
+        };
         let model = match sluzba {
             Sluzba::Claude => &mut self.nastaveni.model_claude,
             Sluzba::ChatGpt => &mut self.nastaveni.model_chatgpt,
@@ -446,7 +541,12 @@ impl Aplikace {
             .or(modely.first())
             .map_or(String::new(), |m| jmeno(&m.nazev));
         let volby: Vec<_> = modely.iter().map(|m| (jmeno(&m.nazev), None)).collect();
-        if let Some(k) = radek_vyber(ui, "Model", &ted, &volby) {
+        let vidi = sluzba != Sluzba::Lokalni
+            || self.prostredi.offline
+            || asistent::lokalni_vidi(model.as_deref());
+        if !volby.is_empty()
+            && let Some(k) = radek_vyber(ui, "Model", &ted, &volby)
+        {
             *model = modely[k].id.clone();
             self.nastaveni.uloz(&self.prostredi);
         }
@@ -456,21 +556,61 @@ impl Aplikace {
             ui,
             jadro::t!("Co má asistent připravit", "What should the assistant do?"),
         );
+        let mut oznacene = if let Some(d) = &self.asist.dotaz {
+            d.kontext.oznacene.clone()
+        } else if self.asist.cela_sekvence {
+            vec![]
+        } else {
+            self.vzorove_pro_ai()
+        };
+        if !oznacene.is_empty() {
+            odstavec(
+                ui,
+                jadro::tf!(
+                    "AI upraví {}, zbytek se dopočítá.",
+                    "AI will edit {}; the rest will be calculated.",
+                    pocet(
+                        oznacene.len(),
+                        ["označenou fotku", "označené fotky", "označených fotek"],
+                        ["selected photo", "selected photos"]
+                    )
+                ),
+            );
+            if !self.asist.bezi()
+                && ui
+                    .push_id("cela_sekvence", |ui| {
+                        Tl::nove(jadro::t!("Celá sekvence", "Entire sequence"))
+                            .ukaz(ui)
+                            .clicked()
+                    })
+                    .inner
+            {
+                self.asist.cela_sekvence = true;
+                oznacene.clear();
+            }
+        }
         let mut zadani = std::mem::take(&mut self.asist.zadani);
         pole_s_id(
             ui,
             "Zadání pro asistenta",
             jadro::t!("Zadání pro asistenta", "Assistant request"),
             &mut zadani,
-            jadro::t!(
-                "Popište výsledek vlastními slovy, třeba teplý západ bez blikání, 4K.",
-                "Describe what you want, for example a warm sunset with no flicker in 4K."
-            ),
+            if oznacene.is_empty() {
+                jadro::t!(
+                    "Popište výsledek vlastními slovy, třeba teplý západ bez blikání, 4K.",
+                    "Describe what you want, for example a warm sunset with no flicker in 4K."
+                )
+            } else {
+                jadro::t!(
+                    "Popište, jak mají označené fotky vypadat.",
+                    "Describe how the selected photos should look."
+                )
+            },
             4,
         );
         ui.add_space(8.);
         if zadani.trim().is_empty() {
-            for s in napady() {
+            for s in napady(!oznacene.is_empty()) {
                 if napad(ui, s) {
                     zadani = s.into();
                 }
@@ -478,36 +618,55 @@ impl Aplikace {
             ui.add_space(4.);
         }
         self.asist.zadani = zadani;
-        let mut souhlas = self.nastaveni.souhlas;
-        if zaskrtnuti(
-            ui,
-            &mut souhlas,
-            &jadro::tf!(
-                "Poslat službě {} několik zmenšených náhledů bez metadat",
-                "Send a few small previews to {} without metadata",
-                sluzba.nazev()
-            ),
-        )
-        .changed()
-        {
-            self.nastaveni.souhlas = souhlas;
-            self.nastaveni.uloz(&self.prostredi);
+        if sluzba == Sluzba::Lokalni {
+            odstavec(
+                ui,
+                jadro::t!(
+                    "Fotky ani zadání neopustí tento Mac.",
+                    "Photos and requests never leave this Mac."
+                ),
+            );
+            if !vidi {
+                odstavec(
+                    ui,
+                    jadro::t!(
+                        "Tento model neumí číst fotky a dostane jen čísla.",
+                        "This model can’t see photos and receives only numbers."
+                    ),
+                );
+            }
+        } else {
+            let mut souhlas = self.nastaveni.souhlas;
+            if zaskrtnuti(
+                ui,
+                &mut souhlas,
+                &jadro::tf!(
+                    "Poslat službě {} několik zmenšených náhledů bez metadat",
+                    "Send a few small previews to {} without metadata",
+                    sluzba.nazev()
+                ),
+            )
+            .changed()
+            {
+                self.nastaveni.souhlas = souhlas;
+                self.nastaveni.uloz(&self.prostredi);
+            }
+            ui.add_space(4.);
+            odstavec(
+                ui,
+                if souhlas {
+                    jadro::t!(
+                        "Originály se neodesílají. Návrh nejdřív uvidíte a sami rozhodnete, zda ho použít.",
+                        "Originals stay on your Mac. Review the suggestion before deciding whether to apply it."
+                    )
+                } else {
+                    jadro::t!(
+                        "Bez náhledů dostane asistent jen čísla: počty snímků, křivku jasu a současná nastavení.",
+                        "With previews off, the assistant receives frame counts, the brightness curve, and current settings."
+                    )
+                },
+            );
         }
-        ui.add_space(4.);
-        odstavec(
-            ui,
-            if souhlas {
-                jadro::t!(
-                    "Originály se neodesílají. Návrh nejdřív uvidíte a sami rozhodnete, zda ho použít.",
-                    "Originals stay on your Mac. Review the suggestion before deciding whether to apply it."
-                )
-            } else {
-                jadro::t!(
-                    "Bez náhledů dostane asistent jen čísla: počty snímků, křivku jasu a současná nastavení.",
-                    "With previews off, the assistant receives frame counts, the brightness curve, and current settings."
-                )
-            },
-        );
         ui.add_space(12.);
 
         if let Some(d) = &self.asist.dotaz {
@@ -540,7 +699,8 @@ impl Aplikace {
             }
             self.ctx.request_repaint_after_secs(0.5);
         } else {
-            let muze = matches!(self.asist.stav(sluzba), Some(Stav::Prihlasen(_)));
+            let muze = !self.prostredi.offline
+                && matches!(self.asist.stav(sluzba), Some(Stav::Prihlasen(_)));
             let ma = !self.asist.zadani.trim().is_empty();
             let o = Tl::hlavni(jadro::t!("Připravit návrh", "Get suggestion"))
                 .ikona(Ikona::Asistent)
@@ -550,6 +710,8 @@ impl Aplikace {
                 .ukaz(ui);
             let o = o.on_disabled_hover_text(if muze {
                 jadro::t!("Nejdřív napište zadání.", "Enter a request first.")
+            } else if sluzba == Sluzba::Lokalni {
+                jadro::t!("Nejdřív připravte lokální AI.", "Set up Local AI first.")
             } else {
                 jadro::t!(
                     "Nejdřív se přihlaste ke službě.",
@@ -557,7 +719,8 @@ impl Aplikace {
                 )
             });
             if o.clicked() {
-                self.zeptej_se();
+                self.asist.cela_sekvence = false;
+                self.zeptej_se(oznacene);
             }
         }
         if let Some(e) = &self.asist.chyba {
@@ -592,6 +755,15 @@ impl Aplikace {
         ui.add_space(12.);
         let Some(p) = self.projekt() else { return };
         let zmeny = popis_zmen(p, n);
+        if n.jen_klice {
+            odstavec(
+                ui,
+                jadro::t!(
+                    "Ostatní klíčové snímky zůstanou beze změny.",
+                    "Other keyframes stay as they are."
+                ),
+            );
+        }
         if zmeny.is_empty() {
             zprava(
                 ui,
@@ -785,15 +957,25 @@ fn napad(ui: &mut Ui, s: &str) -> bool {
 }
 
 type Zmeny = Vec<(String, Vec<(String, String)>)>;
-/// Přehled rozdílů mezi projektem a návrhem, česky a jen to, co se opravdu změní.
+/// Přehled rozdílů mezi projektem a návrhem.
 pub fn popis_zmen(p: &Projekt, n: &Navrh) -> Zmeny {
     let mut o: Zmeny = vec![];
     let mut q = p.clone();
     n.pouzij(&mut q);
     let sipka = |a: String, b: String| format!("{a} → {b}");
-    if q.klice != p.klice {
+    let pary: Vec<_> = if n.jen_klice {
+        n.klice.iter().flatten().map(|(&i, _)| (i, i)).collect()
+    } else if q.klice != p.klice {
+        vec![(
+            q.klice.keys().next().copied().unwrap_or(0),
+            q.klice.keys().next_back().copied().unwrap_or(0),
+        )]
+    } else {
+        vec![]
+    };
+    for (prvni, posledni) in pary {
         let mut v = vec![];
-        if q.klice.len() != p.klice.len() || q.klice.len() > 1 {
+        if !n.jen_klice && (q.klice.len() != p.klice.len() || q.klice.len() > 1) {
             let k: Vec<String> = q
                 .klice
                 .keys()
@@ -806,8 +988,6 @@ pub fn popis_zmen(p: &Projekt, n: &Navrh) -> Zmeny {
                 format!("{}{dal}", k.join(", ")),
             ));
         }
-        let prvni = q.klice.keys().next().copied().unwrap_or(0);
-        let posledni = q.klice.keys().next_back().copied().unwrap_or(0);
         let (a, b, z) = (p.upravy(prvni), q.upravy(prvni), q.upravy(posledni));
         let mut radek = |nazev: &str, f: &dyn Fn(&Upravy) -> f32, m: &dyn Fn(f32) -> String| {
             let (a, b, z) = (f(&a), f(&b), f(&z));
@@ -867,6 +1047,63 @@ pub fn popis_zmen(p: &Projekt, n: &Navrh) -> Zmeny {
                 jadro::t!("Jednotlivé barvy", "Color mixer").into(),
                 hsl.join(", "),
             ));
+        }
+        let zmeneno = |rozdil: &dyn Fn(&Upravy, &Upravy) -> bool| {
+            if n.jen_klice {
+                rozdil(&a, &b)
+            } else {
+                p.klice
+                    .keys()
+                    .chain(q.klice.keys())
+                    .any(|&i| rozdil(&p.upravy(i), &q.upravy(i)))
+            }
+        };
+        for (nazev, zmena) in [
+            (
+                jadro::t!("Křivky RGB", "RGB curves"),
+                zmeneno(&|a, b| a.krivky_rgb != b.krivky_rgb),
+            ),
+            (
+                jadro::t!("Barevné tónování", "Color grading"),
+                zmeneno(&|a, b| a.tonovani != b.tonovani),
+            ),
+            (
+                jadro::t!("Detail", "Detail"),
+                zmeneno(&|a, b| a.detail != b.detail),
+            ),
+        ] {
+            if zmena {
+                v.push((nazev.into(), jadro::t!("upraveno", "adjusted").into()));
+            }
+        }
+        if zmeneno(&|a, b| a.masky != b.masky) {
+            let po = if n.jen_klice {
+                vec![b.masky.len()]
+            } else {
+                q.klice.values().map(|u| u.masky.len()).collect()
+            };
+            let min = po.iter().min().copied().unwrap_or(0);
+            let max = po.iter().max().copied().unwrap_or(0);
+            v.push((
+                jadro::t!("Počet masek", "Mask count").into(),
+                if min == max {
+                    sipka(a.masky.len().to_string(), min.to_string())
+                } else {
+                    format!("{min}–{max}")
+                },
+            ));
+        }
+        if n.jen_klice {
+            if v.is_empty() && !p.klice.contains_key(&prvni) {
+                v.push((
+                    jadro::t!("Klíčový snímek", "Keyframe").into(),
+                    jadro::t!("přidán", "added").into(),
+                ));
+            }
+            if !v.is_empty() {
+                o.push((jadro::tf!("Snímek {}", "Frame {}", prvni + 1), v));
+            }
+            continue;
         }
         if v.is_empty() {
             v.push((
@@ -1100,6 +1337,63 @@ fn pole_s_id(
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+    #[test]
+    fn popis_oznacenych_porovnava_upravy_na_stejnych_snimcich() {
+        let mut p = Projekt::novy("a", vec![]);
+        p.klice.insert(0, Upravy::default());
+        let mut upravy = Upravy {
+            expozice: 1.,
+            ..Default::default()
+        };
+        p.klice.insert(2, upravy.clone());
+        upravy.krivky_rgb.0[0][1] = 0.3;
+        upravy.tonovani.vyvazeni = 0.2;
+        upravy.detail.textura = 10.;
+        upravy.masky.push(Maska {
+            id: 1,
+            tvar: Tvar::Elipsa {
+                stred: [0.5; 2],
+                polomery: [0.25; 2],
+                uhel: 0.,
+            },
+            mekkost: 50.,
+            sila: 100.,
+            obratit: false,
+            jas: None,
+            upravy: Mistni::default(),
+        });
+        let n = Navrh {
+            jen_klice: true,
+            klice: Some([(2, upravy)].into()),
+            ..Default::default()
+        };
+        let z = popis_zmen(&p, &n);
+        assert_eq!(
+            z,
+            [(
+                jadro::tf!("Snímek {}", "Frame {}", 3),
+                vec![
+                    (
+                        jadro::t!("Křivky RGB", "RGB curves").to_owned(),
+                        jadro::t!("upraveno", "adjusted").to_owned()
+                    ),
+                    (
+                        jadro::t!("Barevné tónování", "Color grading").to_owned(),
+                        jadro::t!("upraveno", "adjusted").to_owned()
+                    ),
+                    (
+                        jadro::t!("Detail", "Detail").to_owned(),
+                        jadro::t!("upraveno", "adjusted").to_owned()
+                    ),
+                    (
+                        jadro::t!("Počet masek", "Mask count").to_owned(),
+                        "0 → 1".to_owned()
+                    ),
+                ]
+            )]
+        );
+    }
+
     #[test]
     fn popis_ukaze_jen_rozdily() {
         let p = Projekt::novy("a", vec![]);

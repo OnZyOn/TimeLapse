@@ -1,6 +1,6 @@
 //! Regrese při změnách skupin HDR v aplikaci.
 use eframe::egui::Vec2;
-use egui_kittest::Harness;
+use egui_kittest::{Harness, kittest::Queryable};
 use jadro::*;
 use std::path::Path;
 use std::sync::Mutex;
@@ -121,4 +121,73 @@ fn zacatek_useku_se_pri_zmene_sekvence_zrusi() {
     a.panel.usek_od = Some(29);
     a.otevri_projekt(p, None, Bok::default());
     assert_eq!(a.panel.usek_od, None);
+}
+
+#[test]
+fn navrh_pro_oznacene_fotky_zachova_ostatni_klice_a_nabidne_deflicker() {
+    let _cip = CIP.lock().unwrap_or_else(|e| e.into_inner());
+    let d = tempfile::tempdir().unwrap();
+    let mut p = projekt(d.path(), 5, 1);
+    let stary = Upravy {
+        expozice: -0.5,
+        ..Default::default()
+    };
+    p.klice.insert(4, stary.clone());
+    let mut h = aplikace(d.path(), p, Bok::default());
+    let a = h.state_mut();
+    let novy = Upravy {
+        expozice: 0.75,
+        ..Default::default()
+    };
+    a.prijmi_navrh(asistent::Navrh {
+        vysvetleni: "Zesvětlit označenou fotku".into(),
+        klice: Some([(2, novy)].into()),
+        jen_klice: true,
+        ..Default::default()
+    });
+    a.pouzij_navrh();
+    let p = a.projekt().unwrap();
+    assert_eq!(p.klice[&2].expozice, 0.75);
+    assert_eq!(p.klice[&4], stary);
+    assert!(matches!(
+        a.dialog,
+        Some(timelapse::dialogy::Dialog::SpustitDeflicker)
+    ));
+}
+
+#[test]
+fn prihlaseni_offline_nespusti_ulohu() {
+    let _cip = CIP.lock().unwrap_or_else(|e| e.into_inner());
+    let d = tempfile::tempdir().unwrap();
+    let mut h = aplikace(d.path(), projekt(d.path(), 1, 1), Bok::default());
+    let a = h.state_mut();
+    a.prihlas(asistent::Sluzba::Claude);
+    a.obnov_ucty();
+    assert_eq!(a.asist.prihlasuje(), None);
+    assert!(!a.asist.overuje());
+}
+
+#[test]
+fn prepinac_nabizi_tri_sluzby_v_obou_jazycich() {
+    let _cip = CIP.lock().unwrap_or_else(|e| e.into_inner());
+    let d = tempfile::tempdir().unwrap();
+    let mut h = aplikace(d.path(), projekt(d.path(), 1, 1), Bok::default());
+    h.set_size(Vec2::new(1200., 945.));
+    h.state_mut().pohled.asistent = true;
+    let puvodni = jazyk();
+    for (jazyk, sluzba, lokalni) in [
+        (Jazyk::Cestina, "Služba", "Lokální AI"),
+        (Jazyk::Anglictina, "Service", "Local AI"),
+    ] {
+        nastav_jazyk(jazyk);
+        h.run_steps(3);
+        let prvni = h.get_by_label(&format!("{sluzba}: Claude")).rect();
+        let druhy = h.get_by_label(&format!("{sluzba}: ChatGPT")).rect();
+        let treti = h.get_by_label(&format!("{sluzba}: {lokalni}")).rect();
+        assert!(prvni.right() <= druhy.left() + 0.1);
+        assert!(druhy.right() <= treti.left() + 0.1);
+        assert!(treti.right() - prvni.left() <= 290.);
+        assert!(treti.right() <= 1200.);
+    }
+    nastav_jazyk(puvodni);
 }
