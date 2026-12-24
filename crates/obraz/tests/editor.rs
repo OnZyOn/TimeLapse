@@ -443,11 +443,12 @@ fn raw_na_gpu(m: &Motor) {
 fn stabilizace(m: &Motor) {
     let (w, h) = (480, 320);
     let rozmer = [w as f32, h as f32];
+    // Málo syté barvy, aby je nezměnilo stlačení do rozsahu Rec.709.
     let motiv = |[u, v]: [f32; 2]| {
         [
-            0.3 + 0.2 * (u * 11.).sin(),
-            0.4 + 0.3 * (v * 9.).cos(),
-            0.5 + 0.2 * ((u + v) * 7.).sin(),
+            0.4 + 0.07 * (u * 11.).sin(),
+            0.4 + 0.08 * (v * 9.).cos(),
+            0.4 + 0.07 * ((u + v) * 7.).sin(),
         ]
     };
     let stred =
@@ -483,6 +484,7 @@ fn stabilizace(m: &Motor) {
         p.max_strana = max_strana;
         p.geometrie = geometrie;
         let obraz = m.vykresli_linearne(&zdroj, &p).unwrap();
+        let mut overeno = 0;
         for (i, skutecne) in obraz.data.iter().enumerate() {
             let (x, y) = (i as u32 % obraz.sirka, i as u32 / obraz.sirka);
             let uv = stred(x, y, obraz.sirka, obraz.vyska);
@@ -495,19 +497,24 @@ fn stabilizace(m: &Motor) {
             } else {
                 z.na_podil(rozmer, jadro::na_zdroj(&p.geometrie, rozmer, uv))
             };
-            let ocekavane = motiv(std::array::from_fn(|k| {
-                let okraj = 0.5 / rozmer[k];
-                bod[k].clamp(okraj, 1. - okraj)
-            }));
+            // Okolí filtru za hranou fotky schová přiblížení, stačí platné hodnoty.
+            let okraj = 3. * rozmer[0].max(rozmer[1]) / obraz.sirka.max(obraz.vyska) as f32;
+            if (0..2).any(|k| (bod[k] - 0.5).abs() * rozmer[k] > rozmer[k] / 2. - okraj) {
+                assert!(skutecne.iter().all(|x| x.is_finite()));
+                continue;
+            }
+            overeno += 1;
+            let ocekavane = motiv(bod);
             for k in 0..3 {
                 assert!(
-                    (f32::from(skutecne[k]) - ocekavane[k]).abs() < 0.01,
-                    "({x}, {y}), {k}: {:?} != {}",
+                    (f32::from(skutecne[k]) - ocekavane[k]).abs() < 0.002,
+                    "({x}, {y}) → {bod:?}, {k}: {:?} != {}",
                     skutecne[k],
                     ocekavane[k]
                 );
             }
         }
+        assert!(overeno * 10 > obraz.data.len() * 7);
     }
 }
 

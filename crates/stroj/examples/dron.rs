@@ -43,9 +43,87 @@ fn synteticke(slozka: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Rozhýbe jednu fotku známým pohybem, soudkem a změnami expozice.
+fn rozhybej(m: &obraz::Motor, fotka: &Path, slozka: &Path, let_: bool) -> Vec<PathBuf> {
+    let o = apple::nacti(fotka, Some(3000), None).unwrap();
+    let z = m.nahraj(&o);
+    (0..60)
+        .map(|i| {
+            let t = f64::from(i);
+            let q = jadro::Poza::ze_slozek([
+                0.02 * (t * 1.7).sin()
+                    + 0.01 * (t * 0.13).sin()
+                    + if let_ { 0.002 * t } else { 0. },
+                0.015 * (t * 2.3).cos(),
+                0.035 * (t * 0.21).sin() + 0.01 * (t * 1.9).cos(),
+                0.02 * (t * 0.17).sin(),
+            ]);
+            let mut v = m
+                .vykresli(
+                    &z,
+                    &obraz::Parametry {
+                        geometrie: jadro::Geometrie {
+                            orez: [0.14, 0.14, 0.86, 0.86],
+                            ..Default::default()
+                        },
+                        zobrazeni: Some(jadro::Zobrazeni {
+                            matice: q.matice(0.7),
+                            k: -0.06,
+                        }),
+                        korekce: jadro::Korekce {
+                            blikani: 0.3 * (t * 2.9).sin() as f32,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let cesta = slozka.join(format!("dron-{i:03}.jpg"));
+            let b: Vec<u8> = v
+                .data
+                .drain(..)
+                .flat_map(|p| [p[0], p[1], p[2]].map(|x| (x >> 8) as u8))
+                .collect();
+            image::RgbImage::from_raw(v.sirka, v.vyska, b)
+                .unwrap()
+                .save(&cesta)
+                .unwrap();
+            cesta
+        })
+        .collect()
+}
+
+/// Zbylý pohyb rohů mezi sousedními snímky v bodech obrazu širokého 1920.
+fn neklid(m: &jadro::MereniPohybu) -> (f64, f64) {
+    use jadro::stabilizace::zobraz;
+    let v: Vec<_> = m.pozy.iter().map(|p| p.matice(m.perspektiva)).collect();
+    let mut max = 0f64;
+    let mut suma = 0.;
+    let mut n = 0.;
+    for w in v.windows(3) {
+        for b in [
+            [-0.75, -0.55],
+            [0.75, -0.55],
+            [0.75, 0.55],
+            [-0.75, 0.55],
+            [0., 0.],
+        ] {
+            let [a, c, d] = [0, 1, 2].map(|i| zobraz(&w[i], b));
+            // Druhá diference vynechá rovnoměrný let.
+            let r = (a[0] - 2. * c[0] + d[0]).hypot(a[1] - 2. * c[1] + d[1]) * 1200.;
+            max = max.max(r);
+            suma += r * r;
+            n += 1.;
+        }
+    }
+    ((suma / n).sqrt(), max)
+}
+
 fn main() {
     let mut cesty = vec![];
     let mut video = None;
+    let mut rozhybat = false;
+    let mut let_ = false;
     let mut args = std::env::args_os().skip(1);
     while let Some(a) = args.next() {
         if a == "--video" {
@@ -53,6 +131,10 @@ fn main() {
                 "Za --video zadejte cestu.",
                 "Specify a path after --video."
             ))));
+        } else if a == "--rozhybej" {
+            rozhybat = true;
+        } else if a == "--let" {
+            let_ = true;
         } else {
             cesty.push(PathBuf::from(a));
         }
@@ -60,6 +142,10 @@ fn main() {
     let tmp = tempfile::tempdir().unwrap();
     if cesty.is_empty() {
         cesty = synteticke(tmp.path());
+    }
+    if rozhybat {
+        let motor = obraz::Motor::samostatny().unwrap();
+        cesty = rozhybej(&motor, &cesty[0], tmp.path(), let_);
     }
     let s = Stroj::novy(
         obraz::Motor::samostatny().unwrap(),
@@ -92,7 +178,14 @@ fn main() {
             m.pozy.iter().filter(|p| p.odhad).count()
         )
     );
+    let (rms, max) = neklid(&m);
+    println!("Neklid před: RMS {rms:.2}, nejvíc {max:.2} bodu");
     p.stabilizace = Some(jadro::Stabilizace {
+        rezim: if let_ {
+            jadro::RezimStabilizace::Plynule
+        } else {
+            jadro::RezimStabilizace::Zamknout
+        },
         zkresleni: m.zkresleni,
         mereni: Some(m),
         ..Default::default()
@@ -115,5 +208,27 @@ fn main() {
         s.exportuj(cil, None);
         cekej(&s, Uloha::Export, |u| matches!(u, Udalost::Exportovano(..)));
     }
+    // Kontrola na hotových snímcích: vyrovnané fotky změříme znovu.
+    p.export.format = jadro::Format::Jpg;
+    p.export.rozliseni = jadro::Rozliseni::FullHd;
+    s.nastav(&p);
+    let ven = tmp.path().join("vyrovnane");
+    s.exportuj(ven.clone(), None);
+    cekej(&s, Uloha::Export, |u| matches!(u, Udalost::Exportovano(..)));
+    s.importuj(vec![ven]);
+    let Udalost::Importovano(import) =
+        cekej(&s, Uloha::Import, |u| matches!(u, Udalost::Importovano(_)))
+    else {
+        unreachable!()
+    };
+    s.nastav(&import.projekt(1).0);
+    s.zmer_pohyb();
+    let Udalost::Stabilizace(m) = cekej(&s, Uloha::Stabilizace, |u| {
+        matches!(u, Udalost::Stabilizace(_))
+    }) else {
+        unreachable!()
+    };
+    let (rms, max) = neklid(&m);
+    println!("Neklid po: RMS {rms:.2}, nejvíc {max:.2} bodu");
     s.ukonci(Duration::from_secs(2));
 }
