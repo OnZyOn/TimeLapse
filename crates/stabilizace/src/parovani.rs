@@ -1,5 +1,6 @@
 use crate::Rysy;
 use jadro::{Vysledek, stabilizace::*};
+pub const MIN_BODU: usize = 25;
 pub type Bod = [f64; 2];
 #[derive(Clone, Copy)]
 pub struct Shoda {
@@ -26,6 +27,7 @@ pub struct Par {
     pub j: usize,
     pub body: Vec<Shoda>,
     pub poza: Poza,
+    druha: Option<Poza>,
     pub sirka: f64,
     pub pixel: f64,
 }
@@ -91,7 +93,7 @@ impl Par {
     fn novy(s: &[Option<Rysy>], i: usize, j: usize, k: f64) -> Option<Self> {
         let a = s[i].as_ref()?;
         let b = s[j].as_ref()?;
-        if a.body.len().min(b.body.len()) < 25 {
+        if a.body.len().min(b.body.len()) < MIN_BODU {
             return None;
         }
         let [w, h] = a.rozmer.map(|x| x as f64);
@@ -101,23 +103,29 @@ impl Par {
             j,
             body: shody(a, b),
             poza: Poza::default(),
+            druha: None,
             sirka,
             pixel: sirka / w,
         };
-        par.odhad(k, &[1.; 192]).then_some(par)
+        let body: Vec<_> = par.body.iter().map(|b| b.oprav(k)).collect();
+        par.poza = par.odhad(&body)?;
+        let m = par.poza.matice(0.);
+        let mez = par.mez().powi(2);
+        let zbytek: Vec<_> = body.into_iter().filter(|b| b.chyba(&m) > mez).collect();
+        par.druha = par
+            .odhad(&zbytek)
+            .filter(|p| (p.x - par.poza.x).hypot(p.y - par.poza.y) > 1.4 * par.mez());
+        Some(par)
     }
     pub fn mez(&self) -> f64 {
         (4. * self.sirka.max((4. - self.sirka * self.sirka).sqrt()) / 1024.).max(2. * self.pixel)
     }
-    pub fn odhad(&mut self, k: f64, vahy: &[f64; 192]) -> bool {
-        let n = self.body.len();
-        if n < 25 {
-            return false;
+    fn odhad(&self, body: &[Shoda]) -> Option<Poza> {
+        let n = body.len();
+        if n < MIN_BODU {
+            return None;
         }
-        for b in &mut self.body {
-            b.vaha = vahy[b.bunka];
-        }
-        let body: Vec<_> = self.body.iter().map(|b| b.oprav(k)).collect();
+        let mut poza = Poza::default();
         let mut stav = 233u64;
         let mut los = || {
             stav = stav.wrapping_mul(6364136223846793005).wrapping_add(1);
@@ -126,6 +134,9 @@ impl Par {
         let mez = self.mez().powi(2);
         let mut nej = 0.;
         for _ in 0..128 {
+            if nej > 0.85 * n as f64 {
+                break;
+            }
             let Some(p) = dvojice(body[los()], body[los()]) else {
                 continue;
             };
@@ -136,11 +147,11 @@ impl Par {
                 .sum::<f64>();
             if skore > nej {
                 nej = skore;
-                self.poza = p
+                poza = p
             }
         }
-        self.poza = crate::vypocet::dolad(self.poza, 0., &body, self.mez() * 0.55);
-        podpora(&body, &self.poza.matice(0.), mez)
+        poza = crate::vypocet::dolad(poza, 0., body, self.mez() * 0.55);
+        podpora(body, &poza.matice(0.), mez).then_some(poza)
     }
 }
 
@@ -154,45 +165,45 @@ pub fn podpora(body: &[Shoda], m: &Matice, mez: f64) -> bool {
             pocet += 1
         }
     }
-    pocet >= 25 && 4 * pocet >= n && obsazeno.iter().filter(|&&b| b).count() >= 29
+    pocet >= MIN_BODU && 4 * pocet >= n && obsazeno.iter().filter(|&&b| b).count() >= 29
 }
 
 // Nejbližší snímky drží návaznost, kotvy omezují hromadění chyby.
 pub fn spoj(
     snimky: &[Option<Rysy>],
-    i: usize,
-    zac: usize,
+    indexy: &[usize],
     k: f64,
     over: &impl Fn() -> Vysledek<()>,
 ) -> Vysledek<Vec<Par>> {
     let mut rada = Vec::new();
-    let d = i - zac;
-    if d == 0 {
+    if indexy.len() < 2 {
         return Ok(rada);
     }
-    let kotva = zac + (d - 1) / 15 * 15;
+    let d = indexy.len() - 1;
+    let i = indexy[d];
+    let kotva = (d - 1) / 15 * 15;
     let mut cile = vec![kotva];
     for krok in [1, 2, 5] {
         if d >= krok {
-            cile.push(i - krok)
+            cile.push(d - krok)
         }
     }
     cile.sort_unstable();
     cile.dedup();
     for j in cile {
         over()?;
-        if let Some(p) = Par::novy(snimky, i, j, k) {
+        if let Some(p) = Par::novy(snimky, i, indexy[j], k) {
             rada.push(p)
         }
     }
     if d.is_multiple_of(15) {
-        for j in (zac..kotva).step_by(15).rev() {
+        for j in (0..kotva).step_by(15).rev() {
             over()?;
-            if let Some(p) = Par::novy(snimky, i, j, k) {
+            if let Some(p) = Par::novy(snimky, i, indexy[j], k) {
                 rada.push(p)
             } else {
-                if j != zac
-                    && let Some(p) = Par::novy(snimky, i, zac, k)
+                if j != 0
+                    && let Some(p) = Par::novy(snimky, i, indexy[0], k)
                 {
                     rada.push(p)
                 }
@@ -202,4 +213,129 @@ pub fn spoj(
     }
 
     Ok(rada)
+}
+
+// Snímky bez jediné hrany se dopočítají ze sousedů.
+pub fn skupiny(pary: &[Par], n: usize) -> Vec<Vec<usize>> {
+    let mut hrany = vec![Vec::new(); n];
+    for p in pary {
+        hrany[p.i].push(p.j);
+        hrany[p.j].push(p.i);
+    }
+    let mut vysledek = Vec::new();
+    for i in 0..n {
+        if hrany[i].is_empty() {
+            continue;
+        }
+        let mut skupina = Vec::new();
+        let mut fronta = vec![i];
+        while let Some(j) = fronta.pop() {
+            if !hrany[j].is_empty() {
+                skupina.push(j);
+                fronta.append(&mut hrany[j]);
+            }
+        }
+        skupina.sort_unstable();
+        vysledek.push(skupina);
+    }
+    vysledek
+}
+
+pub fn premosti(
+    s: &[Option<Rysy>],
+    pary: &mut Vec<Par>,
+    rady: &[std::ops::Range<usize>],
+    k: f64,
+    over: &impl Fn() -> Vysledek<()>,
+) -> Vysledek<()> {
+    let casti = skupiny(pary, s.len());
+    let kotva = |i: &&usize| (rady[**i].len() - 1).is_multiple_of(15);
+    for dvoj in casti.windows(2) {
+        let a = &dvoj[0];
+        let b = &dvoj[1];
+        if rady[a[0]].start != rady[b[0]].start {
+            continue;
+        }
+        let konec = a.partition_point(|&i| i < b[0]);
+        let (drive, leva) = a[..konec].split_at(konec.saturating_sub(3));
+        let (prava, pozdeji) = b.split_at(3.min(b.len()));
+        for &i in prava
+            .iter()
+            .chain(pozdeji.iter().find(kotva).or(pozdeji.last()))
+        {
+            for &j in leva
+                .iter()
+                .chain(drive.iter().rfind(kotva).or(drive.first()))
+            {
+                over()?;
+                if let Some(p) = Par::novy(s, i, j, k) {
+                    pary.push(p)
+                }
+            }
+        }
+    }
+    pary.sort_by_key(|p| (p.i, p.j));
+    Ok(())
+}
+
+// Každá buňka hlasuje jednou za pár. Na dlouhých úsecích má
+// pomalejší vrstva větší váhu, protože se méně projeví chvění.
+pub fn vyber_pohyb(pary: &mut [Par], k: f64, over: &impl Fn() -> Vysledek<()>) -> Vysledek<()> {
+    if !pary.iter().any(|p| p.druha.is_some()) {
+        return Ok(());
+    }
+    let mut hlasy = [0.; 192];
+    let mut celkem = [0.; 192];
+    for p in pary.iter() {
+        over()?;
+        let delka = (p.i - p.j).min(30) as f64;
+        let mut hlas = [0i32; 192];
+        let a = p.poza.matice(0.);
+        let b = p.druha.map(|q| q.matice(0.));
+        let mez = p.mez().powi(2);
+        let smer = match p.druha {
+            Some(q) if q.x.hypot(q.y) < p.poza.x.hypot(p.poza.y) => -1.,
+            None if delka < 10. => continue,
+            _ => 1.,
+        };
+        for bod in &p.body {
+            let u = bod.oprav(k);
+            if u.chyba(&a) <= mez {
+                hlas[u.bunka] += 1
+            } else if b.as_ref().is_some_and(|m| u.chyba(m) <= mez) {
+                hlas[u.bunka] -= 1
+            }
+        }
+        for (i, h) in hlas.into_iter().enumerate() {
+            if h != 0 {
+                hlasy[i] += delka * smer * h.signum() as f64;
+                celkem[i] += delka;
+            }
+        }
+    }
+    for p in pary {
+        over()?;
+        let Some(q) = p.druha else { continue };
+        let a = p.poza.matice(0.);
+        let b = q.matice(0.);
+        let mez = p.mez().powi(2);
+        let mut skore = [0.; 2];
+        let mut pocet = [0.; 2];
+        for bod in &p.body {
+            let u = bod.oprav(k);
+            for (j, m) in [&a, &b].into_iter().enumerate() {
+                if u.chyba(m) <= mez {
+                    skore[j] += hlasy[u.bunka] / (1. + celkem[u.bunka]);
+                    pocet[j] += 1.;
+                }
+            }
+        }
+        let rozdil = skore[1] / pocet[1] - skore[0] / pocet[0];
+        if rozdil > 0.05 || (rozdil.abs() <= 0.05 && q.x.hypot(q.y) < p.poza.x.hypot(p.poza.y)) {
+            p.poza = q
+        }
+        let m = p.poza.matice(0.);
+        p.body.retain(|u| u.oprav(k).chyba(&m) <= mez);
+    }
+    Ok(())
 }

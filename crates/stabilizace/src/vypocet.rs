@@ -330,7 +330,7 @@ fn pcg(
 pub fn vyres(
     pary: &mut Vec<Par>,
     n: usize,
-    meze: &[usize],
+    meze: &mut Vec<usize>,
     g: f64,
     k: f64,
     over: &(impl Fn() -> Vysledek<()> + Sync),
@@ -352,6 +352,37 @@ pub fn vyres(
         Ok::<_, jadro::Chyba>(())
     })?;
     pary.retain(|p| !p.body.is_empty());
+    // Po kalibraci mohou některé hrany odpadnout.
+    let mut skupina = vec![None; n];
+    let mut konec_velke = 0;
+    for cast in crate::parovani::skupiny(pary, n) {
+        let zac = cast[0];
+        let posledni = *cast.last().unwrap();
+        if cast.len() >= 3 {
+            konec_velke = konec_velke.max(posledni);
+        } else if posledni < konec_velke {
+            continue;
+        }
+        for i in cast {
+            skupina[i] = Some(zac);
+        }
+    }
+    pary.retain(|p| skupina[p.i].is_some());
+    let mut nove = Vec::new();
+    for m in meze.windows(2) {
+        let mut minula = None;
+        for (i, &cislo) in skupina.iter().enumerate().take(m[1]).skip(m[0]) {
+            if let Some(cast) = cislo {
+                if minula.is_some() && minula != Some(cast) {
+                    nove.push(i);
+                }
+                minula = Some(cast);
+            }
+        }
+    }
+    meze.extend(nove);
+    meze.sort_unstable();
+    meze.dedup();
     let mut pozy = vec![Poza::default(); n];
     let mut pevne = vec![true; n];
     let mut sousedi = vec![Vec::new(); n];

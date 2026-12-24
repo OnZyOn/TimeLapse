@@ -21,6 +21,9 @@ fn textura(x: f64, y: f64) -> f64 {
     radek(j) * (1. - b) + radek(j + 1) * b
 }
 fn obraz(w: u32, i: usize, p: Poza, g: f64, z: f32, mraky: bool) -> Obraz {
+    scena(w, i, p, g, z, if mraky { 0.35 } else { 0. })
+}
+fn scena(w: u32, i: usize, p: Poza, g: f64, z: f32, podil: f64) -> Obraz {
     let mat = p.matice(g);
     let k = koeficient(z);
     let ev = 2f64.powf(2. * (i as f64 * 1.72).sin());
@@ -30,7 +33,7 @@ fn obraz(w: u32, i: usize, p: Poza, g: f64, z: f32, mraky: bool) -> Obraz {
             &mat,
             narovnej([(x as f64 + 0.5) / r - 0.8, (y as f64 + 0.5) / r - 0.6], k),
         );
-        if mraky && b < -0.18 {
+        if podil > 0. && b < 1.2 * podil - 0.6 {
             a += 0.012 * i as f64
         }
         let jas = 0.5
@@ -264,5 +267,112 @@ fn malo_pohybu_a_malo_snimku() {
     let m = zmer(&s[..4], z, || Ok(()), |_, _| {}).unwrap();
     assert_eq!(m.zkresleni, 15.);
     assert!(m.pozy[2..].iter().all(|p| p.odhad));
-    assert!(zmer(&s, z, || Ok(()), |_, _| {}).is_err());
+    assert!(zmer(&s, z, || Ok(()), |_, _| {}).is_ok());
+    assert!(zmer(&s[1..], z, || Ok(()), |_, _| {}).is_err());
+}
+
+fn chod(n: usize, posun: impl Fn(usize) -> Option<f64>) -> MereniPohybu {
+    let s: Vec<_> = (0..n)
+        .map(|i| {
+            posun(i).map(|x| {
+                rysy(&obraz(
+                    640,
+                    i,
+                    Poza::ze_slozek([x, 0., 0., 0.]),
+                    0.,
+                    0.,
+                    false,
+                ))
+            })
+        })
+        .collect();
+    zmer(&s, Z, || Ok(()), |_, _| {}).unwrap()
+}
+
+#[test]
+fn vynechane_kotvy() {
+    for (zac, krok) in [(10, 0.004), (15, 0.05)] {
+        let prvni = usize::from(zac == 10);
+        let m = chod(45, |i| {
+            (i >= prvni && !(zac..=20).contains(&i)).then_some(i as f64 * krok)
+        });
+        let max = m
+            .pozy
+            .iter()
+            .enumerate()
+            .skip(prvni)
+            .map(|(i, p)| (p.x - (i - prvni) as f64 * krok).abs() * 2500.)
+            .fold(0., f64::max);
+        eprintln!("mezera {zac}: {max} px");
+        assert!(max < 10. && m.strihy.is_empty());
+        assert!(m.pozy[zac..=20].iter().all(|p| p.odhad));
+    }
+}
+#[test]
+fn kazdy_treti() {
+    let m = chod(15, |i| i.is_multiple_of(3).then_some(0.));
+    assert_eq!(m.pozy.iter().filter(|p| !p.odhad).count(), 5)
+}
+#[test]
+fn zmena_sceny() {
+    let m = chod(16, |i| match i {
+        0..6 => Some(0.),
+        6..9 => None,
+        _ => Some(10.),
+    });
+    assert_eq!(m.strihy, [9]);
+}
+#[test]
+fn vlozena_dvojice() {
+    let m = chod(14, |i| Some(if (6..8).contains(&i) { 10. } else { 0. }));
+    assert!(m.strihy.is_empty() && m.pozy[6..8].iter().all(|p| p.odhad));
+}
+#[test]
+fn premosteni() {
+    let m = chod(30, |i| {
+        Some(if (15..21).contains(&i) {
+            10. * i as f64
+        } else {
+            i as f64 * 0.01
+        })
+    });
+    assert!(m.strihy.is_empty() && (m.pozy[21].x - 0.21).abs() < 0.002);
+}
+#[test]
+fn vetsina_mraku() {
+    for podil in [0.5, 0.62] {
+        let s: Vec<_> = (0..45)
+            .map(|i| Some(rysy(&scena(640, i, trepani(i), 0., 0., podil))))
+            .collect();
+        let m = zmer(&s, Z, || Ok(()), |_, _| {}).unwrap();
+        let max = m
+            .pozy
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.x - trepani(i).x).hypot(p.y - trepani(i).y) * 2500.)
+            .fold(0., f64::max);
+        eprintln!("mraky {podil}: {max} px");
+        assert!(max < 10.);
+    }
+}
+
+#[test]
+fn navrat_sceny() {
+    let a = Some(rysy(&obraz(640, 0, Poza::default(), 0., 0., false)));
+    let b = Some(rysy(&obraz(
+        640,
+        0,
+        Poza::ze_slozek([10., 0., 0., 0.]),
+        0.,
+        0.,
+        false,
+    )));
+    let mut s = vec![a; 18];
+    s[6..9].fill(b);
+    let z = Zadani {
+        strihy: &[14, 3, 14],
+        ..Z
+    };
+    let m = zmer(&s, z, || Ok(()), |_, _| {}).unwrap();
+    assert_eq!(m.strihy, [3, 6, 9, 14]);
 }

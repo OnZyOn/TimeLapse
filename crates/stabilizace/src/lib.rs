@@ -31,9 +31,19 @@ pub fn zmer(
     meze.extend([0, n]);
     meze.sort_unstable();
     meze.dedup();
-    let mut zac = vec![0; n];
+    let mut indexy = Vec::new();
+    let mut rady_indexu = vec![0..0; n];
     for m in meze.windows(2) {
-        zac[m[0]..m[1]].fill(m[0])
+        let zac = indexy.len();
+        for i in m[0]..m[1] {
+            if snimky[i]
+                .as_ref()
+                .is_some_and(|r| r.body.len() >= parovani::MIN_BODU)
+            {
+                indexy.push(i);
+                rady_indexu[i] = zac..indexy.len();
+            }
+        }
     }
     let z = Zadani {
         zkresleni: if z.zkresleni.is_finite() {
@@ -51,7 +61,7 @@ pub fn zmer(
         .into_par_iter()
         .map(|i| -> Vysledek<_> {
             over()?;
-            let rada = parovani::spoj(snimky, i, zac[i], k, &over)?;
+            let rada = parovani::spoj(snimky, &indexy[rady_indexu[i].clone()], k, &over)?;
             let mut h = hotovo.lock().unwrap();
             *h += 1;
             postup(*h, celkem);
@@ -60,6 +70,7 @@ pub fn zmer(
         .collect::<Vysledek<_>>()?;
     over()?;
     let mut pary: Vec<_> = rady.into_iter().flatten().collect();
+    parovani::premosti(snimky, &mut pary, &rady_indexu, k, &over)?;
     let chyba = || {
         jadro::Chyba::from(jadro::t!(
             "Fotografie mají příliš málo společných detailů. Zkuste jiný výběr.",
@@ -67,43 +78,17 @@ pub fn zmer(
         ))
     };
     for m in meze.windows(2) {
-        // Dlouhé páry ukážou, ve kterých buňkách se pohyb opakuje.
-        let mut ano = [1.; 192];
-        let mut vse = [1.; 192];
         let rozsah = pary.partition_point(|p| p.i < m[0])..pary.partition_point(|p| p.i < m[1]);
-        for p in &pary[rozsah.clone()] {
-            over()?;
-            if p.i - p.j >= 10 {
-                let mat = p.poza.matice(0.);
-                for b in &p.body {
-                    vse[b.bunka] += 1.;
-                    if b.oprav(k).chyba(&mat) < p.mez().powi(2) {
-                        ano[b.bunka] += 1.
-                    }
-                }
-            }
-        }
-        if ano == vse {
-            continue;
-        }
-        let vahy = std::array::from_fn(|i| ano[i] / vse[i]);
-        pary[rozsah].par_iter_mut().try_for_each(|p| {
-            over()?;
-            if p.i - p.j < 10 && !p.odhad(k, &vahy) {
-                p.body.clear()
-            }
-            Ok::<_, jadro::Chyba>(())
-        })?;
+        parovani::vyber_pohyb(&mut pary[rozsah], k, &over)?;
     }
-    pary.retain(|p| !p.body.is_empty());
     if pary.is_empty() {
         return Err(chyba());
     }
     postup(n + 1, celkem);
     let (g, zkresleni) = vypocet::kalibrace(&pary, z, &over)?;
     postup(n + 2, celkem);
-    let pozy = vypocet::vyres(&mut pary, n, &meze, g, koeficient(zkresleni), &over)?;
-    if pozy.iter().filter(|p| !p.odhad).count() * 2 < n {
+    let pozy = vypocet::vyres(&mut pary, n, &mut meze, g, koeficient(zkresleni), &over)?;
+    if indexy.len() < 2 || pozy.iter().filter(|p| !p.odhad).count() * 2 < indexy.len() {
         return Err(chyba());
     }
     postup(celkem, celkem);
@@ -111,7 +96,10 @@ pub fn zmer(
         pozy,
         perspektiva: g,
         zkresleni,
-        strihy: z.strihy.to_vec(),
+        strihy: meze
+            .into_iter()
+            .filter(|&i| i < n && (i > 0 || z.strihy.contains(&0)))
+            .collect(),
     })
 }
 #[cfg(test)]
