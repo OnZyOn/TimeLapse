@@ -181,7 +181,14 @@ fn main() {
     if std::env::var_os("DRAHA").is_some() {
         for (i, q) in m.pozy.iter().enumerate() {
             let [x, y, r, z] = q.slozky();
-            println!("{i} x {:.1} y {:.1} natočení {:.2}° měřítko {:.2} % {}", x * 1200., y * 1200., r.to_degrees(), z * 100., q.odhad);
+            println!(
+                "{i} x {:.1} y {:.1} natočení {:.2}° měřítko {:.2} % {}",
+                x * 1200.,
+                y * 1200.,
+                r.to_degrees(),
+                z * 100.,
+                q.odhad
+            );
         }
     }
     let (rms, max) = neklid(&m);
