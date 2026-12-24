@@ -1,0 +1,7 @@
+"NSDesktopFolderUsageDescription" = "TimeLapse potřebuje přístup k fotografiím a projektům na ploše.";
+"NSDocumentsFolderUsageDescription" = "TimeLapse potřebuje přístup k fotografiím a projektům ve složce Dokumenty.";
+"NSDownloadsFolderUsageDescription" = "TimeLapse potřebuje přístup k fotografiím a projektům ve složce Stažené soubory.";
+"NSNetworkVolumesUsageDescription" = "TimeLapse potřebuje přístup k fotografiím a projektům na síťových svazcích.";
+"NSRemovableVolumesUsageDescription" = "TimeLapse potřebuje přístup k fotografiím a projektům na vyměnitelných svazcích.";
+"Projekt TimeLapse" = "Projekt TimeLapse";
+"Složka nebo fotografie" = "Složka nebo fotografie";

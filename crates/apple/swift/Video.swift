@@ -89,12 +89,12 @@ private func slozky(_ rgba: UnsafePointer<UInt16>) -> (Double, Double, Double) {
 private func vypln(_ buffer: CVPixelBuffer, _ data: UnsafePointer<UInt16>, _ deset: Bool,
                    _ krokY: Int, _ w: Int, _ h: Int) throws {
     guard CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else {
-        throw Zprava("Paměť snímku nelze uzamknout.")
+        throw Zprava(t("Paměť snímku nelze uzamknout.", "Couldn’t lock frame memory."))
     }
     defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
     guard let jas = CVPixelBufferGetBaseAddressOfPlane(buffer, 0),
           let barva = CVPixelBufferGetBaseAddressOfPlane(buffer, 1) else {
-        throw Zprava("Video snímek nemá očekávaný formát.")
+        throw Zprava(t("Video snímek nemá očekávaný formát.", "The video frame has an unexpected format."))
     }
     let radekJ = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
     let radekB = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1)
@@ -145,9 +145,9 @@ private final class ZapisVidea {
 
     init(_ cil: URL, _ druh: UInt32, _ w: UInt32, _ h: UInt32, _ fps: UInt32, _ kvalita: UInt8) throws {
         guard rozmerPlatny(druh, w, h) else {
-            throw Zprava("H.264 a HEVC vyžadují kladné sudé rozměry videa.")
+            throw Zprava(t("H.264 a HEVC vyžadují kladné sudé rozměry videa.", "H.264 and HEVC require positive, even video dimensions."))
         }
-        guard fps > 0, fps <= UInt32(Int32.max) else { throw Zprava("Neplatná snímková frekvence.") }
+        guard fps > 0, fps <= UInt32(Int32.max) else { throw Zprava(t("Neplatná snímková frekvence.", "Invalid frame rate.")) }
         self.cil = cil
         tmp = try docasna(cil)
         self.druh = druh
@@ -157,7 +157,7 @@ private final class ZapisVidea {
         zapisovac = try AVAssetWriter(outputURL: tmp, fileType: typ(druh))
         let volby = nastaveni(druh, w, h, fps, kvalita)
         guard zapisovac.canApply(outputSettings: volby, forMediaType: .video) else {
-            throw Zprava("Kodér nepodporuje požadované nastavení videa.")
+            throw Zprava(t("Kodér nepodporuje požadované nastavení videa.", "The encoder doesn’t support these video settings."))
         }
         vstup = AVAssetWriterInput(mediaType: .video, outputSettings: volby)
         let format = druh == 0 ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
@@ -169,7 +169,7 @@ private final class ZapisVidea {
             kCVPixelBufferHeightKey as String: h,
             kCVPixelBufferIOSurfacePropertiesKey as String: [:]
         ])
-        guard zapisovac.canAdd(vstup) else { throw Zprava("Nelze přidat obrazovou stopu.") }
+        guard zapisovac.canAdd(vstup) else { throw Zprava(t("Nelze přidat obrazovou stopu.", "Couldn’t add the video track.")) }
         zapisovac.add(vstup)
         guard zapisovac.startWriting() else {
             let chyba = selhani()
@@ -180,7 +180,7 @@ private final class ZapisVidea {
     }
 
     func selhani() -> Zprava {
-        Zprava("Zápis videa selhal. \(zapisovac.error?.localizedDescription ?? "")")
+        Zprava(t("Zápis videa selhal. \(zapisovac.error?.localizedDescription ?? "")", "Couldn’t write the video. \(zapisovac.error?.localizedDescription ?? "")"))
     }
 
     deinit {
@@ -188,18 +188,23 @@ private final class ZapisVidea {
         try? FileManager.default.removeItem(at: tmp)
     }
 
-    func pridej(_ rgba: UnsafePointer<UInt16>) throws {
-        let mez = DispatchTime.now() + .seconds(10)
+    func overCekani(_ mez: DispatchTime, _ zruseno: () -> Bool) throws {
+        if zruseno() { throw Zprava(t("Export je zrušený.", "Export canceled.")) }
+        guard DispatchTime.now() < mez else { throw Zprava(t("Kodér pět minut nereaguje.", "The encoder hasn’t responded for five minutes.")) }
+    }
+
+    func pridej(_ rgba: UnsafePointer<UInt16>, _ zruseno: () -> Bool) throws {
+        let mez = DispatchTime.now() + .seconds(300)
         while !vstup.isReadyForMoreMediaData {
             guard zapisovac.status == .writing else { throw selhani() }
-            guard DispatchTime.now() < mez else { throw Zprava("Kodér včas nepřijal další snímek.") }
+            try overCekani(mez, zruseno)
             Thread.sleep(forTimeInterval: 0.005)
         }
         guard zapisovac.status == .writing else { throw selhani() }
         guard let fond = adapter.pixelBufferPool else { throw selhani() }
         var pamet: CVPixelBuffer?
         guard CVPixelBufferPoolCreatePixelBuffer(nil, fond, &pamet) == kCVReturnSuccess, let pamet else {
-            throw Zprava("Nelze vyhradit paměť pro video snímek.")
+            throw Zprava(t("Nelze vyhradit paměť pro video snímek.", "Couldn’t allocate memory for the video frame."))
         }
         try vypln(pamet, rgba, druh != 0, druh == 2 ? 1 : 2, w, h)
         guard adapter.append(pamet, withPresentationTime: CMTime(value: pocet, timescale: fps)) else {
@@ -208,14 +213,18 @@ private final class ZapisVidea {
         pocet += 1
     }
 
-    func dokonci() throws {
+    func dokonci(_ zruseno: () -> Bool) throws {
         guard zapisovac.status == .writing, pocet > 0 else { throw selhani() }
         zapisovac.endSession(atSourceTime: CMTime(value: pocet, timescale: fps))
         vstup.markAsFinished()
         let signal = DispatchSemaphore(value: 0)
         zapisovac.finishWriting { signal.signal() }
-        guard signal.wait(timeout: .now() + .seconds(20)) == .success else {
-            throw Zprava("Dokončení videa překročilo časový limit.")
+        let mez = DispatchTime.now() + .seconds(300)
+        while signal.wait(timeout: .now() + .milliseconds(50)) == .timedOut {
+            let stav = zapisovac.status
+            if stav == .completed { break }
+            guard stav == .writing else { throw selhani() }
+            try overCekani(mez, zruseno)
         }
         guard zapisovac.status == .completed else { throw selhani() }
         try presun(tmp, cil)
@@ -229,13 +238,13 @@ func video(_ cesta: UnsafePointer<CChar>, _ druh: UInt32, _ w: UInt32, _ h: UInt
 }
 
 @_cdecl("tl_pridej")
-func pridej(_ stav: UnsafeMutableRawPointer, _ data: UnsafePointer<UInt16>) -> UnsafeMutablePointer<CChar>? {
-    most { try Unmanaged<ZapisVidea>.fromOpaque(stav).takeUnretainedValue().pridej(data) }
+func pridej(_ stav: UnsafeMutableRawPointer, _ data: UnsafePointer<UInt16>, _ stop: UnsafeRawPointer, _ zruseno: @convention(c) (UnsafeRawPointer) -> Bool) -> UnsafeMutablePointer<CChar>? {
+    most { try Unmanaged<ZapisVidea>.fromOpaque(stav).takeUnretainedValue().pridej(data) { zruseno(stop) } }
 }
 
 @_cdecl("tl_dokonci")
-func dokonci(_ stav: UnsafeMutableRawPointer) -> UnsafeMutablePointer<CChar>? {
-    most { try Unmanaged<ZapisVidea>.fromOpaque(stav).takeUnretainedValue().dokonci() }
+func dokonci(_ stav: UnsafeMutableRawPointer, _ stop: UnsafeRawPointer, _ zruseno: @convention(c) (UnsafeRawPointer) -> Bool) -> UnsafeMutablePointer<CChar>? {
+    most { try Unmanaged<ZapisVidea>.fromOpaque(stav).takeUnretainedValue().dokonci { zruseno(stop) } }
 }
 
 @_cdecl("tl_zrus")
@@ -247,14 +256,14 @@ private func cti(_ url: URL, _ nastaveni: [String: Any]?) throws
     -> (AVAssetReader, AVAssetReaderTrackOutput, AVAssetTrack) {
     let asset = AVURLAsset(url: url)
     guard let stopa = asset.tracks(withMediaType: .video).first else {
-        throw Zprava("V souboru není čitelná obrazová stopa.")
+        throw Zprava(t("V souboru není čitelná obrazová stopa.", "The file has no readable video track."))
     }
     let ctecka = try AVAssetReader(asset: asset)
     let vystup = AVAssetReaderTrackOutput(track: stopa, outputSettings: nastaveni)
     vystup.alwaysCopiesSampleData = false
-    guard ctecka.canAdd(vystup) else { throw Zprava("Obrazovou stopu nelze číst.") }
+    guard ctecka.canAdd(vystup) else { throw Zprava(t("Obrazovou stopu nelze číst.", "Couldn’t read the video track.")) }
     ctecka.add(vystup)
-    guard ctecka.startReading() else { throw Zprava("Obrazovou stopu nelze otevřít.") }
+    guard ctecka.startReading() else { throw Zprava(t("Obrazovou stopu nelze otevřít.", "Couldn’t open the video track.")) }
     return (ctecka, vystup, stopa)
 }
 
@@ -265,11 +274,11 @@ func info(_ cesta: UnsafePointer<CChar>, _ cisla: UnsafeMutablePointer<UInt32>,
         let (ctecka, vystup, stopa) = try cti(adresa(cesta), nil)
         guard let prvni = stopa.formatDescriptions.first,
               CFGetTypeID(prvni as CFTypeRef) == CMFormatDescriptionGetTypeID() else {
-            throw Zprava("Chybí popis video formátu.")
+            throw Zprava(t("Chybí popis video formátu.", "The video format description is missing."))
         }
         let popis = prvni as! CMFormatDescription
         let velikost = CMVideoFormatDescriptionGetDimensions(popis)
-        guard velikost.width > 0, velikost.height > 0 else { throw Zprava("Neplatné rozměry videa.") }
+        guard velikost.width > 0, velikost.height > 0 else { throw Zprava(t("Neplatné rozměry videa.", "Invalid video dimensions.")) }
         cisla[0] = UInt32(velikost.width)
         cisla[1] = UInt32(velikost.height)
         cisla[2] = 0
@@ -281,7 +290,7 @@ func info(_ cesta: UnsafePointer<CChar>, _ cisla: UnsafeMutablePointer<UInt32>,
         }) {
             cisla[2] += UInt32(pocet)
         }
-        guard ctecka.status == .completed else { throw Zprava("Počet snímků nelze zjistit.") }
+        guard ctecka.status == .completed else { throw Zprava(t("Počet snímků nelze zjistit.", "Couldn’t determine the frame count.")) }
     }
 }
 
@@ -304,19 +313,19 @@ func snimek(_ cesta: UnsafePointer<CChar>, _ index: UInt32, _ stav: UnsafeMutabl
         defer { ctecka.cancelReading() }
         for _ in 0..<index {
             guard autoreleasepool(invoking: { vystup.copyNextSampleBuffer() != nil }) else {
-                throw Zprava("Požadovaný snímek ve videu chybí.")
+                throw Zprava(t("Požadovaný snímek ve videu chybí.", "The requested frame is missing from the video."))
             }
         }
         guard let vzorek = vystup.copyNextSampleBuffer(), let pamet = vzorek.imageBuffer,
               CVPixelBufferLockBaseAddress(pamet, .readOnly) == kCVReturnSuccess else {
-            throw Zprava("Požadovaný snímek videa nelze přečíst.")
+            throw Zprava(t("Požadovaný snímek videa nelze přečíst.", "Couldn’t read the requested video frame."))
         }
         defer { CVPixelBufferUnlockBaseAddress(pamet, .readOnly) }
         let w = CVPixelBufferGetWidth(pamet)
         let h = CVPixelBufferGetHeight(pamet)
         guard let zdroj = CVPixelBufferGetBaseAddress(pamet),
               let cil = alokuj(stav, UInt32(w), UInt32(h))?.assumingMemoryBound(to: UInt8.self) else {
-            throw Zprava("Na video snímek není dost paměti.")
+            throw Zprava(t("Na video snímek není dost paměti.", "Not enough memory for the video frame."))
         }
         for y in 0..<h {
             let radek = (zdroj + y * CVPixelBufferGetBytesPerRow(pamet)).assumingMemoryBound(to: UInt8.self)

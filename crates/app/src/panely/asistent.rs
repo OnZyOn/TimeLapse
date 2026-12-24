@@ -1,5 +1,6 @@
 //! Asistent Claude nebo ChatGPT: účet, zadání, návrh a jeho porovnání.
 use super::export::{ROZLISENI, nazev_formatu};
+use super::upravy::prepinac_s_id;
 use crate::aplikace::Aplikace;
 use crate::dialogy::Dialog;
 use crate::ikony::Ikona;
@@ -7,7 +8,7 @@ use crate::prace::Prace;
 use crate::prvky::*;
 use crate::vzhled::*;
 use asistent::{Dotaz, Navrh, Sluzba, Stav};
-use eframe::egui::{self, Ui};
+use eframe::egui::{self, Response, Stroke, Ui, WidgetInfo, accesskit::Role};
 use jadro::*;
 
 use std::time::Instant;
@@ -96,12 +97,26 @@ fn souhlas_patri_vybrane_sluzbe() {
     assert!(!vymen_souhlas(d.path(), b, true, a).unwrap());
 }
 
-const NAPADY: [&str; 4] = [
-    "Teplý západ slunce bez blikání",
-    "Víc detailů ve stínech, přirozené barvy",
-    "Studená noční obloha, jasné hvězdy",
-    "Připrav vše pro 4K video na web",
-];
+fn napady() -> [&'static str; 4] {
+    [
+        jadro::t!(
+            "Teplý západ slunce bez blikání",
+            "Warm sunset with no flicker"
+        ),
+        jadro::t!(
+            "Víc detailů ve stínech, přirozené barvy",
+            "Bring out shadow detail and keep colors natural"
+        ),
+        jadro::t!(
+            "Studená noční obloha, jasné hvězdy",
+            "Cool night sky with bright stars"
+        ),
+        jadro::t!(
+            "Připrav vše pro 4K video na web",
+            "Set up a 4K video for the web"
+        ),
+    ]
+}
 
 impl Aplikace {
     pub fn obnov_ucty(&mut self) {
@@ -139,14 +154,20 @@ impl Aplikace {
 
     pub(crate) fn zrus_dotaz(&mut self) {
         if self.asist.dotaz.take().is_some() {
-            self.hlaska("Dotaz byl zrušen kvůli změně projektu nebo služby.");
+            self.hlaska(jadro::t!(
+                "Dotaz byl zrušen kvůli změně projektu nebo služby.",
+                "Request canceled because the project or service changed."
+            ));
         }
     }
 
     pub(crate) fn zrus_navrh_po_preskupeni(&mut self) {
         if self.asist.navrh.is_some() {
             self.zahod_navrh();
-            self.hlaska("Návrh byl zahozen kvůli změně skupin HDR.");
+            self.hlaska(jadro::t!(
+                "Návrh byl zahozen kvůli změně skupin HDR.",
+                "Suggestion discarded because the HDR brackets changed."
+            ));
         }
     }
 
@@ -161,9 +182,11 @@ impl Aplikace {
         if let Some(v) = self.asist.prihlaseni.as_ref().and_then(|p| p.1.hotovo()) {
             let s = self.asist.prihlaseni.take().map(|p| p.0);
             match (s, v) {
-                (Some(s), Some(Ok(()))) => {
-                    self.hlaska(format!("Služba {} je přihlášená.", s.nazev()))
-                }
+                (Some(s), Some(Ok(()))) => self.hlaska(jadro::tf!(
+                    "Služba {} je přihlášená.",
+                    "Signed in to {}.",
+                    s.nazev()
+                )),
                 (_, Some(Err(e))) => self.chyba(e),
                 _ => {}
             }
@@ -180,8 +203,13 @@ impl Aplikace {
                 Some(Ok(n)) => self.prijmi_navrh(n),
                 Some(Err(e)) => self.asist.chyba = Some(e),
                 None => {
-                    self.asist.chyba =
-                        Some("Asistent skončil bez odpovědi. Zkuste to znovu.".into())
+                    self.asist.chyba = Some(
+                        jadro::t!(
+                            "Asistent skončil bez odpovědi. Zkuste to znovu.",
+                            "The assistant didn’t respond. Try again."
+                        )
+                        .into(),
+                    )
                 }
             }
         }
@@ -203,7 +231,10 @@ impl Aplikace {
             return;
         };
         self.uprav(|p| n.pouzij(p));
-        self.hlaska("Návrh je použitý. Jedním krokem Zpět ho vrátíte.");
+        self.hlaska(jadro::t!(
+            "Návrh je použitý. Jedním krokem Zpět ho vrátíte.",
+            "Suggestion applied. A single Undo reverts it."
+        ));
         if self
             .projekt()
             .is_some_and(|p| p.deflicker.zapnuto && p.snimky.len() > 1)
@@ -240,7 +271,7 @@ impl Aplikace {
             prace: Prace::spust(&ctx, move |stop| {
                 let (prehled, nahledy) = stroj.podklady(souhlas).map_err(|e| e.to_string())?;
                 if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    return Err("Dotaz byl zrušen.".into());
+                    return Err(jadro::t!("Dotaz byl zrušen.", "Request canceled.").into());
                 }
                 asistent::zeptej(
                     sluzba,
@@ -261,12 +292,25 @@ impl Aplikace {
     pub fn ucet(&mut self, ui: &mut Ui, s: Sluzba) {
         let prihlasuje = self.asist.prihlasuje() == Some(s);
         let (popis, barva) = match self.asist.stav(s) {
-            _ if prihlasuje => ("Dokončete přihlášení v prohlížeči.".to_owned(), TEXT2),
-            None if self.prostredi.offline => ("Bez přístupu k síti".into(), TEXT2),
-            None => ("Zjišťuje se stav účtu…".into(), TEXT2),
+            _ if prihlasuje => (
+                jadro::t!(
+                    "Dokončete přihlášení v prohlížeči.",
+                    "Finish signing in in your browser."
+                )
+                .to_owned(),
+                TEXT2,
+            ),
+            None if self.prostredi.offline => {
+                (jadro::t!("Bez přístupu k síti", "Offline").into(), TEXT2)
+            }
+            None => (
+                jadro::t!("Zjišťuje se stav účtu…", "Checking account…").into(),
+                TEXT2,
+            ),
             Some(Stav::Chybi) => (
-                format!(
+                jadro::tf!(
                     "Nástroj {} není nainstalovaný",
+                    "{} isn’t installed",
                     if s == Sluzba::Claude {
                         "claude"
                     } else {
@@ -275,8 +319,10 @@ impl Aplikace {
                 ),
                 VAROVANI,
             ),
-            Some(Stav::Neprihlasen) => ("Nepřihlášeno".into(), VAROVANI),
-            Some(Stav::Prihlasen(_)) => ("Přihlášeno".into(), HOTOVO),
+            Some(Stav::Neprihlasen) => {
+                (jadro::t!("Nepřihlášeno", "Not signed in").into(), VAROVANI)
+            }
+            Some(Stav::Prihlasen(_)) => (jadro::t!("Přihlášeno", "Signed in").into(), HOTOVO),
         };
         let muze = matches!(self.asist.stav(s), Some(Stav::Neprihlasen)) && !prihlasuje;
         ui.horizontal(|ui| {
@@ -288,11 +334,14 @@ impl Aplikace {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.set_height(RADEK);
                 if prihlasuje {
-                    if Tl::nove("Zrušit").ukaz(ui).clicked() {
+                    if Tl::nove(jadro::t!("Zrušit", "Cancel")).ukaz(ui).clicked() {
                         self.zrus_prihlaseni();
                     }
                 } else if muze {
-                    if Tl::nove("Přihlásit").ukaz(ui).clicked() {
+                    if Tl::nove(jadro::t!("Přihlásit", "Sign in"))
+                        .ukaz(ui)
+                        .clicked()
+                    {
                         self.prihlas(s);
                     }
                 } else if self.asist.overuje() {
@@ -305,10 +354,13 @@ impl Aplikace {
                         egui::Vec2::splat(RADEK),
                     );
                     let mut u = ui.new_child(egui::UiBuilder::new().id_salt("obnovit").max_rect(c));
-                    if IkonaTl::nova(Ikona::Obnovit, "Znovu ověřit účet")
-                        .barva(TEXT2)
-                        .ukaz(&mut u)
-                        .clicked()
+                    if IkonaTl::nova(
+                        Ikona::Obnovit,
+                        jadro::t!("Znovu ověřit účet", "Check account again"),
+                    )
+                    .barva(TEXT2)
+                    .ukaz(&mut u)
+                    .clicked()
                     {
                         self.obnov_ucty();
                     }
@@ -318,8 +370,9 @@ impl Aplikace {
         if self.asist.stav(s) == Some(&Stav::Chybi) {
             odstavec(
                 ui,
-                format!(
+                jadro::tf!(
                     "Nainstalujte oficiální nástroj {} a ověření zopakujte. Bez asistenta funguje všechno ostatní.",
+                    "Install the official {} tool and check again. All other features are still available.",
                     if s == Sluzba::Claude {
                         "Claude Code"
                     } else {
@@ -333,9 +386,10 @@ impl Aplikace {
     pub(super) fn panel_asistent(&mut self, ui: &mut Ui) {
         let w = ui.available_width();
         let mut sluzba = self.nastaveni.sluzba;
-        if prepinac(
+        if prepinac_s_id(
             ui,
             "Služba",
+            jadro::t!("Služba", "Service"),
             &mut sluzba,
             &[(Sluzba::Claude, "Claude"), (Sluzba::ChatGpt, "ChatGPT")],
             w,
@@ -356,7 +410,10 @@ impl Aplikace {
                 }
                 Err(e) => {
                     sluzba = self.nastaveni.sluzba;
-                    self.chyba(format!("Souhlas se nepodařilo uložit: {e}"));
+                    self.chyba(jadro::tf!(
+                        "Souhlas se nepodařilo uložit: {e}",
+                        "Couldn’t save consent: {e}"
+                    ));
                 }
             }
         }
@@ -389,18 +446,25 @@ impl Aplikace {
         }
         delitko(ui);
 
-        nadpis(ui, "Co má asistent připravit");
+        nadpis(
+            ui,
+            jadro::t!("Co má asistent připravit", "What should the assistant do?"),
+        );
         let mut zadani = std::mem::take(&mut self.asist.zadani);
-        pole(
+        pole_s_id(
             ui,
             "Zadání pro asistenta",
+            jadro::t!("Zadání pro asistenta", "Assistant request"),
             &mut zadani,
-            "Popište výsledek vlastními slovy, třeba teplý západ bez blikání, 4K.",
+            jadro::t!(
+                "Popište výsledek vlastními slovy, třeba teplý západ bez blikání, 4K.",
+                "Describe what you want, for example a warm sunset with no flicker in 4K."
+            ),
             4,
         );
         ui.add_space(8.);
         if zadani.trim().is_empty() {
-            for s in NAPADY {
+            for s in napady() {
                 if napad(ui, s) {
                     zadani = s.into();
                 }
@@ -412,8 +476,9 @@ impl Aplikace {
         if zaskrtnuti(
             ui,
             &mut souhlas,
-            &format!(
+            &jadro::tf!(
                 "Poslat službě {} několik zmenšených náhledů bez metadat",
+                "Send a few small previews to {} without metadata",
                 sluzba.nazev()
             ),
         )
@@ -426,9 +491,15 @@ impl Aplikace {
         odstavec(
             ui,
             if souhlas {
-                "Originály se neodesílají. Návrh nejdřív uvidíte a sami rozhodnete, zda ho použít."
+                jadro::t!(
+                    "Originály se neodesílají. Návrh nejdřív uvidíte a sami rozhodnete, zda ho použít.",
+                    "Originals stay on your Mac. Review the suggestion before deciding whether to apply it."
+                )
             } else {
-                "Bez náhledů dostane asistent jen čísla: počty snímků, křivku jasu a současná nastavení."
+                jadro::t!(
+                    "Bez náhledů dostane asistent jen čísla: počty snímků, křivku jasu a současná nastavení.",
+                    "With previews off, the assistant receives frame counts, the brightness curve, and current settings."
+                )
             },
         );
         ui.add_space(12.);
@@ -437,29 +508,47 @@ impl Aplikace {
             let t = d.od.elapsed().as_secs_f64();
             ui.horizontal(|ui| {
                 cekani(ui);
-                popisek(ui, "Asistent připravuje návrh…", zaklad(), TEXT);
+                popisek(
+                    ui,
+                    jadro::t!("Asistent připravuje návrh…", "Preparing a suggestion…"),
+                    zaklad(),
+                    TEXT,
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    popisek(ui, &trvani(t.floor()).replace(",0", ""), zaklad(), TEXT2)
+                    popisek(
+                        ui,
+                        &trvani(t.floor()).replace(jadro::t!(",0", ".0"), ""),
+                        zaklad(),
+                        TEXT2,
+                    )
                 });
             });
             ui.add_space(8.);
-            if Tl::nove("Zrušit").sirka(w).vyska(36.).ukaz(ui).clicked() {
+            if Tl::nove(jadro::t!("Zrušit", "Cancel"))
+                .sirka(w)
+                .vyska(36.)
+                .ukaz(ui)
+                .clicked()
+            {
                 self.asist.dotaz = None;
             }
             self.ctx.request_repaint_after_secs(0.5);
         } else {
             let muze = matches!(self.asist.stav(sluzba), Some(Stav::Prihlasen(_)));
             let ma = !self.asist.zadani.trim().is_empty();
-            let o = Tl::hlavni("Připravit návrh")
+            let o = Tl::hlavni(jadro::t!("Připravit návrh", "Get suggestion"))
                 .ikona(Ikona::Asistent)
                 .vyska(36.)
                 .sirka(w)
                 .povoleno(muze && ma)
                 .ukaz(ui);
             let o = o.on_disabled_hover_text(if muze {
-                "Nejdřív napište zadání."
+                jadro::t!("Nejdřív napište zadání.", "Enter a request first.")
             } else {
-                "Nejdřív se přihlaste ke službě."
+                jadro::t!(
+                    "Nejdřív se přihlaste ke službě.",
+                    "Sign in to the service first."
+                )
             });
             if o.clicked() {
                 self.zeptej_se();
@@ -473,7 +562,7 @@ impl Aplikace {
 
     fn karta_navrhu(&mut self, ui: &mut Ui, n: &Navrh) {
         let w = ui.available_width();
-        nadpis(ui, "Návrh asistenta");
+        nadpis(ui, jadro::t!("Návrh asistenta", "Assistant suggestion"));
         ui.add(
             egui::Label::new(
                 egui::RichText::new(&n.vysvetleni)
@@ -483,11 +572,15 @@ impl Aplikace {
             .wrap(),
         );
         ui.add_space(12.);
-        prepinac(
+        prepinac_s_id(
             ui,
             "Porovnat",
+            jadro::t!("Porovnat", "Compare"),
             &mut self.asist.ukaz_navrh,
-            &[(false, "Moje úpravy"), (true, "Návrh")],
+            &[
+                (false, jadro::t!("Moje úpravy", "My edits")),
+                (true, jadro::t!("Návrh", "Suggestion")),
+            ],
             w,
         );
         ui.add_space(12.);
@@ -498,7 +591,10 @@ impl Aplikace {
                 ui,
                 Ikona::Info,
                 TEXT2,
-                "Asistent nenavrhuje žádnou změnu nastavení.",
+                jadro::t!(
+                    "Asistent nenavrhuje žádnou změnu nastavení.",
+                    "The assistant suggests keeping the current settings."
+                ),
             );
         }
         for (s, v) in &zmeny {
@@ -517,19 +613,28 @@ impl Aplikace {
                 odstavec(
                     ui,
                     if d == 1 {
-                        "Asistent doporučuje fotografie neslučovat.".into()
+                        jadro::t!(
+                            "Asistent doporučuje fotografie neslučovat.",
+                            "The assistant recommends keeping the photos separate."
+                        )
+                        .into()
                     } else {
-                        format!(
+                        jadro::tf!(
                             "Asistent doporučuje sloučit vždy {} do jednoho snímku. Klíče se přepočítají na nový počet snímků.",
-                            pocet(d as usize, "expozici", "expozice", "expozic")
+                            "The assistant recommends merging each set of {} into one frame. Keyframes will adjust to the new frame count.",
+                            pocet(
+                                d as usize,
+                                ["expozici", "expozice", "expozic"],
+                                ["exposure", "exposures"]
+                            )
                         )
                     },
                 );
                 ui.add_space(6.);
                 if Tl::nove(if d == 1 {
-                    "Zrušit série HDR"
+                    jadro::t!("Zrušit série HDR", "Ungroup HDR brackets")
                 } else {
-                    "Seskupit fotografie"
+                    jadro::t!("Seskupit fotografie", "Group photos")
                 })
                 .sirka(w)
                 .povoleno(fotek >= d as usize)
@@ -544,10 +649,15 @@ impl Aplikace {
         ui.add_space(4.);
         ui.horizontal(|ui| {
             let w = (w - 8.) / 2.;
-            if Tl::nove("Zahodit").vyska(36.).sirka(w).ukaz(ui).clicked() {
+            if Tl::nove(jadro::t!("Zahodit", "Discard"))
+                .vyska(36.)
+                .sirka(w)
+                .ukaz(ui)
+                .clicked()
+            {
                 self.zahod_navrh();
             }
-            if Tl::hlavni("Přijmout")
+            if Tl::hlavni(jadro::t!("Přijmout", "Accept"))
                 .ikona(Ikona::Hotovo)
                 .vyska(36.)
                 .sirka(w)
@@ -685,7 +795,10 @@ pub fn popis_zmen(p: &Projekt, n: &Navrh) -> Zmeny {
                 .map(|i| (i + 1).to_string())
                 .collect();
             let dal = if q.klice.len() > 6 { "…" } else { "" };
-            v.push(("Klíče na snímcích".into(), format!("{}{dal}", k.join(", "))));
+            v.push((
+                jadro::t!("Klíče na snímcích", "Keyframes on frames").into(),
+                format!("{}{dal}", k.join(", ")),
+            ));
         }
         let prvni = q.klice.keys().next().copied().unwrap_or(0);
         let posledni = q.klice.keys().next_back().copied().unwrap_or(0);
@@ -693,53 +806,69 @@ pub fn popis_zmen(p: &Projekt, n: &Navrh) -> Zmeny {
         let mut radek = |nazev: &str, f: &dyn Fn(&Upravy) -> f32, m: &dyn Fn(f32) -> String| {
             let (a, b, z) = (f(&a), f(&b), f(&z));
             if m(b) != m(z) {
-                v.push((nazev.into(), format!("{} až {}", m(b), m(z))));
+                v.push((nazev.into(), jadro::tf!("{} až {}", "{} to {}", m(b), m(z))));
             } else if m(a) != m(b) {
                 v.push((nazev.into(), sipka(m(a), m(b))));
             }
         };
         let cele = |v: f32| se_znamenkem(v as f64, 0);
-        radek("Expozice", &|u| u.expozice, &|v| {
+        radek(jadro::t!("Expozice", "Exposure"), &|u| u.expozice, &|v| {
             format!("{}\u{a0}EV", se_znamenkem(v as f64, 2))
         });
         for (s, f) in [
-            ("Kontrast", (|u| u.kontrast) as fn(&Upravy) -> f32),
-            ("Světla", |u| u.svetla),
-            ("Stíny", |u| u.stiny),
-            ("Bílá", |u| u.bila),
-            ("Černá", |u| u.cerna),
+            (
+                jadro::t!("Kontrast", "Contrast"),
+                (|u| u.kontrast) as fn(&Upravy) -> f32,
+            ),
+            (jadro::t!("Světla", "Highlights"), |u| u.svetla),
+            (jadro::t!("Stíny", "Shadows"), |u| u.stiny),
+            (jadro::t!("Bílá", "Whites"), |u| u.bila),
+            (jadro::t!("Černá", "Blacks"), |u| u.cerna),
         ] {
             radek(s, &f, &cele);
         }
-        radek("Teplota", &|u| u.teplota, &|v| {
+        radek(jadro::t!("Teplota", "Temperature"), &|u| u.teplota, &|v| {
             format!("{}\u{a0}K", cislo(v as f64, 0))
         });
         for (s, f) in [
-            ("Odstín", (|u| u.odstin) as fn(&Upravy) -> f32),
-            ("Živost", |u| u.zivost),
-            ("Sytost", |u| u.sytost),
-            ("Zřetelnost", |u| u.zretelnost),
-            ("Odstranit opar", |u| u.opar),
-            ("Doostření", |u| u.doostreni),
-            ("Redukce šumu", |u| u.sum),
-            ("Vinětace", |u| u.vinetace),
+            (
+                jadro::t!("Odstín", "Tint"),
+                (|u| u.odstin) as fn(&Upravy) -> f32,
+            ),
+            (jadro::t!("Živost", "Vibrance"), |u| u.zivost),
+            (jadro::t!("Sytost", "Saturation"), |u| u.sytost),
+            (jadro::t!("Zřetelnost", "Clarity"), |u| u.zretelnost),
+            (jadro::t!("Odstranit opar", "Dehaze"), |u| u.opar),
+            (jadro::t!("Doostření", "Sharpening"), |u| u.doostreni),
+            (jadro::t!("Redukce šumu", "Noise reduction"), |u| u.sum),
+            (jadro::t!("Vinětace", "Vignette"), |u| u.vinetace),
         ] {
             radek(s, &f, &cele);
         }
         if a.krivka != b.krivka || b.krivka != z.krivka {
-            v.push(("Tónová křivka".into(), "upravená".into()));
+            v.push((
+                jadro::t!("Tónová křivka", "Tone curve").into(),
+                jadro::t!("upravená", "adjusted").into(),
+            ));
         }
+        let nazvy = nazvy_barev();
         let hsl = (0..8)
             .filter(|&i| a.hsl[i] != b.hsl[i] || b.hsl[i] != z.hsl[i])
-            .map(|i| BARVY[i].to_lowercase())
+            .map(|i| nazvy[i].to_lowercase())
             .collect::<Vec<_>>();
         if !hsl.is_empty() {
-            v.push(("Jednotlivé barvy".into(), hsl.join(", ")));
+            v.push((
+                jadro::t!("Jednotlivé barvy", "Color mixer").into(),
+                hsl.join(", "),
+            ));
         }
         if v.is_empty() {
-            v.push(("Klíče".into(), "úpravy se vynulují".into()));
+            v.push((
+                jadro::t!("Klíče", "Keyframes").into(),
+                jadro::t!("úpravy se vynulují", "edits will reset").into(),
+            ));
         }
-        o.push(("Úpravy".into(), v));
+        o.push((jadro::t!("Úpravy", "Edit").into(), v));
     }
     if q.geometrie != p.geometrie {
         let g = &q.geometrie;
@@ -747,63 +876,104 @@ pub fn popis_zmen(p: &Projekt, n: &Navrh) -> Zmeny {
         if g.orez != p.geometrie.orez {
             let f = (g.orez[2] - g.orez[0]) * (g.orez[3] - g.orez[1]) * 100.;
             v.push((
-                "Ořez".into(),
-                format!("{}\u{a0}% snímku", cislo(f as f64, 0)),
+                jadro::t!("Ořez", "Crop").into(),
+                jadro::tf!("{}\u{a0}% snímku", "{}% of frame", cislo(f as f64, 0)),
             ));
         }
         if g.narovnani != p.geometrie.narovnani {
             v.push((
-                "Narovnání".into(),
+                jadro::t!("Narovnání", "Straighten").into(),
                 format!("{}\u{a0}°", se_znamenkem(g.narovnani as f64, 1)),
             ));
         }
         if g.ctvrtky != p.geometrie.ctvrtky {
             v.push((
-                "Otočení".into(),
+                jadro::t!("Otočení", "Rotation").into(),
                 format!("{}\u{a0}°", g.ctvrtky as u32 * 90),
             ));
         }
-        o.push(("Geometrie".into(), v));
+        o.push((jadro::t!("Geometrie", "Geometry").into(), v));
     }
     let (a, b) = (&p.deflicker, &q.deflicker);
     if a != b {
-        let zap = |x: bool| if x { "zapnuto" } else { "vypnuto" }.to_owned();
+        let zap = |x: bool| {
+            if x {
+                jadro::t!("zapnuto", "on")
+            } else {
+                jadro::t!("vypnuto", "off")
+            }
+            .to_owned()
+        };
         let mut v: Vec<(String, String)> = vec![];
         let mut r = |s: &str, x: String, y: String| {
             if x != y {
                 v.push((s.into(), sipka(x, y)));
             }
         };
-        r("Korekce", zap(a.zapnuto), zap(b.zapnuto));
         r(
-            "Hladkost",
-            format!("{}\u{a0}sn.", cislo(a.perioda as f64, 0)),
-            format!("{}\u{a0}sn.", cislo(b.perioda as f64, 0)),
+            jadro::t!("Korekce", "Correction"),
+            zap(a.zapnuto),
+            zap(b.zapnuto),
         );
         r(
-            "Síla",
-            format!("{}\u{a0}%", cislo(a.sila as f64 * 100., 0)),
-            format!("{}\u{a0}%", cislo(b.sila as f64 * 100., 0)),
+            jadro::t!("Hladkost", "Smoothness"),
+            jadro::t!(
+                format!("{}\u{a0}sn.", cislo(a.perioda as f64, 0)),
+                pocet(a.perioda.round() as usize, ["sn."; 3], ["frame", "frames"])
+            ),
+            jadro::t!(
+                format!("{}\u{a0}sn.", cislo(b.perioda as f64, 0)),
+                pocet(b.perioda.round() as usize, ["sn."; 3], ["frame", "frames"])
+            ),
         );
         r(
-            "Limit korekce",
+            jadro::t!("Síla", "Strength"),
+            jadro::tf!("{}\u{a0}%", "{}%", cislo(a.sila as f64 * 100., 0)),
+            jadro::tf!("{}\u{a0}%", "{}%", cislo(b.sila as f64 * 100., 0)),
+        );
+        r(
+            jadro::t!("Limit korekce", "Correction limit"),
             format!("{}\u{a0}EV", cislo(a.limit as f64, 1)),
             format!("{}\u{a0}EV", cislo(b.limit as f64, 1)),
         );
-        r("Průchodů", a.pruchody.to_string(), b.pruchody.to_string());
-        r("Skoky expozice", zap(a.skoky), zap(b.skoky));
-        r("Vyhlazení barev", zap(a.barva), zap(b.barva));
+        r(
+            jadro::t!("Průchodů", "Passes"),
+            a.pruchody.to_string(),
+            b.pruchody.to_string(),
+        );
+        r(
+            jadro::t!("Skoky expozice", "Exposure jumps"),
+            zap(a.skoky),
+            zap(b.skoky),
+        );
+        r(
+            jadro::t!("Vyhlazení barev", "Color smoothing"),
+            zap(a.barva),
+            zap(b.barva),
+        );
         for (s, zmena, n) in [
-            ("Měřené oblasti", a.oblasti != b.oblasti, b.oblasti.len()),
-            ("Chráněné úseky", a.chranene != b.chranene, b.chranene.len()),
-            ("Střihy", a.strihy != b.strihy, b.strihy.len()),
             (
-                "Ruční skoky",
+                jadro::t!("Měřené oblasti", "Metering areas"),
+                a.oblasti != b.oblasti,
+                b.oblasti.len(),
+            ),
+            (
+                jadro::t!("Chráněné úseky", "Protected segments"),
+                a.chranene != b.chranene,
+                b.chranene.len(),
+            ),
+            (
+                jadro::t!("Střihy", "Cuts"),
+                a.strihy != b.strihy,
+                b.strihy.len(),
+            ),
+            (
+                jadro::t!("Ruční skoky", "Manual jumps"),
                 a.rucni_skoky != b.rucni_skoky,
                 b.rucni_skoky.len(),
             ),
             (
-                "Body jasu",
+                jadro::t!("Body jasu", "Brightness points"),
                 a.dlouhodoba != b.dlouhodoba,
                 b.dlouhodoba.len(),
             ),
@@ -812,7 +982,7 @@ pub fn popis_zmen(p: &Projekt, n: &Navrh) -> Zmeny {
                 v.push((
                     s.into(),
                     if n == 0 {
-                        "žádné".into()
+                        jadro::t!("žádné", "none").into()
                     } else {
                         n.to_string()
                     },
@@ -827,31 +997,44 @@ pub fn popis_zmen(p: &Projekt, n: &Navrh) -> Zmeny {
             ROZLISENI
                 .iter()
                 .find(|x| x.0 == r)
-                .map_or("", |x| x.1)
+                .map_or("", |x| match r {
+                    Rozliseni::Puvodni => jadro::t!(x.1, "Original"),
+                    _ => x.1,
+                })
                 .to_owned()
         };
         let mut v = vec![];
         for (s, x, y) in [
             (
-                "Formát",
-                nazev_formatu(a.format).to_owned(),
-                nazev_formatu(b.format).to_owned(),
-            ),
-            ("Rozlišení", roz(a.rozliseni), roz(b.rozliseni)),
-            (
-                "Rychlost",
-                format!("{} sn./s", a.fps),
-                format!("{} sn./s", b.fps),
+                jadro::t!("Formát", "Format"),
+                nazev_formatu_porovnani(a.format).to_owned(),
+                nazev_formatu_porovnani(b.format).to_owned(),
             ),
             (
-                "Kvalita",
-                format!("{}\u{a0}%", a.kvalita),
-                format!("{}\u{a0}%", b.kvalita),
+                jadro::t!("Rozlišení", "Resolution"),
+                roz(a.rozliseni),
+                roz(b.rozliseni),
             ),
             (
-                "Rozmazání",
-                format!("{}\u{a0}sn.", a.rozmazani),
-                format!("{}\u{a0}sn.", b.rozmazani),
+                jadro::t!("Rychlost", "Frame rate"),
+                jadro::tf!("{} sn./s", "{}\u{a0}fps", a.fps),
+                jadro::tf!("{} sn./s", "{}\u{a0}fps", b.fps),
+            ),
+            (
+                jadro::t!("Kvalita", "Quality"),
+                jadro::tf!("{}\u{a0}%", "{}%", a.kvalita),
+                jadro::tf!("{}\u{a0}%", "{}%", b.kvalita),
+            ),
+            (
+                jadro::t!("Rozmazání", "Motion blur"),
+                jadro::t!(
+                    format!("{}\u{a0}sn.", a.rozmazani),
+                    pocet(a.rozmazani as usize, ["sn."; 3], ["frame", "frames"])
+                ),
+                jadro::t!(
+                    format!("{}\u{a0}sn.", b.rozmazani),
+                    pocet(b.rozmazani as usize, ["sn."; 3], ["frame", "frames"])
+                ),
             ),
         ] {
             if x != y {
@@ -860,6 +1043,50 @@ pub fn popis_zmen(p: &Projekt, n: &Navrh) -> Zmeny {
         }
         o.push(("Export".into(), v));
     }
+    o
+}
+
+fn nazev_formatu_porovnani(f: Format) -> &'static str {
+    let nazev = nazev_formatu(f);
+    match f {
+        Format::Hevc10 => jadro::t!(nazev, "10-bit HEVC"),
+        Format::Jpg => jadro::t!(nazev, "JPEG sequence"),
+        Format::Tiff16 => jadro::t!(nazev, "16-bit TIFF sequence"),
+        _ => nazev,
+    }
+}
+
+fn pole_s_id(
+    ui: &mut Ui,
+    klic: &str,
+    nazev: &str,
+    s: &mut String,
+    napoveda: &str,
+    radku: usize,
+) -> Response {
+    let id = ui.make_persistent_id(("pole", klic));
+    let f = ui.memory(|m| m.has_focus(id));
+    let e = if radku > 1 {
+        egui::TextEdit::multiline(s)
+    } else {
+        egui::TextEdit::singleline(s)
+    };
+    let o = e
+        .id(id)
+        .desired_rows(radku)
+        .desired_width(f32::INFINITY)
+        .hint_text(egui::RichText::new(napoveda).color(TEXT3))
+        .frame(
+            egui::Frame::new()
+                .fill(POLE)
+                .corner_radius(RADIUS)
+                .stroke(Stroke::new(1., if f { MODRA } else { LINKA }))
+                .inner_margin(egui::Margin::symmetric(10, if radku > 1 { 8 } else { 6 })),
+        )
+        .show(ui)
+        .response
+        .response;
+    o.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, nazev));
     o
 }
 

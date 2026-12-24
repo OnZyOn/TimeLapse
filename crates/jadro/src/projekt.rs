@@ -184,14 +184,26 @@ impl Projekt {
         let hodnota: serde_json::Value =
             serde_json::from_slice(&std::fs::read(slozka.join("projekt.json"))?)?;
         if hodnota["verze"].as_u64().unwrap_or(0) > VERZE_PROJEKTU as u64 {
-            return Err("Projekt vytvořila novější verze aplikace. Nejdřív aktualizujte.".into());
+            return Err(crate::t!(
+                "Projekt vytvořila novější verze aplikace. Nejdřív aktualizujte.",
+                "This project was created with a newer version of the app. Update the app first."
+            )
+            .into());
         }
         let mut p: Self = serde_json::from_value(hodnota)?;
         if p.snimky.is_empty() {
-            return Err("Projekt neobsahuje žádné snímky.".into());
+            return Err(crate::t!(
+                "Projekt neobsahuje žádné snímky.",
+                "The project contains no frames."
+            )
+            .into());
         }
         if p.snimky.iter().any(|s| s.fotky.is_empty()) {
-            return Err("Projekt obsahuje prázdný snímek.".into());
+            return Err(crate::t!(
+                "Projekt obsahuje prázdný snímek.",
+                "The project contains an empty frame."
+            )
+            .into());
         }
         let n = p.snimky.len();
         let d = &mut p.deflicker;
@@ -219,15 +231,114 @@ impl Projekt {
 
     /// Najde přesunuté fotografie podle názvu v nové složce. Vrátí počet opravených.
     pub fn presmeruj(&mut self, slozka: &Path) -> usize {
-        let mut n = 0;
+        self.presmeruj_s_limitem(slozka, 200_000)
+    }
+
+    fn presmeruj_s_limitem(&mut self, slozka: &Path, mut zbyva: usize) -> usize {
+        use std::collections::{HashMap, HashSet};
+        use std::path::PathBuf;
+
+        #[cfg(unix)]
+        fn identita(p: &Path) -> Option<(u64, u64)> {
+            use std::os::unix::fs::MetadataExt;
+            let m = p.metadata().ok()?;
+            Some((m.dev(), m.ino()))
+        }
+        #[cfg(not(unix))]
+        fn identita(p: &Path) -> Option<PathBuf> {
+            p.canonicalize().ok()
+        }
+
+        let mut pouzite = HashSet::new();
+        let mut chybi = HashMap::<_, Vec<&mut Fotka>>::new();
         for f in self.snimky.iter_mut().flat_map(|s| &mut s.fotky) {
-            if f.cesta.exists() {
-                continue;
+            if let Some(id) = identita(&f.cesta) {
+                pouzite.insert(id);
+            } else if let Some(jmeno) = f.cesta.file_name() {
+                chybi.entry(jmeno.to_owned()).or_default().push(f);
             }
-            let nova = slozka.join(f.cesta.file_name().unwrap_or_default());
-            if nova.is_file() {
-                f.cesta = nova;
-                n += 1;
+        }
+        if chybi.is_empty() {
+            return 0;
+        }
+        let mut nalezy = HashMap::<_, Vec<PathBuf>>::new();
+        let mut slozky = vec![(slozka.to_owned(), 0)];
+        let zacatek = std::time::Instant::now();
+        let vyprsel_cas = || zacatek.elapsed() >= std::time::Duration::from_secs(3);
+        let mut nedokonceno = false;
+        'hledani: while let Some((cesta, hloubka)) = slozky.pop() {
+            if zbyva == 0 || vyprsel_cas() {
+                nedokonceno = true;
+                break;
+            }
+            let Ok(obsah) = std::fs::read_dir(cesta) else {
+                continue;
+            };
+            for polozka in obsah {
+                if zbyva == 0 || vyprsel_cas() {
+                    nedokonceno = true;
+                    break 'hledani;
+                }
+                zbyva -= 1;
+                let Ok(e) = polozka else { continue };
+
+                let jmeno = e.file_name();
+                if jmeno.to_string_lossy().starts_with('.') {
+                    continue;
+                }
+                let Ok(typ) = e.file_type() else { continue };
+                if typ.is_dir() && hloubka < 6 {
+                    slozky.push((e.path(), hloubka + 1));
+                } else if typ.is_file() && chybi.contains_key(&jmeno) {
+                    nalezy.entry(jmeno).or_default().push(e.path());
+                }
+            }
+        }
+        fn rodic(p: &Path) -> Option<&std::ffi::OsStr> {
+            p.parent()?.file_name()
+        }
+        let mut n = 0;
+        for (jmeno, mut fotky) in chybi {
+            let Some(cesty) = nalezy.get(&jmeno) else {
+                continue;
+            };
+            let mut volne: Vec<_> = cesty
+                .iter()
+                // Při přerušení nelze vyloučit další shody v podsložkách.
+                .filter(|p| !nedokonceno || p.parent() == Some(slozka))
+                .filter_map(|p| Some((p, identita(p)?)))
+                .filter(|(_, id)| !pouzite.contains(id))
+                .collect();
+            // Shodu složky rezervujeme před hledáním jen podle názvu.
+            enum Shoda {
+                Rodic,
+                Primo,
+                Nazev,
+            }
+            for shoda in [Shoda::Rodic, Shoda::Primo, Shoda::Nazev] {
+                let mut navrhy = HashMap::<_, Vec<_>>::new();
+                for (i, f) in fotky.iter().enumerate() {
+                    let mut moznosti = volne.iter().filter(|(p, _)| match shoda {
+                        Shoda::Rodic => rodic(p) == rodic(&f.cesta),
+                        Shoda::Primo => p.parent() == Some(slozka),
+                        Shoda::Nazev => true,
+                    });
+                    if let Some((p, id)) = moznosti.next()
+                        && moznosti.next().is_none()
+                    {
+                        navrhy.entry(id.to_owned()).or_default().push((i, *p));
+                    }
+                }
+                for (id, navrh) in navrhy {
+                    if let [(i, p)] = navrh.as_slice()
+                        && pouzite.insert(id)
+                    {
+                        fotky[*i].cesta = (*p).clone();
+                        n += 1;
+                    }
+                }
+                fotky.retain(|f| !f.cesta.exists());
+                volne.retain(|(_, id)| !pouzite.contains(id));
             }
         }
         n
@@ -359,6 +470,56 @@ mod tests {
         assert_eq!(p.chybejici().len(), 1);
         assert_eq!(p.presmeruj(d.path()), 1);
         assert!(p.chybejici().is_empty());
+    }
+
+    #[test]
+    fn presunute_fotky_s_kopii() {
+        let d = tempfile::tempdir().unwrap();
+        let primo = d.path().join("a.jpg");
+        let kopie = d.path().join("zaloha/a.jpg");
+        std::fs::create_dir(d.path().join("zaloha")).unwrap();
+        std::fs::write(&primo, "").unwrap();
+        std::fs::write(&kopie, "").unwrap();
+        let mut p = projekt(Path::new("/neni/puvodni/a.jpg"));
+        assert_eq!(p.presmeruj(d.path()), 1);
+        assert_eq!(p.snimky[0].hlavni().cesta, primo);
+        let mut p = projekt(Path::new("/neni/zaloha/a.jpg"));
+        assert_eq!(p.presmeruj(d.path()), 1);
+        assert_eq!(p.snimky[0].hlavni().cesta, kopie);
+    }
+
+    #[test]
+    fn presunute_fotky_limit_nevybere_prvni_kopii() {
+        let d = tempfile::tempdir().unwrap();
+        for j in ["a", "b"] {
+            std::fs::create_dir(d.path().join(j)).unwrap();
+            std::fs::write(d.path().join(j).join("a.jpg"), "").unwrap();
+        }
+        let mut p = projekt(Path::new("/neni/puvodni/a.jpg"));
+        assert_eq!(p.presmeruj_s_limitem(d.path(), 3), 0);
+    }
+
+    #[test]
+    fn presunute_fotky_shodne_nazvy() {
+        let d = tempfile::tempdir().unwrap();
+        let cesta = |j: &str| d.path().join(j).join("a.jpg");
+        for j in ["karta/100DCIM", "karta/101DCIM", ".skryta/100DCIM"] {
+            std::fs::create_dir_all(cesta(j).parent().unwrap()).unwrap();
+            std::fs::write(cesta(j), "").unwrap();
+        }
+        let mut p = projekt(Path::new("/neni/jina/a.jpg"));
+        assert_eq!(p.presmeruj(d.path()), 0);
+        p.snimky
+            .extend(projekt(Path::new("/neni/100DCIM/a.jpg")).snimky);
+        assert_eq!(p.presmeruj(d.path()), 2);
+        assert_eq!(p.snimky[1].hlavni().cesta, cesta("karta/100DCIM"));
+        assert_eq!(p.snimky[0].hlavni().cesta, cesta("karta/101DCIM"));
+        p.snimky
+            .extend(projekt(Path::new("/neni/jina/a.jpg")).snimky);
+        assert_eq!(p.presmeruj(d.path()), 0);
+        let mut q = projekt(Path::new("/neni/x/a.jpg"));
+        q.snimky.extend(projekt(Path::new("/neni/y/a.jpg")).snimky);
+        assert_eq!(q.presmeruj(&d.path().join("karta/100DCIM")), 0);
     }
 
     #[test]

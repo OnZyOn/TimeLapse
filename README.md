@@ -1,72 +1,82 @@
 # TimeLapse
 
-TimeLapse je česká aplikace pro tvorbu časosběrů ze složky fotografií. Vyrovnává krátké výkyvy jasu a skoky expozice, umožňuje upravovat fotografie pomocí klíčových snímků a slučovat série různých expozic do HDR. Úpravy se ukládají do projektu `.timelapse`. Originální fotografie zůstávají beze změny.
+[Česky](README.cs.md)
 
-![Deflicker v aplikaci TimeLapse: původní a vyhlazená křivka jasu](docs/obrazky/deflicker.png)
+TimeLapse is a Mac app for creating time-lapse videos from a folder of photos. It smooths short-term brightness fluctuations, corrects exposure jumps, lets you edit photos using keyframes, and merges bracketed exposures into HDR. Edits are saved in a `.timelapse` project. The original photos are left untouched.
 
-![Úpravy snímku s histogramem a časovou osou](docs/obrazky/upravy.png)
+![Deflicker in TimeLapse showing the original and smoothed brightness curves](docs/obrazky/en/deflicker.png)
 
-## Instalace
+![Frame editing with a histogram and timeline](docs/obrazky/en/upravy.png)
 
-Potřebujete Mac s čipem Apple Silicon a macOS 26 nebo novějším. Z vydání TimeLapse si stáhněte ZIP pro macOS, rozbalte ho a přesuňte `TimeLapse.app` do složky Aplikace.
+## Installation
 
-Pokud macOS při prvním spuštění zastaví aplikaci bez notarizace, otevřete **Nastavení systému → Soukromí a zabezpečení → Přesto otevřít** a potvrďte otevření. Tlačítko se objeví po prvním pokusu o spuštění. Aplikaci stahujte z vydání projektu, kterému důvěřujete.
+You need a Mac with Apple silicon and macOS 26 or later. Download the macOS ZIP from the TimeLapse releases, unzip it, and move `TimeLapse.app` to the Applications folder.
 
-## První časosběr
+If macOS blocks the app on first launch because it isn't notarized, go to **System Settings → Privacy & Security → Open Anyway** and confirm. The button appears after you first try to open the app. Download the app from a release of a project you trust.
 
-1. V kroku **Import** otevřete složku s fotografiemi. Zkontrolujte pořadí snímků a případné chyby při načítání.
-2. Uložte projekt. Uchovejte také složku s originály, na kterou projekt odkazuje.
-3. Pokud jste fotografovali v sériích různých expozic, zkontrolujte jejich seskupení v kroku **HDR**. U sekvence s jednou expozicí na snímek pokračujte úpravami.
-4. V kroku **Úpravy** nastavte vzhled a podle potřeby přidejte klíčové snímky. TimeLapse hodnoty mezi klíči plynule dopočítá.
-5. V kroku **Deflicker** změřte jas, zkontrolujte skoky expozice a porovnejte původní, cílovou a opravenou křivku. Výsledek přehrajte.
-6. V kroku **Export** vyberte rozlišení, snímkovou frekvenci a formát. Pro první kontrolu můžete použít Full HD a H.264. Podle možností Macu jsou k dispozici také HEVC, ProRes a sekvence JPG nebo TIFF.
+Starting with version 1.1.0, the app is available in Czech and English. In **Settings → Language**, keep **Same as macOS** or select **Čeština** or **English**.
 
-## Odstranění blikání
+## Your first time-lapse
 
-Deflicker měří změny jasu mezi snímky. Nejprve samostatně vyrovná skoky expozice a potom vyhladí zbylé výkyvy na upraveném obraze. Dlouhodobý průběh světla, například při západu slunce, má zůstat patrný.
+1. In **Import**, open a folder of photos. Check the frame order and look for any loading errors.
+2. Save the project. Keep the folder of original photos that the project references.
+3. If you shot bracketed exposures, check how they are grouped in **HDR**. If you shot one exposure per frame, move on to editing.
+4. In **Edit**, adjust the look and add keyframes as needed. TimeLapse smoothly interpolates the settings between keyframes.
+5. In **Deflicker**, measure brightness, check for exposure jumps, and compare the original, target, and corrected curves. Play back the result.
+6. In **Export**, choose the resolution, frame rate, and format. For a first check, you can use Full HD and H.264. Depending on your Mac's capabilities, HEVC, ProRes, and JPG or TIFF image sequences are also available.
 
-- **Referenční oblast.** Zvolte část scény s čitelnou kresbou, kde se málo pohybují lidé, auta nebo mraky. Vyhněte se přepalům a téměř černým místům.
-- **Hladkost.** Začněte na 30 snímcích. Vyšší hodnota tlumí pomalejší kolísání, takže může potlačit i skutečnou změnu světla.
-- **Skoky expozice.** Údaje EXIF pomáhají najít kandidáty a obraz určí skutečnou velikost skoku. Bez EXIF označte viditelný skok ručně.
-- **Chráněné úseky a střihy.** Označte záměrnou změnu světla a místa, kde se měření nemá přenášet mezi záběry. Sledujte upozornění na přepaly i nejisté snímky.
+Starting with version 1.1.0, you can choose **Start here** or **End here** from a frame's context menu. To skip a range in the frame table, click its first frame, Shift-click its last frame, and choose **Skip selected** from the context menu.
+
+In **Edit**, use **Apply to all keyframes** to apply the current adjustments to every keyframe. In **Looks**, use **Save current…** to save the current look for later use.
+
+In **Export**, turn on **Segment only** to export just a sample of up to five seconds starting at the current frame. The app keeps your Mac awake during long processing tasks.
+
+## Removing flicker
+
+Deflicker measures brightness changes between frames. It first corrects exposure jumps separately, then smooths the remaining fluctuations in the adjusted image. Gradual changes in light, such as a sunset, should remain visible.
+
+- **Reference area.** Choose a part of the scene with visible detail and little movement from people, cars, or clouds. Avoid clipped highlights and near-black areas.
+- **Smoothness.** Start at 30 frames. Higher values smooth slower fluctuations and may also suppress real changes in light.
+- **Exposure jumps.** EXIF data helps find possible jumps, and the image determines their actual size. If there is no EXIF data, mark visible jumps manually.
+- **Protected ranges and cuts.** Mark deliberate lighting changes and cuts where measurements should stay within each shot. Watch for warnings about clipped highlights and frames with uncertain measurements.
 
 ## HDR
 
-Pokud fotoaparát střídal expozice, TimeLapse navrhne skupiny po dvou až devíti snímcích. Zkontrolujte jejich pořadí a úplnost. Aplikace snímky zarovná a sloučí. V místech s pohybem použije referenční expozici. Ze série jde také použít **jen prostřední expozici**, jako byste fotili jednou, a kdykoli se vrátit ke sloučení. Jednu skupinu můžete zpracovat i samostatně a uložit jako TIFF nebo JPG. Sloučení JPG je přibližné, protože fotoaparát už upravil tóny.
+If your camera bracketed exposures, TimeLapse suggests groups of two to nine frames. Check that each group is complete and in the right order. The app aligns and merges the frames. Where there is motion, it uses the reference exposure. You can also use **only the middle exposure**, as if you had taken a single shot, and switch back to merging at any time. You can process a single group separately and save it as TIFF or JPG. Merging JPGs is approximate because the camera has already adjusted the tones.
 
-## Asistent
+## Assistant
 
-Volitelný asistent potřebuje oficiální nástroj `claude` nebo `codex` nainstalovaný na Macu a přihlášený k účtu s příslušným předplatným. Přihlášení probíhá v oficiálním nástroji. Aplikace může fungovat bez asistenta.
+The optional assistant requires the official `claude` or `codex` tool installed on your Mac and signed in to an account with the appropriate subscription. Sign in through the official tool. The app can run without the assistant.
 
-Vybraná služba dostane vaše zadání, údaje o sekvenci a křivku jasu. Pokud souhlasíte, dostane také několik zmenšených náhledů bez metadat. Originály zůstávají na Macu. Návrh úprav si prohlédnete před potvrzením a export spouštíte ručně.
+The selected service receives your prompt, information about the sequence, and the brightness curve. With your consent, it also receives a few reduced-size previews with metadata removed. The originals stay on your Mac. You can review the proposed edits before confirming them and start the export manually.
 
-## Aktualizace a omezení
+## Updates and limitations
 
-Aktualizace se hledají při spuštění a každých 24 hodin ve veřejných vydáních na GitHubu. Stažený balíček prochází kontrolou součtu, verze, identifikátoru a podpisu. Neuložená práce odloží restart.
+The app checks public GitHub releases for updates at launch and every 24 hours. It verifies the downloaded package's checksum, version, identifier, and signature. Unsaved work delays the restart.
 
-Podpora RAW závisí na fotoaparátu a dekodéru macOS. Dostupná rozlišení a formáty videa závisejí na kodéru v Macu. HDR je určené pro slučování fotografií, video se exportuje v Rec.709. První verze má české rozhraní a neobsahuje místní masky, vrstvy, titulky, hudbu ani zpomalování pomocí optického toku.
+RAW support depends on the camera and the macOS decoder. Available video resolutions and formats depend on your Mac's encoder. HDR is used for merging photos, and video is exported in Rec.709. The app does not include local masks, layers, titles, music, or optical-flow slow motion.
 
-## Klávesové zkratky
+## Keyboard shortcuts
 
-| Klávesa | Akce |
+| Key | Action |
 | --- | --- |
-| ⌘N | Nový projekt z fotografií |
-| ⌘O | Otevřít projekt |
-| ⌘S | Uložit projekt |
-| ⇧⌘S | Uložit projekt jako |
-| ⌘Z | Zpět |
-| ⇧⌘Z | Vpřed |
-| Mezerník | Přehrát nebo pozastavit |
-| ← / → | Předchozí nebo další snímek |
-| K | Přidat nebo smazat klíčový snímek |
-| ⌘1 až ⌘5 | Přejít na krok |
+| ⌘N | Create a project from photos |
+| ⌘O | Open a project |
+| ⌘S | Save the project |
+| ⇧⌘S | Save the project as |
+| ⌘Z | Undo |
+| ⇧⌘Z | Redo |
+| Space | Play or pause |
+| ← / → | Previous or next frame |
+| K | Add or delete a keyframe |
+| ⌘1 through ⌘5 | Go to a workflow step |
 | ⌘E | Export |
-| B | Přepnout zobrazení před úpravami a po nich |
-| ? | Přehled všech zkratek |
+| B | Toggle the before and after views |
+| ? | Show all shortcuts |
 
-## Sestavení ze zdrojů
+## Building from source
 
-Na Macu s Apple Silicon a macOS 26 potřebujete příkazové nástroje Xcode, Python 3 a Rust s Cargo, rustfmt a Clippy. Z kořene projektu spusťte:
+On a Mac with Apple silicon and macOS 26, you need the Xcode Command Line Tools, Python 3, and Rust with Cargo, rustfmt, and Clippy. Run these commands from the project root.
 
 ```sh
 cargo fetch --locked
@@ -74,4 +84,4 @@ scripts/zkontroluj.sh
 scripts/sestav.sh
 ```
 
-Aplikace a ZIP vzniknou v `dist/`. Skript vypíše SHA-256 archivu. Výchozí podpis je místní podpis ad hoc. Pro podpis vlastním certifikátem nastavte `TIMELAPSE_SIGN_ID`. Přehled závislostí obnovíte příkazem `scripts/licence.sh`.
+The app and ZIP are created in `dist/`. The script prints the archive's SHA-256 checksum. By default, the app is signed locally with an ad hoc signature. Set `TIMELAPSE_SIGN_ID` to sign with your own certificate. Run `scripts/licence.sh` to regenerate the list of dependencies.

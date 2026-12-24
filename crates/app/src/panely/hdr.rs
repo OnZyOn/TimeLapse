@@ -6,17 +6,19 @@ use crate::vzhled::*;
 use eframe::egui::{self, Align2, Sense, Ui, pos2, vec2};
 use jadro::*;
 
-pub const DELKY: [(usize, &str); 9] = [
-    (1, "Bez HDR"),
-    (2, "2"),
-    (3, "3"),
-    (4, "4"),
-    (5, "5"),
-    (6, "6"),
-    (7, "7"),
-    (8, "8"),
-    (9, "9"),
-];
+fn delky() -> [(usize, &'static str); 9] {
+    [
+        (1, jadro::t!("Bez HDR", "No HDR")),
+        (2, "2"),
+        (3, "3"),
+        (4, "4"),
+        (5, "5"),
+        (6, "6"),
+        (7, "7"),
+        (8, "8"),
+        (9, "9"),
+    ]
+}
 /// Přepínač délky série: první volba je široká, čísla mají stejné šířky.
 pub fn volba_delky(ui: &mut Ui, delka: &mut usize) -> bool {
     let w = ui.available_width();
@@ -25,11 +27,26 @@ pub fn volba_delky(ui: &mut Ui, delka: &mut usize) -> bool {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.;
         // Jediná volba se chová jako tlačítko, proto se kreslí zvlášť.
-        if prepinac(ui, "Série", &mut bez, &[(true, "Bez HDR")], 84.) && bez {
+        if crate::panely::prepinac_s_popisem(
+            ui,
+            "Série",
+            jadro::t!("Série", "Bracket"),
+            &mut bez,
+            &[(true, jadro::t!("Bez HDR", "No HDR"))],
+            84.,
+        ) && bez
+        {
             *delka = 1;
             zmena = true;
         }
-        zmena |= prepinac(ui, "Expozic v sérii", delka, &DELKY[1..], w - 92.);
+        zmena |= crate::panely::prepinac_s_popisem(
+            ui,
+            "Expozic v sérii",
+            jadro::t!("Expozic v sérii", "Exposures per bracket"),
+            delka,
+            &delky()[1..],
+            w - 92.,
+        );
     });
     zmena
 }
@@ -37,11 +54,15 @@ pub fn volba_delky(ui: &mut Ui, delka: &mut usize) -> bool {
 /// Co se sérií udělat: sloučit ji, nebo z ní vzít jen prostřední expozici.
 pub fn volba_stredu(ui: &mut Ui, jen_stred: &mut bool) -> bool {
     let w = ui.available_width();
-    prepinac(
+    crate::panely::prepinac_s_popisem(
         ui,
         "Použití série",
+        jadro::t!("Použití série", "Bracket mode"),
         jen_stred,
-        &[(false, "Sloučit do HDR"), (true, "Jen prostřední")],
+        &[
+            (false, jadro::t!("Sloučit do HDR", "Merge to HDR")),
+            (true, jadro::t!("Jen prostřední", "Middle only")),
+        ],
         w,
     )
 }
@@ -53,15 +74,16 @@ impl Aplikace {
             return false;
         };
         let stare = o.n().max(1);
-        let mut fotky: Vec<Fotka> = o.p.snimky.iter().flat_map(|s| s.fotky.clone()).collect();
-        fotky.extend(o.bok.zbytek.iter().cloned());
         let jen_stred = o.p.snimky.iter().any(|s| s.jen_reference);
-        let (mut snimky, zbytek) = seskup(fotky, delka);
+        let (mut snimky, zbytek) = preskup_fotky(&o.p.snimky, &o.bok.zbytek, delka);
         for s in &mut snimky {
             s.jen_reference = jen_stred && delka > 1;
         }
         if snimky.is_empty() {
-            self.chyba("Fotografií je méně než expozic v jedné sérii.");
+            self.chyba(jadro::t!(
+                "Fotografií je méně než expozic v jedné sérii.",
+                "There aren’t enough photos for one HDR bracket."
+            ));
             return false;
         }
         let nove = snimky.len();
@@ -113,27 +135,41 @@ impl Aplikace {
         let s = o.p.snimky[i].clone();
         let mut delka = self.panel.hdr.unwrap_or(soucasna);
 
-        nadpis(ui, "Expozic v jedné sérii");
+        nadpis(
+            ui,
+            jadro::t!("Expozic v jedné sérii", "Exposures per bracket"),
+        );
         if volba_delky(ui, &mut delka) {
             self.panel.hdr = Some(delka);
         }
         ui.add_space(8.);
         odstavec(
             ui,
-            "Několik různě exponovaných fotografií stejného okamžiku se sloučí do jednoho snímku s větším rozsahem jasu.",
+            jadro::t!(
+                "Několik různě exponovaných fotografií stejného okamžiku se sloučí do jednoho snímku s větším rozsahem jasu.",
+                "Photos of the same moment taken at different exposures merge into one frame with a wider brightness range."
+            ),
         );
         ui.add_space(12.);
         if delka != soucasna {
-            udaj(ui, "Výsledných snímků", &cislo((celkem / delka) as f64, 0));
+            udaj(
+                ui,
+                jadro::t!("Výsledných snímků", "Output frames"),
+                &cislo((celkem / delka) as f64, 0),
+            );
             if !celkem.is_multiple_of(delka) {
-                udaj(ui, "Zbude fotografií", &(celkem % delka).to_string());
+                udaj(
+                    ui,
+                    jadro::t!("Zbude fotografií", "Leftover photos"),
+                    &(celkem % delka).to_string(),
+                );
             }
             ui.add_space(8.);
             let w = ui.available_width();
             let popis = if delka == 1 {
-                "Zrušit série HDR"
+                jadro::t!("Zrušit série HDR", "Ungroup HDR brackets")
             } else {
-                "Seskupit znovu"
+                jadro::t!("Seskupit znovu", "Regroup")
             };
             if Tl::hlavni(popis)
                 .vyska(36.)
@@ -155,7 +191,10 @@ impl Aplikace {
                 ui,
                 Ikona::Info,
                 TEXT2,
-                "Sekvence nepoužívá HDR. Každá fotografie je jeden snímek a můžete pokračovat na Úpravy.",
+                jadro::t!(
+                    "Sekvence nepoužívá HDR. Každá fotografie je jeden snímek a můžete pokračovat na Úpravy.",
+                    "This sequence uses one photo per frame. You can continue to Edit."
+                ),
             );
             return;
         }
@@ -171,13 +210,19 @@ impl Aplikace {
         odstavec(
             ui,
             if jen {
-                "Z každé série se použije jen modře označená expozice, jako byste fotili jednou. Ostatní zůstanou v projektu."
+                jadro::t!(
+                    "Z každé série se použije jen modře označená expozice, jako byste fotili jednou. Ostatní zůstanou v projektu.",
+                    "Each bracket uses only the exposure marked in blue, as if you had taken a single photo. The other photos stay in the project."
+                )
             } else {
-                "Expozice se slučují. Pro porovnání nebo rychlejší práci můžete použít jen prostřední z nich."
+                jadro::t!(
+                    "Expozice se slučují. Pro porovnání nebo rychlejší práci můžete použít jen prostřední z nich.",
+                    "The exposures are merged. Use only the middle exposure for comparison or faster editing."
+                )
             },
         );
         ui.add_space(12.);
-        nadpis(ui, &format!("Snímek {}", i + 1));
+        nadpis(ui, &jadro::tf!("Snímek {}", "Frame {}", i + 1));
         for (k, f) in s.fotky.iter().enumerate() {
             let (r, o) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::click());
             let p = ui.painter();
@@ -204,7 +249,7 @@ impl Aplikace {
                 .zip(s.hlavni().meta.ev())
                 .map_or(String::new(), |(a, b)| {
                     if ref_ {
-                        "referenční".into()
+                        jadro::t!("referenční", "Reference").into()
                     } else {
                         format!("{}\u{a0}EV", se_znamenkem(a - b, 1))
                     }
@@ -232,10 +277,10 @@ impl Aplikace {
                     egui::accesskit::Role::RadioButton,
                     true,
                     ref_,
-                    format!("Referenční fotografie {nazev}"),
+                    jadro::tf!("Referenční fotografie {nazev}", "Reference photo {nazev}"),
                 )
             });
-            if o.on_hover_text("Podle referenční expozice se řídí jas a pohyblivá místa, ve všech snímcích stejně.").clicked() && !ref_ {
+            if o.on_hover_text(jadro::t!("Podle referenční expozice se řídí jas a pohyblivá místa, ve všech snímcích stejně.", "The reference exposure sets brightness and supplies areas with motion consistently across frames.")).clicked() && !ref_ {
                 self.uprav(|p| {
                     for s in &mut p.snimky {
                         s.reference = k.min(s.fotky.len() - 1);
@@ -246,7 +291,10 @@ impl Aplikace {
         ui.add_space(8.);
         odstavec(
             ui,
-            "Klepnutím zvolíte referenční expozici pro celou sekvenci. Kde se něco pohnulo, použije se právě ona.",
+            jadro::t!(
+                "Klepnutím zvolíte referenční expozici pro celou sekvenci. Kde se něco pohnulo, použije se právě ona.",
+                "Click to choose the reference exposure for the sequence. It supplies areas where something moved."
+            ),
         );
     }
 }
@@ -267,7 +315,12 @@ fn vzniklo(n: usize) -> String {
         2..=4 => "Vznikly",
         _ => "Vzniklo",
     };
-    format!("{sloveso} {}.", pocet(n, "snímek", "snímky", "snímků"))
+    let sloveso = jadro::t!(sloveso, "Created");
+    jadro::tf!(
+        "{sloveso} {}.",
+        "{sloveso} {}.",
+        pocet(n, ["snímek", "snímky", "snímků"], ["frame", "frames"])
+    )
 }
 
 fn neuplna_serie(n: usize) -> String {
@@ -276,9 +329,15 @@ fn neuplna_serie(n: usize) -> String {
     } else {
         "nepoužije"
     };
-    format!(
+    let sloveso = jadro::t!(sloveso, "will be skipped");
+    jadro::tf!(
         "Poslední série není úplná. {} se do výsledku {sloveso}.",
-        pocet(n, "fotografie", "fotografie", "fotografií")
+        "The last bracket is incomplete. {} {sloveso}.",
+        pocet(
+            n,
+            ["fotografie", "fotografie", "fotografií"],
+            ["photo", "photos"]
+        )
     )
 }
 

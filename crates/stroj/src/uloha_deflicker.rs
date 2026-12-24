@@ -59,9 +59,10 @@ impl Verze {
                 if self.pracovni(s, i).is_err() {
                     return Ok(Mereni::default());
                 }
-                zam(&self.data.ram).vzorky[i]
-                    .clone()
-                    .ok_or("Chybí vzorek jasu.")?
+                zam(&self.data.ram).vzorky[i].clone().ok_or(jadro::t!(
+                    "Chybí vzorek jasu.",
+                    "A brightness sample is missing."
+                ))?
             }
         };
         over()?;
@@ -79,6 +80,7 @@ impl Verze {
 struct Poradi {
     prevzato: usize,
     cekaji: Vec<usize>,
+    zarazene: std::collections::HashSet<usize>,
     pripravene: Vec<usize>,
 }
 impl Poradi {
@@ -86,12 +88,19 @@ impl Poradi {
         if bezi && self.prevzato == a.hotove.len() {
             return;
         }
-        self.cekaji.extend_from_slice(&a.hotove[self.prevzato..]);
+        self.cekaji.extend(
+            a.hotove[self.prevzato..]
+                .iter()
+                .copied()
+                .filter(|&i| self.zarazene.insert(i)),
+        );
         self.prevzato = a.hotove.len();
         // Po přerušení přípravy může další změna znovu vyžádat měření.
         if !bezi {
-            self.cekaji
-                .extend((0..a.stav.len()).filter(|&i| a.stav[i] == StavSnimku::Ceka));
+            self.cekaji.extend(
+                (0..a.stav.len())
+                    .filter(|&i| a.stav[i] == StavSnimku::Ceka && self.zarazene.insert(i)),
+            );
         }
         self.cekaji.retain(|&i| {
             if bezi && a.ceka_na_svetlo(i) && opar(i) {
@@ -128,6 +137,7 @@ impl Stroj {
                     aktualni()?;
                     thread::sleep(Duration::from_millis(10))
                 }
+                let _bdi = apple::zacni_cinnost();
                 let n = v.p.snimky.len();
                 let mut m = vec![Mereni::default(); n];
                 let mut k = Krivky {
@@ -185,11 +195,9 @@ impl Stroj {
                 k.nejiste = (0..n)
                     .filter(|&i| a.nejisty[i] || m[i].dlazdice.is_empty())
                     .collect();
-                k.skoky = deflicker::najdi_skoky(&a, &exif(&p, &m), &p.deflicker);
-                k.cil = deflicker::cil(&a.ev, &p.deflicker)
-                    .into_iter()
-                    .map(|x| x as f32)
-                    .collect();
+                let exif = exif(&p, &m);
+                k.skoky = deflicker::najdi_skoky(&a, &exif, &p.deflicker);
+                k.cil = cil_grafu(&a, &exif, &p.deflicker);
                 zverejni(k)
             });
             if let Err(e) = r
@@ -208,7 +216,9 @@ impl Stroj {
         &self,
         s_nahledy: bool,
     ) -> Vysledek<(asistent::Prehled, Vec<(usize, Vec<u8>)>)> {
-        let v = self.verze().ok_or("Chybí projekt.")?;
+        let v = self
+            .verze()
+            .ok_or(jadro::t!("Chybí projekt.", "No project found."))?;
         let p = &v.p;
         let n = p.snimky.len();
         let k = zam(&v.data.ram).krivky.clone();
@@ -253,7 +263,12 @@ impl Stroj {
                 let mut b = vec![];
                 image::codecs::jpeg::JpegEncoder::new_with_quality(&mut b, 80)
                     .encode(&rgb, o.sirka, o.vyska, image::ExtendedColorType::Rgb8)
-                    .map_err(|e| Chyba::from(format!("Nelze vytvořit JPG. {e}")))?;
+                    .map_err(|e| {
+                        Chyba::from(jadro::tf!(
+                            "Nelze vytvořit JPG. {e}",
+                            "Couldn’t create the JPG. {e}"
+                        ))
+                    })?;
                 fotky.push((i, b))
             }
         }
@@ -312,7 +327,8 @@ pub(super) fn vypocet(
     postup: impl Fn(usize, usize, &str) + Sync,
 ) -> Vysledek<Udalost> {
     let n = p.snimky.len();
-    let nast = &p.deflicker;
+    let mut nast = p.deflicker.clone();
+    nast.zapnuto = true;
     let mut m = vec![Mereni::default(); n];
     let pruchod =
         |m: &mut [Mereni], indexy: &[usize], korekce: &[Korekce], popis: &str| -> Vysledek<()> {
@@ -336,14 +352,17 @@ pub(super) fn vypocet(
         &mut m,
         &(0..n).collect::<Vec<_>>(),
         &vec![Korekce::default(); n],
-        "Příprava a měření jasu",
+        jadro::t!(
+            "Příprava a měření jasu",
+            "Preparing and measuring brightness"
+        ),
     )?;
     if m.iter().all(|x| x.dlazdice.is_empty()) {
-        return Err("Chybí čitelný snímek.".into());
+        return Err(jadro::t!("Chybí čitelný snímek.", "A readable frame is required.").into());
     }
     let kriv = |m: &[Mereni]| -> Krivka { krivka(m, &nast.strihy) };
     let puvodni = kriv(&m);
-    let skoky = deflicker::vyrovnej_skoky(&puvodni, &exif(p, &m), nast);
+    let skoky = deflicker::vyrovnej_skoky(&puvodni, &exif(p, &m), &nast);
     let mut korekce: Vec<_> = skoky
         .iter()
         .map(|&x| Korekce {
@@ -354,14 +373,23 @@ pub(super) fn vypocet(
     let skoky: Vec<_> = (0..n)
         .filter(|&i| skoky[i] != 0. && !m[i].dlazdice.is_empty())
         .collect();
-    pruchod(&mut m, &skoky, &korekce, "Vyrovnání skoků")?;
-    let mut z = Zjemneni::novy(&kriv(&m), nast);
+    pruchod(
+        &mut m,
+        &skoky,
+        &korekce,
+        jadro::t!("Vyrovnání skoků", "Evening out exposure jumps"),
+    )?;
+    let mut z = Zjemneni::novy(&kriv(&m), &nast);
     let mut pruchody = 0;
     let mut rms = 0.;
     while !z.hotovo() {
         over()?;
         pruchody += 1;
-        let popis = format!("Průchod {pruchody} z {}", nast.pruchody);
+        let popis = jadro::tf!(
+            "Průchod {pruchody} z {}",
+            "Pass {pruchody} of {}",
+            nast.pruchody
+        );
         let indexy = z.ke_kresleni();
         let mut platne = Vec::new();
         for &i in &indexy {
@@ -401,4 +429,66 @@ fn meri_podle_dokonceni() {
         }
     }
     assert_eq!(p.pripravene, [3, 0, 2, 1]);
+}
+
+fn cil_grafu(a: &Krivka, exif: &[Option<f64>], nast: &jadro::NastaveniDeflickeru) -> Vec<f32> {
+    let mut ev = deflicker::vyrovnej_skoky(a, exif, nast);
+    for (posun, jas) in ev.iter_mut().zip(&a.ev) {
+        *posun += jas;
+    }
+    deflicker::cil(&ev, nast)
+        .into_iter()
+        .map(|x| x as f32)
+        .collect()
+}
+
+#[test]
+fn oprava_cil_po_skoku() {
+    let a = Krivka {
+        ev: vec![0., 1., -2., -2.],
+        ..Default::default()
+    };
+    let nast = jadro::NastaveniDeflickeru {
+        strihy: vec![2],
+        rucni_skoky: vec![1],
+        ..Default::default()
+    };
+    let cil = cil_grafu(&a, &[], &nast);
+    assert!((cil[1] - cil[0]).abs() < 0.03);
+    assert_eq!(&cil[2..], &[-2., -2.]);
+}
+
+#[test]
+fn oprava_vypnuta_korekce() {
+    let f = Fotka {
+        cesta: "a.jpg".into(),
+        meta: Default::default(),
+    };
+    let mut p = Projekt::novy("test", jadro::seskup(vec![f; 16], 1).0);
+    p.deflicker.zapnuto = false;
+    let mer = |i: usize, k: Korekce| {
+        let jas = (if i.is_multiple_of(2) { 0.2 } else { 0.3 }) * k.ev().exp2();
+        Ok(zmer(&Obraz::z_funkce(96, 54, |_, _| [jas; 3]), &[]))
+    };
+    let Udalost::Deflicker {
+        pruchody, korekce, ..
+    } = vypocet(&p, mer, || Ok(()), |_, _, _| {}).unwrap()
+    else {
+        panic!()
+    };
+    assert!(pruchody > 0 && korekce.iter().any(|k| k.blikani.abs() > 0.01));
+    assert!(!p.deflicker.zapnuto);
+}
+
+#[test]
+fn po_zruseni_pripravy_meri_kazdy_snimek_jednou() {
+    let mut a = nahledy::Ram::default();
+    a.stav = vec![StavSnimku::Ceka; 3];
+    a.hotove = vec![0, 1];
+    let mut p = Poradi::default();
+    p.dopln(&a, true, |i| i == 1);
+    assert_eq!(p.pripravene, [0]);
+    assert_eq!(p.cekaji, [1]);
+    p.dopln(&a, false, |_| false);
+    assert_eq!(p.pripravene, [0, 1, 2]);
 }

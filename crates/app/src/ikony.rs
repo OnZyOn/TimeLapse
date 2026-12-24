@@ -56,6 +56,8 @@ pub enum Ikona {
     Oblast,
     Preskocit,
     Klavesnice,
+    VsechnyKlice,
+    Vzhledy,
 }
 
 struct Pero<'a> {
@@ -388,6 +390,16 @@ pub fn kresli(p: &Painter, stred: Pos2, ikona: Ikona, barva: Color32) {
             i.kruh(0., 0., 7.);
             i.cara(&[(-4.9, -4.9), (4.9, 4.9)]);
         }
+        VsechnyKlice => {
+            for x in [-5.75, 0., 5.75] {
+                i.plocha(&[(x, -4.), (x + 2.5, 0.), (x, 4.), (x - 2.5, 0.)]);
+            }
+        }
+        Vzhledy => {
+            for (x, y) in [(0., -2.9), (-2.9, 2.4), (2.9, 2.4)] {
+                i.kruh(x, y, 4.4);
+            }
+        }
         Klavesnice => {
             i.ram(-8., -5.25, 8., 5.25, 1.5);
             for x in [-4.5, -1.5, 1.5, 4.5] {
@@ -452,6 +464,8 @@ pub const VSECHNY: &[Ikona] = {
         Oblast,
         Preskocit,
         Klavesnice,
+        VsechnyKlice,
+        Vzhledy,
     ]
 };
 

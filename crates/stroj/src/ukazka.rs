@@ -16,6 +16,14 @@ fn sum(x: f32, y: f32) -> f32 {
 }
 /// Vytvoří ukázkovou sekvenci JPG s blikáním a vrátí její složku.
 pub fn ukazka(cil: &Path) -> Vysledek<PathBuf> {
+    let nazev = jadro::t!("Soumrak", "Dusk");
+    let lokalizovany;
+    let cil = if cil.file_name().is_some_and(|jmeno| jmeno == "Soumrak") {
+        lokalizovany = cil.with_file_name(nazev);
+        lokalizovany.as_path()
+    } else {
+        cil
+    };
     std::fs::create_dir_all(cil)?;
     let mut mraky = vec![0u8; 1800 * 660];
     for (i, m) in mraky.iter_mut().enumerate() {
@@ -63,7 +71,7 @@ pub fn ukazka(cil: &Path) -> Vysledek<PathBuf> {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(6)
         .build()
-        .map_err(|_| "Nelze vytvořit vlákna.")?;
+        .map_err(|_| jadro::t!("Nelze vytvořit vlákna.", "Couldn’t create worker threads."))?;
     pool.install(|| {
         (0..90usize)
             .into_par_iter()
@@ -96,7 +104,7 @@ pub fn ukazka(cil: &Path) -> Vysledek<PathBuf> {
                     }
                 }
                 apple::uloz_jpg(
-                    &cil.join(format!("Soumrak-{:03}.jpg", i + 1)),
+                    &cil.join(format!("{nazev}-{:03}.jpg", i + 1)),
                     1600,
                     900,
                     &data,

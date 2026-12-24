@@ -44,7 +44,10 @@ impl Aplikace {
             &mut hlava,
             "Panel",
             &mut asistent,
-            &[(false, self.pohled.krok.nazev()), (true, "Asistent")],
+            &[
+                (false, self.pohled.krok.nazev()),
+                (true, jadro::t!("Asistent", "Assistant")),
+            ],
             w,
         ) {
             self.pohled.asistent = asistent;
@@ -101,4 +104,24 @@ impl Aplikace {
             }
         }
     }
+}
+
+pub(crate) fn prepinac_s_popisem<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    klic: &str,
+    nazev: &str,
+    hodnota: &mut T,
+    volby: &[(T, &str)],
+    sirka: f32,
+) -> bool {
+    let zmena = crate::prvky::prepinac(ui, klic, hodnota, volby, sirka);
+    if klic != nazev {
+        let id = ui.make_persistent_id(("prepinac", klic));
+        for (i, (_, popis)) in volby.iter().enumerate() {
+            ui.ctx().accesskit_node_builder(id.with(i), |uzel| {
+                uzel.set_label(format!("{nazev}: {popis}"));
+            });
+        }
+    }
+    zmena
 }

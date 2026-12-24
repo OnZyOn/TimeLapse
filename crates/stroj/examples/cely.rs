@@ -136,8 +136,8 @@ fn main() {
     let kam = std::env::var_os("CIL").map_or(vystup.clone(), Into::into);
     let cil = kam.join(format!("video-{od}-{n}.mp4"));
     let _ = std::fs::remove_file(&cil);
-    s.exportuj(cil.clone());
-    cekej(&s, |u| matches!(u, Udalost::Exportovano(_)));
+    s.exportuj(cil.clone(), None);
+    cekej(&s, |u| matches!(u, Udalost::Exportovano(..)));
     krok(&t, "export");
     println!(
         "{:?} {} MB",
@@ -149,12 +149,12 @@ fn main() {
         let _ = std::fs::remove_file(&c);
         c
     });
-    cekej(&s, |u| matches!(u, Udalost::Exportovano(_)));
+    cekej(&s, |u| matches!(u, Udalost::Exportovano(..)));
     p.export.format = Format::Jpg;
     s.nastav(&p);
     let slozka = kam.join("sekvence");
-    s.exportuj(slozka.clone());
-    cekej(&s, |u| matches!(u, Udalost::Exportovano(_)));
+    s.exportuj(slozka.clone(), None);
+    cekej(&s, |u| matches!(u, Udalost::Exportovano(..)));
     println!(
         "sekvence JPG: {} souborů",
         std::fs::read_dir(slozka).unwrap().count()

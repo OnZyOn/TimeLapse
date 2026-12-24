@@ -1,5 +1,6 @@
 //! Vzhled na jednom místě: barvy, mřížka 4 bodů, velikosti písma a zaoblení.
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle, vec2};
+use jadro::t;
 use std::sync::Arc;
 
 pub const POZADI: Color32 = Color32::from_rgb(34, 34, 31);
@@ -168,8 +169,9 @@ pub fn nastav(ctx: &egui::Context) {
     });
 }
 
-/// České číslo: desetinná čárka, pravé minus, tisíce s nezlomitelnou mezerou.
+/// Číslo podle jazyka: česky `12 345,6`, anglicky `12,345.6`. Minus je vždy typografické.
 pub fn cislo(v: f64, desetin: usize) -> String {
+    let (carka, tisice) = t!((',', '\u{a0}'), ('.', ','));
     let s = format!("{:.*}", desetin, v.abs());
     let (cele, zbytek) = s.split_once('.').unwrap_or((&s, ""));
     let mut o = String::new();
@@ -178,12 +180,12 @@ pub fn cislo(v: f64, desetin: usize) -> String {
     }
     for (i, c) in cele.chars().enumerate() {
         if i > 0 && (cele.len() - i).is_multiple_of(3) && cele.len() > 4 {
-            o.push('\u{a0}');
+            o.push(tisice);
         }
         o.push(c);
     }
     if desetin > 0 {
-        o.push(',');
+        o.push(carka);
         o += zbytek;
     }
     o
@@ -201,25 +203,31 @@ pub fn precti_cislo(s: &str) -> Option<f64> {
     let s: String = s
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '+')
-        .map(|c| match c {
-            ',' => '.',
-            '−' | '–' => '-',
-            c => c,
-        })
-        .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-'))
+        .map(|c| if matches!(c, '−' | '–') { '-' } else { c })
+        .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-'))
         .collect();
-    s.parse().ok().filter(|v: &f64| v.is_finite())
+    // Anglické 12,000 jsou tisíce, 1,5 ale znamená jeden a půl v obou jazycích.
+    let mut casti = s.split('.').next().unwrap_or_default().split(',');
+    let prvni = casti.next().unwrap_or_default().trim_start_matches('-');
+    let tisice = jadro::anglicky()
+        && (1..=3).contains(&prvni.len())
+        && s.contains(',')
+        && casti.all(|c| c.len() == 3);
+    s.replace(',', if tisice { "" } else { "." })
+        .parse()
+        .ok()
+        .filter(|v: &f64| v.is_finite())
 }
-/// Tvar podstatného jména podle počtu: 1 snímek, 2 snímky, 5 snímků.
-pub fn tvar<'a>(n: usize, jeden: &'a str, dva: &'a str, pet: &'a str) -> &'a str {
+/// Tvar podstatného jména podle počtu: 1 snímek, 2 snímky, 5 snímků; 1 frame, 2 frames.
+pub fn tvar<'a>(n: usize, cs: [&'a str; 3], en: [&'a str; 2]) -> &'a str {
     match n {
-        1 => jeden,
-        2..=4 => dva,
-        _ => pet,
+        1 => t!(cs[0], en[0]),
+        2..=4 => t!(cs[1], en[1]),
+        _ => t!(cs[2], en[1]),
     }
 }
-pub fn pocet(n: usize, jeden: &str, dva: &str, pet: &str) -> String {
-    format!("{}\u{a0}{}", cislo(n as f64, 0), tvar(n, jeden, dva, pet))
+pub fn pocet(n: usize, cs: [&str; 3], en: [&str; 2]) -> String {
+    format!("{}\u{a0}{}", cislo(n as f64, 0), tvar(n, cs, en))
 }
 pub fn velikost(b: u64) -> String {
     let b = b as f64;
@@ -266,7 +274,14 @@ pub fn datum(cas: f64) -> (String, String) {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let r = yoe + era * 400 + i64::from(m <= 2);
     (
-        format!("{d}.\u{a0}{m}.\u{a0}{r}"),
+        if jadro::anglicky() {
+            const M: [&str; 12] = [
+                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+            ];
+            format!("{}\u{a0}{d},\u{a0}{r}", M[(m - 1) as usize])
+        } else {
+            format!("{d}.\u{a0}{m}.\u{a0}{r}")
+        },
         format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60),
     )
 }
@@ -288,7 +303,10 @@ mod tests {
     }
     #[test]
     fn ceske_tvary_a_cas() {
-        assert_eq!(pocet(3, "snímek", "snímky", "snímků"), "3\u{a0}snímky");
+        assert_eq!(
+            pocet(3, ["snímek", "snímky", "snímků"], ["frame", "frames"]),
+            "3\u{a0}snímky"
+        );
         assert_eq!(trvani(75.), "1:15\u{a0}min");
         assert_eq!(zaverka(1. / 250.), "1/250\u{a0}s");
         assert_eq!(datum(0.).0, "1.\u{a0}1.\u{a0}1970");

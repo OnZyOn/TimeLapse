@@ -7,8 +7,9 @@ use eframe::egui::{
     self, Align2, Color32, CursorIcon, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2,
     WidgetInfo, accesskit::Role, pos2, vec2,
 };
-use jadro::Upravy;
+use jadro::{Projekt, Upravy};
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
 use std::sync::Arc;
 use stroj::{Krivky, Maly, StavSnimku};
 
@@ -32,11 +33,21 @@ pub struct Osa {
     /// Tažený klíč: původní a současné místo, klíče před tahem.
     tah: Option<(usize, usize, BTreeMap<usize, Upravy>)>,
     k_radku: Option<usize>,
+    kotva: Option<usize>,
+    vyber: Option<Range<usize>>,
     /// Vodorovná osa na obrazovce, pro testy.
     pub plocha: Option<Rect>,
     pub radek_klicu: Option<Rect>,
 }
 impl Osa {
+    /// Snímky vybrané v tabulce.
+    pub fn vyber(&self) -> Option<&Range<usize>> {
+        self.vyber.as_ref()
+    }
+    pub fn zrus_vyber(&mut self) {
+        self.vyber = None;
+        self.kotva = None;
+    }
     pub fn zapomen(&mut self, _rs: Option<&eframe::egui_wgpu::RenderState>) {
         *self = Self::default();
     }
@@ -130,7 +141,82 @@ fn krivka(v: &[f32], m: &Meritko, n: usize, y: impl Fn(f32) -> f32) -> Vec<Vec<P
     casti
 }
 
+fn lze_vynechat(p: &Projekt, rozsah: &Range<usize>) -> bool {
+    p.snimky
+        .iter()
+        .enumerate()
+        .any(|(i, s)| !s.vynechan && !rozsah.contains(&i))
+}
+
+pub fn lze_nastavit_vynechani(p: &Projekt, rozsah: &Range<usize>, vynechat: bool) -> bool {
+    p.snimky.get(rozsah.clone()).is_some_and(|snimky| {
+        snimky.iter().any(|s| s.vynechan != vynechat) && (!vynechat || lze_vynechat(p, rozsah))
+    })
+}
+
+fn nabidka_snimku(
+    ui: &mut Ui,
+    p: &Projekt,
+    i: usize,
+    vyber: Option<&Range<usize>>,
+) -> Option<(Range<usize>, bool)> {
+    ui.set_width(220.);
+    let n = p.snimky.len();
+    let mut akce = None;
+    let mut radek = |popis, rozsah: Range<usize>, vynechat: bool| {
+        let lze = lze_nastavit_vynechani(p, &rozsah, vynechat);
+        if ui.add_enabled_ui(lze, |ui| polozka(ui, popis)).inner && lze {
+            akce = Some((rozsah, vynechat));
+            ui.close();
+        }
+    };
+    let vynechan = p.snimky[i].vynechan;
+    radek(
+        if vynechan {
+            jadro::t!("Vrátit snímek do videa", "Restore frame to video")
+        } else {
+            jadro::t!("Vynechat snímek", "Skip frame")
+        },
+        i..i + 1,
+        !vynechan,
+    );
+    radek(jadro::t!("Začátek zde", "Start here"), 0..i, true);
+    radek(jadro::t!("Konec zde", "End here"), i + 1..n, true);
+    if let Some(vyber) = vyber {
+        radek(
+            jadro::t!("Vynechat vybrané", "Skip selected"),
+            vyber.clone(),
+            true,
+        );
+        radek(
+            jadro::t!("Vrátit vybrané", "Restore selected"),
+            vyber.clone(),
+            false,
+        );
+    }
+    if p.snimky.iter().any(|s| s.vynechan) {
+        radek(
+            jadro::t!("Vrátit všechny snímky", "Restore all frames"),
+            0..n,
+            false,
+        );
+    }
+    akce
+}
+
 impl Aplikace {
+    pub fn nastav_vynechani(&mut self, rozsah: Range<usize>, vynechat: bool) {
+        if let Some(p) = self.projekt()
+            && lze_nastavit_vynechani(p, &rozsah, vynechat)
+        {
+            self.uprav(|p| {
+                for s in &mut p.snimky[rozsah] {
+                    s.vynechan = vynechat;
+                }
+            });
+        }
+    }
+
     pub fn casova_osa(&mut self, ui: &mut Ui) {
         let r = ui.max_rect();
         let n = self.n();
@@ -193,7 +279,8 @@ impl Aplikace {
                 ui.scope_id().with(("hledani", k)),
                 Sense::click_and_drag(),
             );
-            if (o.is_pointer_button_down_on() || o.dragged())
+            if (o.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down())
+                || o.dragged_by(egui::PointerButton::Primary))
                 && let Some(b) = o.interact_pointer_pos()
             {
                 let i = m.snimek(b.x, n);
@@ -201,10 +288,32 @@ impl Aplikace {
                     self.jdi(i);
                 }
             }
-            let popis = ["Křivka jasu", "Filmový pás"][k];
+            let popis = [
+                jadro::t!("Křivka jasu", "Brightness curve"),
+                jadro::t!("Filmový pás", "Filmstrip"),
+            ][k];
             o.widget_info(|| WidgetInfo::labeled(Role::Slider, true, popis));
             if k == 0 {
                 self.krivky_ui(ui, &o, c, &m, n);
+            } else {
+                let id = o.id.with("snimek_nabidky");
+                if o.secondary_clicked()
+                    && let Some(b) = o.interact_pointer_pos()
+                {
+                    ui.data_mut(|d| d.insert_temp(id, m.snimek(b.x, n)));
+                }
+                let i = ui.data(|d| d.get_temp::<usize>(id));
+                let mut akce = None;
+                o.context_menu(|ui| {
+                    if let Some(i) = i.filter(|&i| i < n)
+                        && let Some(p) = self.projekt()
+                    {
+                        akce = nabidka_snimku(ui, p, i, None);
+                    }
+                });
+                if let Some((rozsah, vynechat)) = akce {
+                    self.nastav_vynechani(rozsah, vynechat);
+                }
             }
         }
         self.pas_ui(ui, r_pas, &m, n);
@@ -269,18 +378,27 @@ impl Aplikace {
         ui_.spacing_mut().item_spacing.x = 2.;
         let hraje = self.pohled.hraje.is_some();
         for (i, s) in [
-            (Ikona::Zacatek, "Na začátek (Home)"),
-            (Ikona::Predchozi, "Předchozí snímek (←)"),
+            (
+                Ikona::Zacatek,
+                jadro::t!("Na začátek (Home)", "Go to start (Home)"),
+            ),
+            (
+                Ikona::Predchozi,
+                jadro::t!("Předchozí snímek (←)", "Previous frame (←)"),
+            ),
             (
                 if hraje { Ikona::Pauza } else { Ikona::Hrat },
                 if hraje {
-                    "Pozastavit (mezerník)"
+                    jadro::t!("Pozastavit (mezerník)", "Pause (Space)")
                 } else {
-                    "Přehrát (mezerník)"
+                    jadro::t!("Přehrát (mezerník)", "Play (Space)")
                 },
             ),
-            (Ikona::Dalsi, "Další snímek (→)"),
-            (Ikona::Konec, "Na konec (End)"),
+            (
+                Ikona::Dalsi,
+                jadro::t!("Další snímek (→)", "Next frame (→)"),
+            ),
+            (Ikona::Konec, jadro::t!("Na konec (End)", "Go to end (End)")),
         ] {
             if IkonaTl::nova(i, s).ukaz(ui_).clicked() {
                 match i {
@@ -302,11 +420,14 @@ impl Aplikace {
         let (fps, export) = (p.export.fps, p.export.clone());
         let platnych = p.snimky.iter().filter(|s| !s.vynechan).count();
         const FPS: [u32; 5] = [24, 25, 30, 50, 60];
-        let volby: Vec<_> = FPS.iter().map(|f| (format!("{f} sn./s"), None)).collect();
+        let volby: Vec<_> = FPS
+            .iter()
+            .map(|f| (jadro::tf!("{f} sn./s", "{f}\u{a0}fps"), None))
+            .collect();
         if let Some(k) = vyber(
             ui_,
-            "Snímků za sekundu",
-            &format!("{fps} sn./s"),
+            jadro::t!("Snímků za sekundu", "Frames per second"),
+            &jadro::tf!("{fps} sn./s", "{fps}\u{a0}fps"),
             &volby,
             92.,
         ) {
@@ -323,13 +444,13 @@ impl Aplikace {
             zaklad(),
             TEXT2,
         )
-        .on_hover_text("Délka výsledného videa");
+        .on_hover_text(jadro::t!("Délka výsledného videa", "Output video duration"));
         if let Some((w, h)) = self.stroj.rozmery_exportu(&export)
             && ui_.available_width() > 110.
         {
             ui_.add_space(12.);
             popisek(ui_, &format!("{w} × {h}"), zaklad(), TEXT2)
-                .on_hover_text("Rozlišení výsledku");
+                .on_hover_text(jadro::t!("Rozlišení výsledku", "Output resolution"));
         }
 
         let mut v = ui.new_child(
@@ -341,8 +462,16 @@ impl Aplikace {
         let v = &mut v;
         v.spacing_mut().item_spacing.x = 2.;
         for (i, s, t) in [
-            (Ikona::Tabulka, "Tabulka snímků", true),
-            (Ikona::Film, "Křivky a filmový pás", false),
+            (
+                Ikona::Tabulka,
+                jadro::t!("Tabulka snímků", "Frame table"),
+                true,
+            ),
+            (
+                Ikona::Film,
+                jadro::t!("Křivky a filmový pás", "Curves and filmstrip"),
+                false,
+            ),
         ] {
             let a = self.pohled.tabulka == t;
             if IkonaTl::nova(i, s).aktivni(a).ukaz(v).clicked() {
@@ -360,24 +489,33 @@ impl Aplikace {
             let stred = ((self.pohled.snimek as f64 + 0.5 - self.pohled.osa_od)
                 / self.pohled.osa_n)
                 .clamp(0., 1.);
-            if IkonaTl::nova(Ikona::Prizpusobit, "Celá sekvence")
-                .povoleno(!cela)
-                .ukaz(v)
-                .clicked()
+            if IkonaTl::nova(
+                Ikona::Prizpusobit,
+                jadro::t!("Celá sekvence", "Fit sequence"),
+            )
+            .povoleno(!cela)
+            .ukaz(v)
+            .clicked()
             {
                 self.pohled.osa_n = n as f64;
                 self.pohled.osa_od = 0.;
             }
-            if IkonaTl::nova(Ikona::Plus, "Zvětšit časovou osu")
-                .ukaz(v)
-                .clicked()
+            if IkonaTl::nova(
+                Ikona::Plus,
+                jadro::t!("Zvětšit časovou osu", "Zoom in on timeline"),
+            )
+            .ukaz(v)
+            .clicked()
             {
                 self.zvetsi_osu(0.6, stred, w, pas);
             }
-            if IkonaTl::nova(Ikona::Minus, "Zmenšit časovou osu")
-                .povoleno(!cela)
-                .ukaz(v)
-                .clicked()
+            if IkonaTl::nova(
+                Ikona::Minus,
+                jadro::t!("Zmenšit časovou osu", "Zoom out on timeline"),
+            )
+            .povoleno(!cela)
+            .ukaz(v)
+            .clicked()
             {
                 self.zvetsi_osu(1. / 0.6, stred, w, pas);
             }
@@ -422,13 +560,17 @@ impl Aplikace {
         }
 
         let rady: [(&str, &[f32], Color32); 3] = [
-            ("Původní", &k.puvodni, TEXT3),
+            (jadro::t!("Původní", "Original"), &k.puvodni, TEXT3),
             (
-                "Po korekci",
+                jadro::t!("Po korekci", "Corrected"),
                 if ma_vysledek { &k.po } else { &[] },
                 MODRA_SVETLA,
             ),
-            ("Cíl", if ma_vysledek { &k.cil } else { &[] }, TEXT),
+            (
+                jadro::t!("Cíl", "Target"),
+                if ma_vysledek { &k.cil } else { &[] },
+                TEXT,
+            ),
         ];
         let (mut dole, mut nahore) = (f32::MAX, f32::MIN);
         for (_, v, _) in &rady {
@@ -442,11 +584,32 @@ impl Aplikace {
         let zlab = Rect::from_min_max(pos2(r.left() - ZLAB, r.top()), r.left_bottom());
         if dole > nahore {
             let s = if self.uloha(stroj::Uloha::Nahledy).is_some() {
-                "Jas se měří…"
+                jadro::t!("Jas se měří…", "Measuring brightness…")
             } else {
-                "Křivka jasu se ukáže po změření snímků."
+                jadro::t!(
+                    "Křivka jasu se ukáže po změření snímků.",
+                    "The brightness curve appears after the frames are measured."
+                )
             };
-            text(&p, r.center(), Align2::CENTER_CENTER, s, male(), TEXT3);
+            // Text se vyhne čáře přehrávání, ať ho neprotíná.
+            let hlava = m.x(self.pohled.snimek as f64).clamp(r.left(), r.right());
+            let w = p.layout_no_wrap(s.into(), male(), TEXT3).size().x / 2. + 12.;
+            let x = r.center().x;
+            let x = if (x - hlava).abs() >= w {
+                x
+            } else if hlava > x {
+                hlava - w
+            } else {
+                hlava + w
+            };
+            text(
+                &p,
+                pos2(x, r.center().y),
+                Align2::CENTER_CENTER,
+                s,
+                male(),
+                TEXT3,
+            );
             return;
         }
         let stred = (dole + nahore) / 2.;
@@ -479,19 +642,19 @@ impl Aplikace {
             q,
             pos2(zlab.left() + OKRAJ, r.top() + 11.),
             Align2::LEFT_CENTER,
-            "Jas EV",
+            jadro::t!("Jas EV", "EV"),
             pismo(11.),
             TEXT2,
         );
 
-        for (nazev, v, b) in &rady {
+        for (i, (_, v, b)) in rady.iter().enumerate() {
             for c in krivka(v, m, n, y) {
                 if c.len() == 1 {
                     p.circle_filled(c[0], 2., *b);
-                } else if *nazev == "Cíl" {
+                } else if i == 2 {
                     p.extend(Shape::dashed_line(&c, Stroke::new(1.25, *b), 5., 4.));
                 } else {
-                    let w = if *nazev == "Původní" { 1.25 } else { 1.75 };
+                    let w = if i == 0 { 1.25 } else { 1.75 };
                     p.add(Shape::line(c, Stroke::new(w, *b)));
                 }
             }
@@ -505,7 +668,7 @@ impl Aplikace {
         // Legenda, nebo hodnoty pod myší na stejném místě.
         let pod = o.hover_pos().map(|b| m.snimek(b.x, n));
         let mut x = r.right() - 10.;
-        for (nazev, v, b) in rady.iter().rev() {
+        for (i, (nazev, v, b)) in rady.iter().enumerate().rev() {
             if !v.iter().any(|h| h.is_finite()) {
                 continue;
             }
@@ -523,7 +686,7 @@ impl Aplikace {
             );
             let yy = r.top() + 11.;
             let c = [pos2(t.left() - 20., yy), pos2(t.left() - 6., yy)];
-            if *nazev == "Cíl" {
+            if i == 2 {
                 p.extend(Shape::dashed_line(&c, Stroke::new(1.5, *b), 4., 3.));
             } else {
                 p.line_segment(c, Stroke::new(2., *b));
@@ -543,15 +706,19 @@ impl Aplikace {
                 }
             }
             let popis = if k.nejiste.contains(&i) {
-                "snímek {}, nejisté měření"
+                jadro::tf!(
+                    "snímek {}, nejisté měření",
+                    "Frame {}, uncertain reading",
+                    i + 1
+                )
             } else {
-                "snímek {}"
+                jadro::tf!("snímek {}", "Frame {}", i + 1)
             };
             text(
                 &p,
                 pos2(r.left() + 10., r.top() + 11.),
                 Align2::LEFT_CENTER,
-                &popis.replace("{}", &(i + 1).to_string()),
+                &popis,
                 pismo(11.),
                 TEXT,
             );
@@ -575,19 +742,34 @@ impl Aplikace {
         let i = self.pohled.snimek;
         let je = self.projekt().is_some_and(|p| p.klice.contains_key(&i));
         let (pred, za) = (self.sousedni_klic(false), self.sousedni_klic(true));
-        if IkonaTl::nova(Ikona::KlicPredchozi, "Předchozí klíč (↑)")
-            .velikost(24.)
-            .povoleno(pred.is_some())
-            .ukaz(&mut u)
-            .clicked()
+        if IkonaTl::nova(
+            Ikona::KlicPredchozi,
+            jadro::t!("Předchozí klíč (↑)", "Previous keyframe (↑)"),
+        )
+        .velikost(24.)
+        .povoleno(pred.is_some())
+        .ukaz(&mut u)
+        .clicked()
             && let Some(k) = pred
         {
             self.jdi(k);
         }
         let (ikona, popis) = if je {
-            (Ikona::KlicMinus, "Smazat klíč na tomto snímku (K)")
+            (
+                Ikona::KlicMinus,
+                jadro::t!(
+                    "Smazat klíč na tomto snímku (K)",
+                    "Delete keyframe on this frame (K)"
+                ),
+            )
         } else {
-            (Ikona::KlicPlus, "Přidat klíč na tento snímek (K)")
+            (
+                Ikona::KlicPlus,
+                jadro::t!(
+                    "Přidat klíč na tento snímek (K)",
+                    "Add keyframe to this frame (K)"
+                ),
+            )
         };
         if IkonaTl::nova(ikona, popis)
             .velikost(24.)
@@ -596,11 +778,14 @@ impl Aplikace {
         {
             self.prepni_klic();
         }
-        if IkonaTl::nova(Ikona::KlicDalsi, "Další klíč (↓)")
-            .velikost(24.)
-            .povoleno(za.is_some())
-            .ukaz(&mut u)
-            .clicked()
+        if IkonaTl::nova(
+            Ikona::KlicDalsi,
+            jadro::t!("Další klíč (↓)", "Next keyframe (↓)"),
+        )
+        .velikost(24.)
+        .povoleno(za.is_some())
+        .ukaz(&mut u)
+        .clicked()
             && let Some(k) = za
         {
             self.jdi(k);
@@ -674,16 +859,21 @@ impl Aplikace {
                     Role::Button,
                     true,
                     vybrany,
-                    format!("Klíč {}, snímek {}", poradi + 1, k + 1),
+                    jadro::tf!(
+                        "Klíč {}, snímek {}",
+                        "Keyframe {}, frame {}",
+                        poradi + 1,
+                        k + 1
+                    ),
                 )
             });
             o.context_menu(|ui| {
                 ui.set_width(180.);
                 ui.spacing_mut().item_spacing.y = 0.;
                 for (s, a) in [
-                    ("Kopírovat úpravy", 0),
-                    ("Vložit úpravy", 1),
-                    ("Smazat klíč", 2),
+                    (jadro::t!("Kopírovat úpravy", "Copy edits"), 0),
+                    (jadro::t!("Vložit úpravy", "Paste edits"), 1),
+                    (jadro::t!("Smazat klíč", "Delete keyframe"), 2),
                 ] {
                     if polozka(ui, s) {
                         akce = Some((k, a));
@@ -692,8 +882,9 @@ impl Aplikace {
                 }
             });
             o.on_hover_cursor(CursorIcon::ResizeHorizontal)
-                .on_hover_text(format!(
+                .on_hover_text(jadro::tf!(
                     "Klíč {} na snímku {}. Tažením ho přesunete.",
+                    "Keyframe {} on frame {}. Drag to move it.",
                     poradi + 1,
                     k + 1
                 ));
@@ -792,7 +983,7 @@ impl Aplikace {
             ui.painter(),
             pos2(r.left() - ZLAB + OKRAJ, r.center().y),
             Align2::LEFT_CENTER,
-            "Snímky",
+            jadro::t!("Snímky", "Frames"),
             pismo(11.),
             TEXT2,
         );
@@ -861,23 +1052,23 @@ impl Aplikace {
     }
 
     fn tabulka(&mut self, ui: &mut Ui, r: Rect, n: usize) {
-        /// Název, šířka jako podíl a zda je hodnota číselná a patří vpravo.
-        const SLOUPCE: [(&str, f32, bool); 9] = [
-            ("Snímek", 0.075, true),
-            ("Název", 0.21, false),
-            ("Čas", 0.10, true),
-            ("Závěrka", 0.105, true),
-            ("Clona", 0.08, true),
+        // Název, šířka jako podíl a zda je hodnota číselná a patří vpravo.
+        let sloupce: [(&str, f32, bool); 9] = [
+            (jadro::t!("Snímek", "Frame"), 0.075, true),
+            (jadro::t!("Název", "Name"), 0.21, false),
+            (jadro::t!("Čas", "Time"), 0.10, true),
+            (jadro::t!("Závěrka", "Shutter"), 0.105, true),
+            (jadro::t!("Clona", "F-stop"), 0.08, true),
             ("ISO", 0.08, true),
             ("EV", 0.08, true),
-            ("Korekce", 0.09, true),
-            ("Stav", 0.18, false),
+            (jadro::t!("Korekce", "Adj."), 0.09, true),
+            (jadro::t!("Stav", "Status"), 0.18, false),
         ];
         let l = r.left() + 8.;
         let w = r.width() - 24.;
         let bunky = |y: egui::Rangef| {
             let mut x = l;
-            SLOUPCE.map(|(_, s, _)| {
+            sloupce.map(|(_, s, _)| {
                 let c = Rect::from_x_y_ranges(x..=x + s * w, y);
                 x += s * w;
                 c.shrink2(vec2(8., 0.))
@@ -893,7 +1084,7 @@ impl Aplikace {
             };
             text_do(p, bod, k, s, male(), b, c.width());
         };
-        for ((s, _, v), c) in SLOUPCE.iter().zip(bunky(hlava.y_range())) {
+        for ((s, _, v), c) in sloupce.iter().zip(bunky(hlava.y_range())) {
             pis(&p, c, *v, s, TEXT3);
         }
         p.hline(r.x_range(), hlava.bottom() - 0.5, Stroke::new(1., LINKA));
@@ -923,8 +1114,11 @@ impl Aplikace {
                         ui.allocate_exact_size(vec2(ui.available_width(), H), Sense::click());
                     let q = ui.painter();
                     let ted = i == self.pohled.snimek;
+                    let vybran = self.osa.vyber.as_ref().is_some_and(|v| v.contains(&i));
                     if ted {
                         q.rect_filled(c, 0., Color32::from_rgb(35, 62, 98));
+                    } else if vybran {
+                        q.rect_filled(c, 0., Color32::from_rgb(30, 48, 73));
                     } else if o.hovered() {
                         q.rect_filled(c, 0., PRVEK.gamma_multiply(0.6));
                     }
@@ -948,32 +1142,34 @@ impl Aplikace {
                     let mut barva = TEXT2;
                     match self.stroj.stav(i) {
                         StavSnimku::Vadny(_) => {
-                            stav.push("Vadný".into());
+                            stav.push(jadro::t!("Vadný", "Unreadable").into());
                             barva = CHYBA;
                         }
-                        StavSnimku::Ceka => stav.push("Čeká na náhled".into()),
+                        StavSnimku::Ceka => {
+                            stav.push(jadro::t!("Čeká na náhled", "Awaiting preview").into())
+                        }
                         StavSnimku::Pripraven => {}
                     }
                     if s.vynechan {
-                        stav.push("Vynechaný".into());
+                        stav.push(jadro::t!("Vynechaný", "Skipped").into());
                         barva = VAROVANI;
                     }
                     if p.klice.contains_key(&i) {
-                        stav.push("Klíč".into());
+                        stav.push(jadro::t!("Klíč", "Keyframe").into());
                     }
                     if s.je_hdr() {
                         stav.push(format!("HDR {}", s.fotky.len()));
                     }
                     if krivky.skoky.contains(&i) {
-                        stav.push("Skok expozice".into());
+                        stav.push(jadro::t!("Skok expozice", "Exposure jump").into());
                     }
                     if krivky.nejiste.contains(&i) {
-                        stav.push("Nejisté měření".into());
+                        stav.push(jadro::t!("Nejisté měření", "Uncertain reading").into());
                         barva = VAROVANI;
                     }
                     let cislo_ = (i + 1).to_string();
                     let stav = if stav.is_empty() {
-                        "V pořádku".into()
+                        jadro::t!("V pořádku", "OK").into()
                     } else {
                         stav.join(", ")
                     };
@@ -982,7 +1178,7 @@ impl Aplikace {
                         pis(
                             q,
                             b,
-                            SLOUPCE[k].2,
+                            sloupce[k].2,
                             h,
                             if k == 8 {
                                 barva
@@ -997,35 +1193,34 @@ impl Aplikace {
                         WidgetInfo::selected(
                             Role::Row,
                             true,
-                            ted,
-                            format!("Snímek {cislo_}, {nazev}, {stav}"),
+                            ted || vybran,
+                            jadro::tf!(
+                                "Snímek {cislo_}, {nazev}, {stav}",
+                                "Frame {cislo_}, {nazev}, {stav}"
+                            ),
                         )
                     });
                     if o.clicked() {
                         jdi = Some(i);
                     }
                     o.context_menu(|ui| {
-                        ui.set_width(200.);
-                        if polozka(
-                            ui,
-                            if s.vynechan {
-                                "Vrátit snímek do videa"
-                            } else {
-                                "Vynechat snímek"
-                            },
-                        ) {
-                            vynechej = Some(i);
-                            ui.close();
-                        }
+                        vynechej = nabidka_snimku(ui, p, i, self.osa.vyber.as_ref());
                     });
                 }
             });
         if let Some(i) = jdi {
+            if ui.input(|v| v.modifiers.shift) {
+                let kotva = *self.osa.kotva.get_or_insert(self.pohled.snimek);
+                self.osa.vyber = Some(i.min(kotva)..i.max(kotva) + 1);
+            } else {
+                self.osa.kotva = Some(i);
+                self.osa.vyber = None;
+            }
             self.jdi(i);
             self.osa.k_radku = None;
         }
-        if let Some(i) = vynechej {
-            self.uprav(|p| p.snimky[i].vynechan = !p.snimky[i].vynechan);
+        if let Some((rozsah, vynechat)) = vynechej {
+            self.nastav_vynechani(rozsah, vynechat);
         }
     }
 }
@@ -1044,7 +1239,7 @@ pub fn polozka(ui: &mut Ui, s: &str) -> bool {
         zaklad(),
         TEXT,
     );
-    o.widget_info(|| WidgetInfo::labeled(Role::MenuItem, true, s));
+    o.widget_info(|| WidgetInfo::labeled(Role::MenuItem, ui.is_enabled(), s));
     o.clicked()
 }
 

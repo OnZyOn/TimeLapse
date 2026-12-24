@@ -43,6 +43,7 @@
 	<key>CFBundleLocalizations</key>
 	<array>
 		<string>cs</string>
+		<string>en</string>
 	</array>
 	<key>CFBundleName</key>
 	<string>TimeLapse</string>

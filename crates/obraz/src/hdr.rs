@@ -192,9 +192,10 @@ fn sluc(r: [f32; 3], dalsi: &[Snimek], x: u32, y: u32) -> [f16; 4] {
 }
 
 pub fn sluc_hdr(fotky: &[Obraz], ev: &[Option<f64>], reference: usize) -> Vysledek<Obraz> {
-    let r = fotky
-        .get(reference)
-        .ok_or("Chybí referenční fotografie HDR.")?;
+    let r = fotky.get(reference).ok_or(jadro::t!(
+        "Chybí referenční fotografie HDR.",
+        "The reference HDR photo is missing."
+    ))?;
     let (w, h) = (r.sirka, r.vyska);
     if w.min(h) == 0
         || r.data.len() > i32::MAX as usize
@@ -202,7 +203,11 @@ pub fn sluc_hdr(fotky: &[Obraz], ev: &[Option<f64>], reference: usize) -> Vysled
             .iter()
             .any(|o| o.sirka != w || o.vyska != h || o.data.len() != w as usize * h as usize)
     {
-        return Err("Fotografie HDR mají různé nebo neplatné rozměry.".into());
+        return Err(jadro::t!(
+            "Fotografie HDR mají různé nebo neplatné rozměry.",
+            "The HDR photos have mismatched or invalid dimensions."
+        )
+        .into());
     }
     if fotky.len() == 1 {
         return Ok(r.clone());

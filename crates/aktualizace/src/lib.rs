@@ -44,7 +44,8 @@ impl Nova {
 }
 
 fn verze(s: &str) -> Vysledek<Version> {
-    Version::parse(s.strip_prefix('v').unwrap_or(s)).map_err(|_| "Neplatné číslo verze.".into())
+    Version::parse(s.strip_prefix('v').unwrap_or(s))
+        .map_err(|_| jadro::t!("Neplatné číslo verze.", "Invalid version number.").into())
 }
 
 fn github(url: &str) -> bool {
@@ -89,7 +90,10 @@ fn vydani(data: &[u8], stavajici: &str) -> Vysledek<Option<Nova>> {
     let stranka = v["html_url"]
         .as_str()
         .filter(|s| s.starts_with("https://github.com/") && github(s))
-        .ok_or("Vydání nemá platný odkaz.")?;
+        .ok_or(jadro::t!(
+            "Vydání nemá platný odkaz.",
+            "The release has no valid link."
+        ))?;
     Ok(Some(Nova {
         verze: nova.to_string(),
         // Okno ukazuje prostý text, značky tučného písma z GitHubu do něj nepatří.
@@ -137,7 +141,7 @@ pub fn zkontroluj(repozitar: &str, stavajici: &str) -> Vysledek<Option<Nova>> {
         .split_once('/')
         .is_some_and(|(a, b)| platna(a) && platna(b))
     {
-        return Err("Neplatný repozitář GitHub.".into());
+        return Err(jadro::t!("Neplatný repozitář GitHub.", "Invalid GitHub repository.").into());
     }
     let cislo = verze(stavajici)?;
     let t = tempfile::NamedTempFile::new()?;
@@ -151,12 +155,20 @@ pub fn zkontroluj(repozitar: &str, stavajici: &str) -> Vysledek<Option<Nova>> {
     .args(["--write-out", "%{http_code}"])
     .output()?;
     match vystup.stdout.as_slice() {
-        b"404" => Err("Vydání zatím není veřejně dostupné.".into()),
-        b"403" | b"429" => Err("GitHub omezil počet požadavků. Zkuste to později.".into()),
+        b"404" => Err(jadro::t!(
+            "Vydání zatím není veřejně dostupné.",
+            "The release isn’t public yet."
+        )
+        .into()),
+        b"403" | b"429" => Err(jadro::t!(
+            "GitHub omezil počet požadavků. Zkuste to později.",
+            "GitHub rate limit reached. Try again later."
+        )
+        .into()),
         b"200" if vystup.status.success() && fs::metadata(t.path())?.len() <= 2_000_000 => {
             vydani(&fs::read(t.path())?, stavajici)
         }
-        _ => Err("Vydání se nepodařilo načíst.".into()),
+        _ => Err(jadro::t!("Vydání se nepodařilo načíst.", "Couldn’t load the release.").into()),
     }
 }
 
@@ -175,11 +187,11 @@ impl Prubeh {
     }
     pub fn faze(&self) -> &'static str {
         match self.0.faze.load(Relaxed) {
-            1 => "Stahování",
-            2 => "Ověřování",
-            3 => "Rozbalování",
-            4 => "Připraveno",
-            _ => "Čekání",
+            1 => jadro::t!("Stahování", "Downloading"),
+            2 => jadro::t!("Ověřování", "Verifying"),
+            3 => jadro::t!("Rozbalování", "Extracting"),
+            4 => jadro::t!("Připraveno", "Ready"),
+            _ => jadro::t!("Čekání", "Waiting"),
         }
     }
 }
@@ -197,7 +209,11 @@ fn stahni(s: &Soubor, verze: &str, cil: &Path, p: &Prubeh, stop: &AtomicBool) ->
     for _ in 0..5 {
         zruseni(stop)?;
         if !github(&url) {
-            return Err("Nepovolená adresa aktualizace.".into());
+            return Err(jadro::t!(
+                "Nepovolená adresa aktualizace.",
+                "The update URL isn’t allowed."
+            )
+            .into());
         }
         let odpoved = tempfile::NamedTempFile::new()?;
         let mut proces = curl(&url, verze, cil, s.velikost, "180")
@@ -210,7 +226,11 @@ fn stahni(s: &Soubor, verze: &str, cil: &Path, p: &Prubeh, stop: &AtomicBool) ->
                 let _ = proces.kill();
                 let _ = proces.wait();
                 zruseni(stop)?;
-                return Err("Aktualizace překročila očekávanou velikost.".into());
+                return Err(jadro::t!(
+                    "Aktualizace překročila očekávanou velikost.",
+                    "The update exceeded its expected size."
+                )
+                .into());
             }
             p.0.podil
                 .store((velikost as f32 / s.velikost as f32).to_bits(), Relaxed);
@@ -228,12 +248,21 @@ fn stahni(s: &Soubor, verze: &str, cil: &Path, p: &Prubeh, stop: &AtomicBool) ->
             _ => break,
         }
     }
-    Err("Aktualizaci se nepodařilo stáhnout.".into())
+    Err(jadro::t!(
+        "Aktualizaci se nepodařilo stáhnout.",
+        "Couldn’t download the update."
+    )
+    .into())
 }
 
 fn over_zip(cesta: &Path, cisty: &Path, stop: &AtomicBool) -> Vysledek<()> {
     use std::io::Read;
-    let chyba = || Chyba::from("Aktualizace obsahuje neplatný nebo nepovolený ZIP.");
+    let chyba = || {
+        Chyba::from(jadro::t!(
+            "Aktualizace obsahuje neplatný nebo nepovolený ZIP.",
+            "The update contains an invalid or unsupported ZIP archive."
+        ))
+    };
     let mut archiv = zip::ZipArchive::new(File::open(cesta)?).map_err(|_| chyba())?;
     if archiv.is_empty() || archiv.len() > 10_000 {
         return Err(chyba());
@@ -304,9 +333,11 @@ fn over_balicek(app: &Path, cislo: &str) -> Vysledek<()> {
         if !vystup.status.success()
             || vystup.stdout.strip_suffix(b"\n").unwrap_or(&vystup.stdout) != hodnota.as_bytes()
         {
-            return Err(
-                "Aplikace má neplatný identifikátor, spustitelný soubor nebo verzi.".into(),
-            );
+            return Err(jadro::t!(
+                "Aplikace má neplatný identifikátor, spustitelný soubor nebo verzi.",
+                "The app has an invalid identifier, executable, or version."
+            )
+            .into());
         }
     }
     if !app.join("Contents/MacOS/TimeLapse").is_file()
@@ -318,7 +349,11 @@ fn over_balicek(app: &Path, cislo: &str) -> Vysledek<()> {
             .status()?
             .success()
     {
-        return Err("Podpis aktualizace se nepodařilo ověřit.".into());
+        return Err(jadro::t!(
+            "Podpis aktualizace se nepodařilo ověřit.",
+            "Couldn’t verify the update signature."
+        )
+        .into());
     }
     Ok(())
 }
@@ -326,7 +361,11 @@ fn over_balicek(app: &Path, cislo: &str) -> Vysledek<()> {
 fn identita(app: &Path) -> Vysledek<(u64, u64)> {
     let m = fs::symlink_metadata(app)?;
     if !m.is_dir() {
-        return Err("Cílový balíček aplikace není složka.".into());
+        return Err(jadro::t!(
+            "Cílový balíček aplikace není složka.",
+            "The destination app bundle isn’t a folder."
+        )
+        .into());
     }
     Ok((m.dev(), m.ino()))
 }
@@ -410,7 +449,10 @@ pub fn priprav(n: &Nova, p: &Prubeh, stop: &AtomicBool) -> Vysledek<Pripravena> 
         .and_then(Path::parent)
         .and_then(Path::parent)
         .filter(|x| x.extension().is_some_and(|e| e == "app"))
-        .ok_or("Aktualizaci lze nainstalovat pouze z balíčku .app.")?;
+        .ok_or(jadro::t!(
+            "Aktualizaci lze nainstalovat pouze z balíčku .app.",
+            "The update must be installed from an .app bundle."
+        ))?;
     priprav_v(app, n, p, stop, |s, cil| stahni(s, &n.verze, cil, p, stop))
 }
 
@@ -422,12 +464,15 @@ fn priprav_v(
     stahni: impl FnOnce(&Soubor, &Path) -> Vysledek<()>,
 ) -> Vysledek<Pripravena> {
     zruseni(stop)?;
-    let s = n
-        .soubor
-        .as_ref()
-        .ok_or("Vydání nemá ověřitelný instalační soubor.")?;
+    let s = n.soubor.as_ref().ok_or(jadro::t!(
+        "Vydání nemá ověřitelný instalační soubor.",
+        "The release has no verifiable installer."
+    ))?;
     let puvodni = identita(app)?;
-    let rodic = app.parent().ok_or("Nelze najít složku aplikace.")?;
+    let rodic = app.parent().ok_or(jadro::t!(
+        "Nelze najít složku aplikace.",
+        "Couldn’t find the app folder."
+    ))?;
     let rodic = rodic.canonicalize()?;
     uklid(&rodic, SystemTime::now());
     let docasna = tempfile::Builder::new()
@@ -443,12 +488,20 @@ fn priprav_v(
     p.0.faze.store(2, Relaxed);
     let mut soubor = File::open(&zip)?;
     if soubor.metadata()?.len() != s.velikost {
-        return Err("Stažený soubor má nesprávnou velikost.".into());
+        return Err(jadro::t!(
+            "Stažený soubor má nesprávnou velikost.",
+            "The downloaded file has the wrong size."
+        )
+        .into());
     }
     let mut sha = Sha256::new();
     io::copy(&mut soubor, &mut sha)?;
     if format!("{:x}", sha.finalize()) != s.sha {
-        return Err("Kontrolní součet aktualizace nesouhlasí.".into());
+        return Err(jadro::t!(
+            "Kontrolní součet aktualizace nesouhlasí.",
+            "The update checksum doesn’t match."
+        )
+        .into());
     }
     let cisty = docasna.path().join("overeno.zip");
     over_zip(&zip, &cisty, stop)?;
@@ -464,7 +517,11 @@ fn priprav_v(
         .status()?
         .success()
     {
-        return Err("Aktualizaci se nepodařilo rozbalit.".into());
+        return Err(jadro::t!(
+            "Aktualizaci se nepodařilo rozbalit.",
+            "Couldn’t extract the update."
+        )
+        .into());
     }
     let zdroj = slozka.join("TimeLapse.app");
     over_balicek(&zdroj, &n.verze)?;
@@ -484,14 +541,15 @@ use std::os::unix::fs::PermissionsExt;
 
 #[cfg(target_os = "macos")]
 fn vymen(a: &Path, b: &Path) -> Vysledek<()> {
-    let a =
-        std::ffi::CString::new(a.as_os_str().as_bytes()).map_err(|_| "Neplatná cesta aplikace.")?;
+    let a = std::ffi::CString::new(a.as_os_str().as_bytes())
+        .map_err(|_| jadro::t!("Neplatná cesta aplikace.", "Invalid app path."))?;
     let b = std::ffi::CString::new(b.as_os_str().as_bytes())
-        .map_err(|_| "Neplatná cesta aktualizace.")?;
+        .map_err(|_| jadro::t!("Neplatná cesta aktualizace.", "Invalid update path."))?;
     // Obě cesty jsou ukončené nulou a platí po dobu volání.
     if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) } != 0 {
-        return Err(format!(
+        return Err(jadro::tf!(
             "Aplikaci se nepodařilo vyměnit. {}",
+            "Couldn’t replace the app. {}",
             io::Error::last_os_error()
         )
         .into());
@@ -508,7 +566,11 @@ fn bezi(app: &Path) -> Vysledek<bool> {
         return Ok(false);
     }
     if !vystup.status.success() {
-        return Err("Nepodařilo se zjistit stav nové aplikace.".into());
+        return Err(jadro::t!(
+            "Nepodařilo se zjistit stav nové aplikace.",
+            "Couldn’t determine the state of the new app."
+        )
+        .into());
     }
     for pid in String::from_utf8_lossy(&vystup.stdout)
         .lines()
@@ -565,13 +627,20 @@ impl Pripravena {
     ) -> Vysledek<()> {
         over_balicek(&self.zdroj, &self.verze)?;
         if identita(&self.cil)? != self.puvodni {
-            return Err("Původní aplikace se mezitím změnila.".into());
+            return Err(jadro::t!(
+                "Původní aplikace se mezitím změnila.",
+                "The original app changed during the update."
+            )
+            .into());
         }
         let slozka = self.docasna.path();
         let nahoda = slozka
             .file_name()
             .and_then(|n| pripona(n, PREDPONA_SLOZKY))
-            .ok_or("Neplatná dočasná složka aktualizace.")?;
+            .ok_or(jadro::t!(
+                "Neplatná dočasná složka aktualizace.",
+                "Invalid temporary update folder."
+            ))?;
         let potvrzeni = slozka.join(format!("{PREDPONA_POTVRZENI}{nahoda}"));
         // Příznak musí existovat už při výměně, kdyby se proces nečekaně ukončil.
         File::create_new(slozka.join(ZALOHA))?;
@@ -584,21 +653,29 @@ impl Pripravena {
             Ok(false) => {}
             Err(e) => {
                 let _ = self.docasna.keep();
-                return Err(
-                    format!("{e} Původní verze zůstala v {}.", self.zdroj.display()).into(),
-                );
+                return Err(jadro::tf!(
+                    "{e} Původní verze zůstala v {}.",
+                    "{e} The original version remains in {}.",
+                    self.zdroj.display()
+                )
+                .into());
             }
         }
         if vymen(&self.zdroj, &self.cil).is_err() {
             let puvodni = self.zdroj;
             let _ = self.docasna.keep();
-            return Err(format!(
+            return Err(jadro::tf!(
                 "Původní verzi se nepodařilo obnovit. Zůstala v {}.",
+                "Couldn’t restore the original version. It remains in {}.",
                 puvodni.display()
             )
             .into());
         }
-        Err("Novou verzi se nepodařilo spustit. Původní aplikace byla obnovena.".into())
+        Err(jadro::t!(
+            "Novou verzi se nepodařilo spustit. Původní aplikace byla obnovena.",
+            "Couldn’t launch the new version. The original app was restored."
+        )
+        .into())
     }
 }
 

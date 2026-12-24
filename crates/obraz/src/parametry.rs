@@ -24,7 +24,11 @@ impl Parametry {
         let g = &self.geometrie;
         let [l, t, r, b] = g.orez.map(|x| x.clamp(0., 1.));
         if !(r > l && b > t && g.narovnani.is_finite()) || self.max_strana == Some(0) {
-            return Err("Neplatný ořez nebo velikost výstupu.".into());
+            return Err(jadro::t!(
+                "Neplatný ořez nebo velikost výstupu.",
+                "Invalid crop or output size."
+            )
+            .into());
         }
         let (w, h) = (w as f32, h as f32);
         let (a, d) = if g.ctvrtky % 2 == 1 { (h, w) } else { (w, h) };

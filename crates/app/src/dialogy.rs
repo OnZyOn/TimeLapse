@@ -139,29 +139,42 @@ impl Aplikace {
             Dialog::Nahradit(cesta, dalsi) => {
                 titulek(
                     ui,
-                    "Nahradit existující projekt?",
-                    Some(&format!(
+                    t!("Nahradit existující projekt?", "Replace existing project?"),
+                    Some(&tf!(
                         "Projekt „{}“ už existuje. Nahrazením přijdete o jeho dosavadní úpravy.",
+                        "The project “{}” already exists. Replacing it discards its existing edits.",
                         cesta.display()
                     )),
                 );
                 let mut co = Co::Zustat;
                 tlacitka(ui, |ui| {
-                    if tl("Nahradit").druh(Druh::Nebezpecne).ukaz(ui).clicked() {
+                    if tl(t!("Nahradit", "Replace"))
+                        .druh(Druh::Nebezpecne)
+                        .ukaz(ui)
+                        .clicked()
+                    {
                         self.uloz_na_cestu(cesta, dalsi.clone());
                         co = Co::Zavrit;
                     }
-                    if tl("Zrušit").ukaz(ui).clicked() {
+                    if tl(t!("Zrušit", "Cancel")).ukaz(ui).clicked() {
                         co = Co::Zavrit;
                     }
                 });
                 co
             }
             Dialog::ChybaUlozeni(chyba, cesta, dalsi) => {
-                titulek(ui, "Projekt se nepodařilo uložit", Some(chyba));
+                titulek(
+                    ui,
+                    t!("Projekt se nepodařilo uložit", "Couldn’t save project"),
+                    Some(chyba),
+                );
                 let mut co = Co::Zustat;
                 tlacitka(ui, |ui| {
-                    if Tl::hlavni("Zkusit znovu").vyska(34.).ukaz(ui).clicked() {
+                    if Tl::hlavni(t!("Zkusit znovu", "Try again"))
+                        .vyska(34.)
+                        .ukaz(ui)
+                        .clicked()
+                    {
                         if let Some(c) = cesta {
                             self.uloz_na_cestu(c, dalsi.clone());
                         } else if *dalsi == Dalsi::Nic {
@@ -171,13 +184,15 @@ impl Aplikace {
                         }
                         co = Co::Zavrit;
                     }
-                    if tl("Uložit jinam…").ukaz(ui).clicked() && self.uloz_jinam(dalsi.clone()) {
+                    if tl(t!("Uložit jinam…", "Save As…")).ukaz(ui).clicked()
+                        && self.uloz_jinam(dalsi.clone())
+                    {
                         co = Co::Zavrit;
                     }
-                    if tl("Zrušit").ukaz(ui).clicked() {
+                    if tl(t!("Zrušit", "Cancel")).ukaz(ui).clicked() {
                         co = Co::Zavrit;
                     }
-                    if tl("Zahodit změny")
+                    if tl(t!("Zahodit změny", "Discard changes"))
                         .druh(Druh::Nebezpecne)
                         .ukaz(ui)
                         .clicked()
@@ -200,25 +215,33 @@ impl Aplikace {
                 let dalsi = dalsi.clone();
                 titulek(
                     ui,
-                    "Uložit projekt?",
-                    Some(
+                    t!("Uložit projekt?", "Save project?"),
+                    Some(t!(
                         "Projekt zatím nemá své místo. Když ho neuložíte, úpravy zmizí. Fotografie zůstanou beze změny.",
-                    ),
+                        "If you don’t save this project, your edits will be lost. Your photos will stay unchanged."
+                    )),
                 );
                 let mut co = Co::Zustat;
                 tlacitka(ui, |ui| {
-                    if Tl::hlavni("Uložit…").vyska(34.).ukaz(ui).clicked()
+                    if Tl::hlavni(t!("Uložit…", "Save…"))
+                        .vyska(34.)
+                        .ukaz(ui)
+                        .clicked()
                         && self.uloz_jinam(dalsi.clone())
                     {
                         co = Co::Zavrit;
                     }
-                    if tl("Zrušit").ukaz(ui).clicked() {
+                    if tl(t!("Zrušit", "Cancel")).ukaz(ui).clicked() {
                         co = Co::Zavrit;
                         self.smi_zavrit = false;
                         return;
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        if tl("Neukládat").druh(Druh::Nebezpecne).ukaz(ui).clicked() {
+                        if tl(t!("Neukládat", "Don’t save"))
+                            .druh(Druh::Nebezpecne)
+                            .ukaz(ui)
+                            .clicked()
+                        {
                             self.zahod_rozpracovany();
                             self.proved(dalsi.clone());
                             co = Co::Zavrit;
@@ -235,8 +258,11 @@ impl Aplikace {
                 }
                 titulek(
                     ui,
-                    "Export ještě běží",
-                    Some("Když teď skončíte, export se zruší a neúplný soubor se smaže."),
+                    t!("Export ještě běží", "Export in progress"),
+                    Some(t!(
+                        "Když teď skončíte, export se zruší a neúplný soubor se smaže.",
+                        "Quitting now cancels the export and deletes the incomplete file."
+                    )),
                 );
                 if let Some(q) = self.uloha(Uloha::Export) {
                     pruh(ui, q.podil());
@@ -244,10 +270,14 @@ impl Aplikace {
                 self.ctx.request_repaint_after_secs(0.2);
                 let mut co = Co::Zustat;
                 tlacitka(ui, |ui| {
-                    if Tl::hlavni("Nechat doběhnout").vyska(34.).ukaz(ui).clicked() {
+                    if Tl::hlavni(t!("Nechat doběhnout", "Let export finish"))
+                        .vyska(34.)
+                        .ukaz(ui)
+                        .clicked()
+                    {
                         co = Co::Zavrit;
                     }
-                    if tl("Zrušit export a skončit")
+                    if tl(t!("Zrušit export a skončit", "Cancel export and quit"))
                         .druh(Druh::Nebezpecne)
                         .ukaz(ui)
                         .clicked()
@@ -266,10 +296,14 @@ impl Aplikace {
             Dialog::Obnova(v) => {
                 titulek(
                     ui,
-                    "Pokračovat v rozpracované práci?",
-                    Some(
-                        "Aplikace minule skončila dřív, než jste projekt uložili. Poslední stav je zachovaný.",
+                    t!(
+                        "Pokračovat v rozpracované práci?",
+                        "Resume your unsaved work?"
                     ),
+                    Some(t!(
+                        "Aplikace minule skončila dřív, než jste projekt uložili. Poslední stav je zachovaný.",
+                        "The app closed before you saved your project. You can pick up where you left off."
+                    )),
                 );
                 let mut otevrit = None;
                 egui::ScrollArea::vertical()
@@ -294,7 +328,11 @@ impl Aplikace {
                                 Align2::RIGHT_CENTER,
                                 &format!(
                                     "{} · {}",
-                                    pocet(n.snimku, "snímek", "snímky", "snímků"),
+                                    pocet(
+                                        n.snimku,
+                                        ["snímek", "snímky", "snímků"],
+                                        ["frame", "frames"]
+                                    ),
                                     pred(n.cas)
                                 ),
                                 male(),
@@ -313,7 +351,7 @@ impl Aplikace {
                                 egui::WidgetInfo::labeled(
                                     egui::accesskit::Role::Button,
                                     true,
-                                    format!("Obnovit {}", n.nazev),
+                                    tf!("Obnovit {}", "Recover {}", n.nazev),
                                 )
                             });
                             if o.clicked() {
@@ -323,14 +361,22 @@ impl Aplikace {
                     });
                 let mut co = Co::Zustat;
                 tlacitka(ui, |ui| {
-                    if Tl::hlavni("Pokračovat").vyska(34.).ukaz(ui).clicked() {
+                    if Tl::hlavni(t!("Pokračovat", "Continue"))
+                        .vyska(34.)
+                        .ukaz(ui)
+                        .clicked()
+                    {
                         otevrit = Some(0);
                     }
-                    if tl("Později").ukaz(ui).clicked() {
+                    if tl(t!("Později", "Later")).ukaz(ui).clicked() {
                         co = Co::Zavrit;
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        if tl("Zahodit vše").druh(Druh::Nebezpecne).ukaz(ui).clicked() {
+                        if tl(t!("Zahodit vše", "Discard all"))
+                            .druh(Druh::Nebezpecne)
+                            .ukaz(ui)
+                            .clicked()
+                        {
                             crate::aplikace::smaz_opustene(&self.prostredi, v);
                             co = Co::Zavrit;
                         }
@@ -348,30 +394,42 @@ impl Aplikace {
                 };
                 let chybi = p.chybejici();
                 if chybi.is_empty() {
+                    self.stroj.zkus_znovu();
                     return Co::Zavrit;
                 }
-                let s = format!(
+                let s = tf!(
                     "{} na původním místě {}. Připojte disk, nebo ukažte složku, kam jste je přesunuli.",
-                    pocet(chybi.len(), "fotografie", "fotografie", "fotografií"),
-                    if (2..5).contains(&chybi.len()) {
-                        "nejsou"
-                    } else {
-                        "není"
-                    }
+                    "{} {} missing from the original location. Reconnect the drive or choose the folder you moved them to.",
+                    pocet(
+                        chybi.len(),
+                        ["fotografie", "fotografie", "fotografií"],
+                        ["photo", "photos"]
+                    ),
+                    t!(
+                        if (2..5).contains(&chybi.len()) {
+                            "nejsou"
+                        } else {
+                            "není"
+                        },
+                        if chybi.len() == 1 { "is" } else { "are" }
+                    )
                 );
                 let kde = chybi[0].parent().unwrap_or(chybi[0]).display().to_string();
-                titulek(ui, "Fotografie chybí", Some(&s));
+                titulek(ui, t!("Fotografie chybí", "Missing photos"), Some(&s));
                 udaj(
                     ui,
-                    "Naposledy ve složce",
+                    t!("Naposledy ve složce", "Last known folder"),
                     &nazev_souboru(std::path::Path::new(&kde)),
                 )
                 .on_hover_text(kde);
                 let mut co = Co::Zustat;
                 tlacitka(ui, |ui| {
-                    if Tl::hlavni("Vybrat složku…").vyska(34.).ukaz(ui).clicked()
+                    if Tl::hlavni(t!("Vybrat složku…", "Choose folder…"))
+                        .vyska(34.)
+                        .ukaz(ui)
+                        .clicked()
                         && let Some(d) = rfd::FileDialog::new()
-                            .set_title("Kde jsou fotografie")
+                            .set_title(t!("Kde jsou fotografie", "Locate photos"))
                             .pick_folder()
                     {
                         self.presmeruj(&d);
@@ -379,7 +437,10 @@ impl Aplikace {
                             co = Co::Zavrit;
                         }
                     }
-                    if tl("Pokračovat bez nich").ukaz(ui).clicked() {
+                    if tl(t!("Pokračovat bez nich", "Continue without photos"))
+                        .ukaz(ui)
+                        .clicked()
+                    {
                         co = Co::Zavrit;
                     }
                 });
@@ -389,15 +450,16 @@ impl Aplikace {
                 let n = self.n();
                 titulek(
                     ui,
-                    "Navrhnout klíče",
-                    Some(
+                    t!("Navrhnout klíče", "Suggest keyframes"),
+                    Some(t!(
                         "Podle průběhu jasu se rozmístí klíče, včetně prvního a posledního snímku. Současné klíče i vzhled zůstanou, na nových místech ho pak upravíte.",
-                    ),
+                        "Keyframes follow changes in brightness and include the first and last frames. Existing keyframes and appearance are preserved. You can adjust the look at the new keyframes."
+                    )),
                 );
                 let mut v = *k as f32;
                 posuvnik(
                     ui,
-                    "Počet klíčů",
+                    t!("Počet klíčů", "Number of keyframes"),
                     &mut v,
                     Rozsah {
                         od: 2.,
@@ -410,7 +472,7 @@ impl Aplikace {
                 *k = v as usize;
                 let mut co = Co::Zustat;
                 tlacitka(ui, |ui| {
-                    if Tl::hlavni("Vytvořit klíče")
+                    if Tl::hlavni(t!("Vytvořit klíče", "Create keyframes"))
                         .vyska(34.)
                         .povoleno(n > 1)
                         .ukaz(ui)
@@ -419,7 +481,7 @@ impl Aplikace {
                         self.navrhni_klice(*k);
                         co = Co::Zavrit;
                     }
-                    if tl("Zrušit").ukaz(ui).clicked() {
+                    if tl(t!("Zrušit", "Cancel")).ukaz(ui).clicked() {
                         co = Co::Zavrit;
                     }
                 });
@@ -428,12 +490,18 @@ impl Aplikace {
             Dialog::SpustitDeflicker => {
                 titulek(
                     ui,
-                    "Odstranit blikání podle návrhu?",
-                    Some("Úpravy se změnily, proto se má blikání změřit a odstranit znovu."),
+                    t!(
+                        "Odstranit blikání podle návrhu?",
+                        "Remove flicker as suggested?"
+                    ),
+                    Some(t!(
+                        "Úpravy se změnily, proto se má blikání změřit a odstranit znovu.",
+                        "Your edits changed. Measure and remove flicker again."
+                    )),
                 );
                 let mut co = Co::Zustat;
                 tlacitka(ui, |ui| {
-                    if Tl::hlavni("Odstranit blikání")
+                    if Tl::hlavni(t!("Odstranit blikání", "Remove flicker"))
                         .vyska(34.)
                         .ukaz(ui)
                         .clicked()
@@ -442,7 +510,7 @@ impl Aplikace {
                         self.deflickeruj();
                         co = Co::Zavrit;
                     }
-                    if tl("Později").ukaz(ui).clicked() {
+                    if tl(t!("Později", "Later")).ukaz(ui).clicked() {
                         co = Co::Zavrit;
                     }
                 });
@@ -470,21 +538,30 @@ impl Aplikace {
             }
         });
         let k = self.projekt().map_or(0, |p| p.klice.len());
-        self.hlaska(format!(
+        self.hlaska(tf!(
             "Sekvence má {}.",
-            pocet(k, "klíč", "klíče", "klíčů")
+            "The sequence has {}.",
+            pocet(k, ["klíč", "klíče", "klíčů"], ["keyframe", "keyframes"])
         ));
     }
     pub fn presmeruj(&mut self, slozka: &std::path::Path) {
         let mut nalezeno = 0;
         self.uprav(|p| nalezeno = p.presmeruj(slozka));
         if nalezeno == 0 {
-            self.chyba("V této složce chybějící fotografie nejsou.");
+            self.chyba(t!(
+                "V této složce chybějící fotografie nejsou.",
+                "This folder doesn’t contain the missing photos."
+            ));
         } else {
             self.nahled.zapomen();
-            self.hlaska(format!(
+            self.hlaska(tf!(
                 "Nalezeno: {}.",
-                pocet(nalezeno, "fotografie", "fotografie", "fotografií")
+                "Found {}.",
+                pocet(
+                    nalezeno,
+                    ["fotografie", "fotografie", "fotografií"],
+                    ["photo", "photos"]
+                )
             ));
         }
     }
@@ -495,7 +572,10 @@ impl Aplikace {
             s.jen_reference = jen_stred && delka > 1;
         }
         if p.snimky.is_empty() {
-            self.chyba("Fotografií je méně než expozic v jedné sérii.");
+            self.chyba(t!(
+                "Fotografií je méně než expozic v jedné sérii.",
+                "There aren’t enough photos for one HDR bracket."
+            ));
             return;
         }
         self.prejdi(Dalsi::DokoncitImport(Box::new(p), zbytek));
@@ -512,48 +592,68 @@ impl Aplikace {
         titulek(
             ui,
             &i.nazev,
-            Some(&format!(
+            Some(&tf!(
                 "{} připraveno k importu",
-                pocet(n, "fotografie", "fotografie", "fotografií")
+                "{} ready to import",
+                pocet(
+                    n,
+                    ["fotografie", "fotografie", "fotografií"],
+                    ["photo", "photos"]
+                )
             )),
         );
         let raw = i.fotky.iter().filter(|f| je_raw(&f.cesta)).count();
         let druh = match raw {
-            0 => "JPG a další".into(),
+            0 => t!("JPG a další", "JPG and other formats").into(),
             r if r == n => "RAW".to_owned(),
-            r => format!("RAW {r}, ostatní {}", n - r),
+            r => tf!("RAW {r}, ostatní {}", "RAW {r}, other {}", n - r),
         };
-        udaj(ui, "Druh souborů", &druh);
+        udaj(ui, t!("Druh souborů", "File type"), &druh);
         let m = &i.fotky[0].meta;
         udaj(
             ui,
-            "Fotoaparát",
+            t!("Fotoaparát", "Camera"),
             if m.fotoaparat.is_empty() {
-                "neznámý"
+                t!("neznámý", "Unknown")
             } else {
                 &m.fotoaparat
             },
         );
         if m.sirka > 0 {
-            udaj(ui, "Rozlišení", &format!("{} × {}", m.sirka, m.vyska));
+            udaj(
+                ui,
+                t!("Rozlišení", "Resolution"),
+                &format!("{} × {}", m.sirka, m.vyska),
+            );
         }
         if let (Some(a), Some(b)) = (m.cas, i.fotky[n - 1].meta.cas) {
             udaj(
                 ui,
-                "Pořízeno",
-                &format!("{}, {} až {}", datum(a).0, datum(a).1, datum(b).1),
+                t!("Pořízeno", "Captured"),
+                &tf!(
+                    "{}, {} až {}",
+                    "{}, {} to {}",
+                    datum(a).0,
+                    datum(a).1,
+                    datum(b).1
+                ),
             );
         }
         ui.add_space(16.);
         ui.horizontal(|ui| {
-            popisek(ui, "Série HDR", tucne(13.), TEXT);
+            popisek(ui, t!("Série HDR", "HDR brackets"), tucne(13.), TEXT);
             if let Some(s) = &i.serie {
                 ui.add_space(4.);
                 odznak(
                     ui,
-                    &format!(
+                    &tf!(
                         "Rozpoznáno: {}",
-                        pocet(s.delka, "expozice", "expozice", "expozic")
+                        "Detected {}",
+                        pocet(
+                            s.delka,
+                            ["expozice", "expozice", "expozic"],
+                            ["exposure", "exposures"]
+                        )
                     ),
                     HOTOVO,
                 );
@@ -566,24 +666,35 @@ impl Aplikace {
             crate::panely::volba_stredu(ui, jen_stred);
         }
         ui.add_space(8.);
-        let snimku = n / *delka;
-        let zbyde = n % *delka;
+        let (snimku, zbyde) = jadro::pocty_importu(n, *delka, i.serie.as_ref());
         let s = match (&i.serie, *delka) {
-            (Some(s), 1) => format!(
+            (Some(s), 1) => tf!(
                 "Fotografie vypadají jako série po {} expozicích. Bez sloučení by video blikalo.",
+                "These photos appear to be brackets of {} exposures. The video may flicker if you leave them separate.",
                 s.delka
             ),
-            (_, 1) => {
-                "Každá fotografie bude jeden snímek videa. Opakující se série expozic se nenašla."
-                    .into()
-            }
-            (_, d) if *jen_stred => format!(
+            (_, 1) => t!(
+                "Každá fotografie bude jeden snímek videa. Opakující se série expozic se nenašla.",
+                "Each photo becomes one video frame. No repeating exposure brackets were detected."
+            )
+            .into(),
+            (_, d) if *jen_stred => tf!(
                 "Z každé série {} se použije jen prostřední, jako byste fotili jednou. Volbu můžete kdykoli změnit v kroku HDR.",
-                pocet(d, "expozice", "expozic", "expozic")
+                "Use only the middle exposure from each bracket ({}). You can change this in the HDR step.",
+                pocet(
+                    d,
+                    ["expozice", "expozic", "expozic"],
+                    ["exposure", "exposures"]
+                )
             ),
-            (_, d) => format!(
+            (_, d) => tf!(
                 "Vždy {} se sloučí do jednoho snímku.",
-                pocet(d, "expozice", "expozice", "expozic")
+                "Merge each group of {} into one frame.",
+                pocet(
+                    d,
+                    ["expozice", "expozice", "expozic"],
+                    ["exposure", "exposures"]
+                )
             ),
         };
         odstavec(ui, s);
@@ -595,7 +706,7 @@ impl Aplikace {
             p,
             r.left_center() + vec2(14., 0.),
             Align2::LEFT_CENTER,
-            "Vznikne",
+            t!("Vznikne", "Result"),
             zaklad(),
             TEXT2,
         );
@@ -604,9 +715,10 @@ impl Aplikace {
             p,
             r.right_center() - vec2(14., 0.),
             Align2::RIGHT_CENTER,
-            &format!(
+            &tf!(
                 "{} · {} při {fps} sn./s",
-                pocet(snimku, "snímek", "snímky", "snímků"),
+                "{} · {} at {fps} fps",
+                pocet(snimku, ["snímek", "snímky", "snímků"], ["frame", "frames"]),
                 trvani(snimku as f64 / fps as f64)
             ),
             tucne(13.),
@@ -617,9 +729,14 @@ impl Aplikace {
         if zbyde > 0 {
             varovani.insert(
                 0,
-                format!(
+                tf!(
                     "Poslední série není úplná. {} se nepoužije.",
-                    pocet(zbyde, "fotografie", "fotografie", "fotografií")
+                    "The last bracket is incomplete. Skipping {}.",
+                    pocet(
+                        zbyde,
+                        ["fotografie", "fotografie", "fotografií"],
+                        ["photo", "photos"]
+                    )
                 ),
             );
         }
@@ -631,15 +748,20 @@ impl Aplikace {
                 .map(|v| nazev_souboru(&v.0))
                 .collect();
             let dal = if i.vadne.len() > 3 {
-                format!(" a dalších {}", i.vadne.len() - 3)
+                tf!(" a dalších {}", " and {} more", i.vadne.len() - 3)
             } else {
                 String::new()
             };
             varovani.insert(
                 0,
-                format!(
+                tf!(
                     "{} nejde načíst: {}{dal}.",
-                    pocet(i.vadne.len(), "soubor", "soubory", "souborů"),
+                    "Couldn’t load {}: {}{dal}.",
+                    pocet(
+                        i.vadne.len(),
+                        ["soubor", "soubory", "souborů"],
+                        ["file", "files"]
+                    ),
                     jmena.join(", ")
                 ),
             );
@@ -657,7 +779,7 @@ impl Aplikace {
         }
         let mut co = Co::Zustat;
         tlacitka(ui, |ui| {
-            if Tl::hlavni("Vytvořit projekt")
+            if Tl::hlavni(t!("Vytvořit projekt", "Create project"))
                 .vyska(34.)
                 .povoleno(snimku > 0)
                 .ukaz(ui)
@@ -667,7 +789,9 @@ impl Aplikace {
                 self.potvrd_import(i.clone(), *delka, *jen_stred);
                 co = Co::Zavrit;
             }
-            if tl("Zrušit").ukaz(ui).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if tl(t!("Zrušit", "Cancel")).ukaz(ui).clicked()
+                || ui.input(|i| i.key_pressed(egui::Key::Escape))
+            {
                 co = Co::Zavrit;
             }
         });
@@ -675,21 +799,62 @@ impl Aplikace {
     }
 
     fn dialog_nastaveni(&mut self, ui: &mut Ui) -> Co {
-        titulek(ui, "Nastavení", None);
-        nadpis(ui, "Aktualizace");
+        titulek(ui, t!("Nastavení", "Settings"), None);
+        nadpis(ui, t!("Jazyk", "Language"));
+        ui.add_space(4.);
+        let mut j = self.nastaveni.jazyk;
+        let volby = [
+            (None, t!("Podle macOS", "Same as macOS")),
+            (Some(Jazyk::Cestina), "Čeština"),
+            (Some(Jazyk::Anglictina), "English"),
+        ];
+        let w = ui.available_width();
+        let zmena = prepinac(ui, "Jazyk", &mut j, &volby, w);
+        if anglicky() {
+            let id = ui.make_persistent_id(("prepinac", "Jazyk"));
+            for (k, (_, volba)) in volby.iter().enumerate() {
+                ui.ctx().accesskit_node_builder(id.with(k), |uzel| {
+                    uzel.set_label(format!("Language: {volba}"));
+                });
+            }
+        }
+        if zmena {
+            self.nastaveni.jazyk = j;
+            self.nastaveni.uloz(&self.prostredi);
+            self.nastaveni.pouzij_jazyk();
+            crate::nabidka::vytvor(&self.ctx);
+        }
+        ui.add_space(20.);
+        nadpis(ui, t!("Aktualizace", "Updates"));
         let mut k = self.nastaveni.kontrolovat;
-        if vypinac(ui, "Kontrolovat při spuštění a každých 24 hodin", &mut k).changed() {
+        if vypinac(
+            ui,
+            t!(
+                "Kontrolovat při spuštění a každých 24 hodin",
+                "Check at launch and every 24 hours"
+            ),
+            &mut k,
+        )
+        .changed()
+        {
             self.nastaveni.kontrolovat = k;
             self.nastaveni.uloz(&self.prostredi);
         }
         ui.add_space(4.);
         let stav = match &self.akt {
-            Akt::Nic => format!("Nainstalovaná verze {VERZE}"),
-            Akt::Kontrola { .. } => "Zjišťuje se nová verze…".into(),
-            Akt::Aktualni => format!("Verze {VERZE} je nejnovější"),
-            Akt::Nova(n) => format!("K dispozici je verze {}", n.verze),
+            Akt::Nic => tf!("Nainstalovaná verze {VERZE}", "Installed version {VERZE}"),
+            Akt::Kontrola { .. } => t!("Zjišťuje se nová verze…", "Checking for updates…").into(),
+            Akt::Aktualni => tf!(
+                "Verze {VERZE} je nejnovější",
+                "Version {VERZE} is up to date"
+            ),
+            Akt::Nova(n) => tf!(
+                "K dispozici je verze {}",
+                "Version {} is available",
+                n.verze
+            ),
             Akt::Priprava { prubeh, .. } => prubeh.faze().into(),
-            Akt::Pripravena(..) => "Aktualizace je připravená".into(),
+            Akt::Pripravena(..) => t!("Aktualizace je připravená", "Update ready").into(),
             Akt::Chyba(e) => e.clone(),
         };
         let nova = matches!(
@@ -700,9 +865,9 @@ impl Aplikace {
             ui,
             &stav,
             if nova {
-                "Zobrazit"
+                t!("Zobrazit", "Show")
             } else {
-                "Zkontrolovat aktualizace"
+                t!("Zkontrolovat aktualizace", "Check for updates")
             },
             !matches!(self.akt, Akt::Kontrola { .. }),
         )
@@ -714,7 +879,7 @@ impl Aplikace {
             }
         });
         ui.add_space(20.);
-        nadpis(ui, "Mezipaměť náhledů");
+        nadpis(ui, t!("Mezipaměť náhledů", "Preview cache"));
         if self.panel.mezipamet.is_none() {
             let (s, c) = (self.stroj.clone(), self.ctx.clone());
             self.panel.mezipamet = Some((None, Prace::spust(&c, move |_| s.velikost_mezipameti())));
@@ -725,35 +890,64 @@ impl Aplikace {
             }
             *v
         });
-        let s = v.map_or("Počítá se velikost…".into(), |v| {
-            format!("Zabírá {}, nejvýš 30\u{a0}GB", velikost(v))
-        });
-        if radek_akce(ui, &s, "Vymazat", v.is_some_and(|v| v > 0)) {
+        let s = v.map_or(
+            t!("Počítá se velikost…", "Calculating size…").into(),
+            |v| {
+                tf!(
+                    "Zabírá {}, nejvýš 30\u{a0}GB",
+                    "Using {} of 30\u{a0}GB",
+                    velikost(v)
+                )
+            },
+        );
+        if radek_akce(ui, &s, t!("Vymazat", "Clear"), v.is_some_and(|v| v > 0)) {
             self.stroj.vymaz_mezipamet();
             self.panel.mezipamet = None;
-            self.hlaska("Mezipaměť se maže. Náhledy se podle potřeby připraví znovu.");
+            self.hlaska(t!(
+                "Mezipaměť se maže. Náhledy se podle potřeby připraví znovu.",
+                "Clearing the cache. Previews will regenerate as needed."
+            ));
         }
         odstavec(
             ui,
-            "Smazání nic neztratí, jen další otevření projektu potrvá déle.",
+            t!(
+                "Smazání nic neztratí, jen další otevření projektu potrvá déle.",
+                "Clearing previews may make projects slower to open next time. Your work is safe."
+            ),
         );
         ui.add_space(20.);
-        nadpis(ui, "Asistent");
+        nadpis(ui, t!("Asistent", "Assistant"));
         let mut s = self.nastaveni.souhlas;
-        if vypinac(ui, "Posílat zvolené službě zmenšené náhledy", &mut s).changed() {
+        if vypinac(
+            ui,
+            t!(
+                "Posílat zvolené službě zmenšené náhledy",
+                "Send small previews to the selected service"
+            ),
+            &mut s,
+        )
+        .changed()
+        {
             self.nastaveni.souhlas = s;
             self.nastaveni.uloz(&self.prostredi);
         }
         let mut co = Co::Zustat;
         tlacitka(ui, |ui| {
-            if Tl::hlavni("Hotovo").vyska(34.).ukaz(ui).clicked() {
+            if Tl::hlavni(t!("Hotovo", "Done"))
+                .vyska(34.)
+                .ukaz(ui)
+                .clicked()
+            {
                 co = Co::Zavrit;
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                if tl("Klávesové zkratky").ukaz(ui).clicked() {
+                if tl(t!("Klávesové zkratky", "Keyboard shortcuts"))
+                    .ukaz(ui)
+                    .clicked()
+                {
                     self.dialog = Some(Dialog::Zkratky);
                 }
-                if tl("O aplikaci").ukaz(ui).clicked() {
+                if tl(t!("O aplikaci", "About")).ukaz(ui).clicked() {
                     self.dialog = Some(Dialog::OAplikaci);
                 }
             });
@@ -767,10 +961,11 @@ impl Aplikace {
     fn dialog_uctu(&mut self, ui: &mut Ui) -> Co {
         titulek(
             ui,
-            "Účty",
-            Some(
+            t!("Účty", "Accounts"),
+            Some(t!(
                 "Asistent používá vaše předplatné přes oficiální nástroje v tomto Macu. Aplikace nikdy nevidí heslo ani přístupový klíč.",
-            ),
+                "The assistant uses your subscription through the official tools on this Mac. TimeLapse never sees your password or access key."
+            )),
         );
         for s in [Sluzba::Claude, Sluzba::ChatGpt] {
             egui::Frame::new()
@@ -785,7 +980,11 @@ impl Aplikace {
         }
         let mut co = Co::Zustat;
         tlacitka(ui, |ui| {
-            if Tl::hlavni("Hotovo").vyska(34.).ukaz(ui).clicked() {
+            if Tl::hlavni(t!("Hotovo", "Done"))
+                .vyska(34.)
+                .ukaz(ui)
+                .clicked()
+            {
                 co = Co::Zavrit;
             }
         });
@@ -801,15 +1000,24 @@ impl Aplikace {
         let Some(n) = nova else {
             let s = match &self.akt {
                 Akt::Chyba(e) => e.clone(),
-                Akt::Kontrola { .. } => "Zjišťuje se nová verze…".into(),
-                _ => format!("Verze {VERZE} je nejnovější."),
+                Akt::Kontrola { .. } => {
+                    t!("Zjišťuje se nová verze…", "Checking for updates…").into()
+                }
+                _ => tf!(
+                    "Verze {VERZE} je nejnovější.",
+                    "Version {VERZE} is up to date."
+                ),
             };
-            titulek(ui, "Aktualizace", Some(&s));
+            titulek(ui, t!("Aktualizace", "Updates"), Some(&s));
             tlacitka(ui, |ui| {
-                if Tl::hlavni("Zavřít").vyska(34.).ukaz(ui).clicked() {
+                if Tl::hlavni(t!("Zavřít", "Close"))
+                    .vyska(34.)
+                    .ukaz(ui)
+                    .clicked()
+                {
                     co = Co::Zavrit;
                 }
-                if tl("Zkusit znovu").ukaz(ui).clicked() {
+                if tl(t!("Zkusit znovu", "Try again")).ukaz(ui).clicked() {
                     self.zkontroluj_aktualizace(true);
                 }
             });
@@ -817,8 +1025,11 @@ impl Aplikace {
         };
         titulek(
             ui,
-            &format!("Nová verze {}", n.verze),
-            Some(&format!("Teď používáte verzi {VERZE}.")),
+            &tf!("Nová verze {}", "New version {}", n.verze),
+            Some(&tf!(
+                "Teď používáte verzi {VERZE}.",
+                "You’re using version {VERZE}."
+            )),
         );
         egui::Frame::new()
             .fill(POLE)
@@ -831,7 +1042,10 @@ impl Aplikace {
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         let s = if n.poznamky.trim().is_empty() {
-                            "Autor k této verzi nepřidal popis."
+                            t!(
+                                "Autor k této verzi nepřidal popis.",
+                                "No release notes are available."
+                            )
                         } else {
                             n.poznamky.trim()
                         };
@@ -847,7 +1061,7 @@ impl Aplikace {
         match &self.akt {
             Akt::Priprava { prubeh, .. } => {
                 let (f, p) = (prubeh.faze(), prubeh.podil());
-                udaj(ui, f, &format!("{}\u{a0}%", (p * 100.).round()));
+                udaj(ui, f, &jadro::tf!("{}\u{a0}%", "{}%", (p * 100.).round()));
                 pruh(ui, p);
             }
             Akt::Pripravena(..) => match self.brani_restartu() {
@@ -855,15 +1069,26 @@ impl Aplikace {
                     ui,
                     Ikona::Info,
                     MODRA_SVETLA,
-                    &format!("Aktualizace je připravená. {s} Pak se aplikace sama restartuje."),
+                    &tf!(
+                        "Aktualizace je připravená. {s} Pak se aplikace sama restartuje.",
+                        "The update is ready. {s} The app will then restart automatically."
+                    ),
                 ),
-                None => zprava(ui, Ikona::Hotovo, HOTOVO, "Aktualizace je připravená."),
+                None => zprava(
+                    ui,
+                    Ikona::Hotovo,
+                    HOTOVO,
+                    t!("Aktualizace je připravená.", "The update is ready."),
+                ),
             },
             _ if !n.lze_nainstalovat() => zprava(
                 ui,
                 Ikona::Info,
                 TEXT2,
-                "Toto vydání nejde ověřit, proto ho stáhněte ručně ze stránky vydání.",
+                t!(
+                    "Toto vydání nejde ověřit, proto ho stáhněte ručně ze stránky vydání.",
+                    "This release couldn’t be verified. Download it from the release page."
+                ),
             ),
             _ => {}
         }
@@ -874,22 +1099,31 @@ impl Aplikace {
         tlacitka(ui, |ui| {
             if pripravena {
                 if self.neulozeny() {
-                    if Tl::hlavni("Uložit projekt…").vyska(34.).ukaz(ui).clicked() {
+                    if Tl::hlavni(t!("Uložit projekt…", "Save project…"))
+                        .vyska(34.)
+                        .ukaz(ui)
+                        .clicked()
+                    {
                         self.uloz(false);
                     }
-                } else if !self.restart && Tl::hlavni("Restartovat").vyska(34.).ukaz(ui).clicked() {
+                } else if !self.restart
+                    && Tl::hlavni(t!("Restartovat", "Restart"))
+                        .vyska(34.)
+                        .ukaz(ui)
+                        .clicked()
+                {
                     self.restart = true;
                 }
             } else if !stahuje {
                 if n.lze_nainstalovat() {
-                    if Tl::hlavni("Nainstalovat a restartovat")
+                    if Tl::hlavni(t!("Nainstalovat a restartovat", "Install and restart"))
                         .vyska(34.)
                         .ukaz(ui)
                         .clicked()
                     {
                         self.stahni_aktualizaci();
                     }
-                } else if Tl::hlavni("Otevřít stránku vydání")
+                } else if Tl::hlavni(t!("Otevřít stránku vydání", "Open release page"))
                     .vyska(34.)
                     .povoleno(n.stranka.starts_with("https://"))
                     .ukaz(ui)
@@ -899,14 +1133,17 @@ impl Aplikace {
                 }
             }
             if stahuje {
-                if tl("Zrušit stahování").ukaz(ui).clicked() {
+                if tl(t!("Zrušit stahování", "Cancel download"))
+                    .ukaz(ui)
+                    .clicked()
+                {
                     self.restart = false;
                     self.akt = Akt::Nova(n.clone());
                 }
-                if tl("Skrýt").ukaz(ui).clicked() {
+                if tl(t!("Skrýt", "Hide")).ukaz(ui).clicked() {
                     co = Co::Zavrit;
                 }
-            } else if tl("Později").ukaz(ui).clicked() {
+            } else if tl(t!("Později", "Later")).ukaz(ui).clicked() {
                 self.restart = false;
                 co = Co::Zavrit;
             }
@@ -933,19 +1170,24 @@ impl Aplikace {
             p,
             pos2(r.center().x, r.top() + 102.),
             Align2::CENTER_CENTER,
-            &format!("Verze {VERZE}"),
+            &tf!("Verze {VERZE}", "Version {VERZE}"),
             zaklad(),
             TEXT2,
         );
         ui.add_space(16.);
         ui.vertical_centered(|ui| {
-            odstavec(ui, "Z fotografií udělá hladký časosběr bez blikání. Vše se počítá v tomto Macu a originály zůstávají beze změny.");
+            odstavec(ui, t!("Z fotografií udělá hladký časosběr bez blikání. Vše se počítá v tomto Macu a originály zůstávají beze změny.", "Turn photos into a smooth, flicker-free timelapse. Processing happens on this Mac and preserves your originals."));
             ui.add_space(12.);
-            odstavec(ui, "Vytvořil OnZy · © 2026");
+            odstavec(ui, t!("Vytvořil OnZy · © 2026", "Created by OnZy · © 2026"));
         });
         let mut co = Co::Zustat;
         tlacitka(ui, |ui| {
-            if Tl::hlavni("Zavřít").vyska(34.).sirka(w).ukaz(ui).clicked() {
+            if Tl::hlavni(t!("Zavřít", "Close"))
+                .vyska(34.)
+                .sirka(w)
+                .ukaz(ui)
+                .clicked()
+            {
                 co = Co::Zavrit;
             }
         });
@@ -980,40 +1222,55 @@ fn radek_akce(ui: &mut Ui, s: &str, akce: &str, povoleno: bool) -> bool {
 }
 
 fn dialog_zkratek(ui: &mut Ui) -> Co {
-    titulek(ui, "Klávesové zkratky", None);
-    const L: [(&str, &str); 12] = [
-        ("⌘N", "Nový projekt z fotografií"),
-        ("⌘O", "Otevřít projekt"),
-        ("⌘S", "Uložit"),
-        ("⇧⌘S", "Uložit jako"),
-        ("⌘W", "Zavřít projekt"),
-        ("⌘Z", "Zpět"),
-        ("⇧⌘Z", "Vpřed"),
-        ("⌘C", "Kopírovat úpravy"),
-        ("⌘V", "Vložit úpravy"),
+    titulek(ui, t!("Klávesové zkratky", "Keyboard shortcuts"), None);
+    let l = [
+        (
+            "⌘N",
+            t!("Nový projekt z fotografií", "New project from photos"),
+        ),
+        ("⌘O", t!("Otevřít projekt", "Open project")),
+        ("⌘S", t!("Uložit", "Save")),
+        ("⇧⌘S", t!("Uložit jako", "Save As")),
+        ("⌘W", t!("Zavřít projekt", "Close project")),
+        ("⌘Z", t!("Zpět", "Undo")),
+        ("⇧⌘Z", t!("Vpřed", "Redo")),
+        ("⌘C", t!("Kopírovat úpravy", "Copy edits")),
+        ("⌘V", t!("Vložit úpravy", "Paste edits")),
         ("⌘E", "Export"),
-        ("⌘1 až ⌘5", "Přejít na krok"),
-        ("⌘,", "Nastavení"),
+        (
+            t!("⌘1 až ⌘5", "⌘1 to ⌘5"),
+            t!("Přejít na krok", "Go to step"),
+        ),
+        ("⌘,", t!("Nastavení", "Settings")),
     ];
-    const P: [(&str, &str); 11] = [
-        ("Mezerník", "Přehrát nebo pozastavit"),
-        ("← →", "O snímek"),
-        ("⇧← ⇧→", "O 10 snímků"),
-        ("↑ ↓", "Na sousední klíč"),
-        ("Home End", "Na začátek, na konec"),
-        ("K", "Přidat nebo smazat klíč"),
-        ("Delete", "Smazat oblast nebo klíč"),
-        ("\\ nebo B", "Před úpravami a po nich"),
-        ("Z", "Celek nebo 100 %"),
-        ("Esc", "Zrušit výběr"),
-        ("?", "Tento přehled"),
+    let p = [
+        (
+            t!("Mezerník", "Space"),
+            t!("Přehrát nebo pozastavit", "Play or pause"),
+        ),
+        ("← →", t!("O snímek", "Move one frame")),
+        ("⇧← ⇧→", t!("O 10 snímků", "Move 10 frames")),
+        ("↑ ↓", t!("Na sousední klíč", "Previous or next keyframe")),
+        ("Home End", t!("Na začátek, na konec", "Go to start or end")),
+        ("K", t!("Přidat nebo smazat klíč", "Add or delete keyframe")),
+        (
+            "Delete",
+            t!("Smazat oblast nebo klíč", "Delete area or keyframe"),
+        ),
+        (
+            t!("\\ nebo B", "\\ or B"),
+            t!("Před úpravami a po nich", "Before and after edits"),
+        ),
+        ("Z", t!("Celek nebo 100 %", "Fit or 100 %")),
+        ("Esc", t!("Zrušit výběr", "Deselect")),
+        ("?", t!("Tento přehled", "Show shortcuts")),
     ];
     let w = (ui.available_width() - 32.) / 2.;
     let (r, _) = ui.allocate_exact_size(
-        vec2(ui.available_width(), L.len() as f32 * 28.),
+        vec2(ui.available_width(), l.len() as f32 * 28.),
         Sense::hover(),
     );
-    for (sl, v) in [&L[..], &P[..]].iter().enumerate() {
+    for (sl, v) in [&l[..], &p[..]].iter().enumerate() {
         for (i, (k, s)) in v.iter().enumerate() {
             let x = r.left() + sl as f32 * (w + 32.);
             let y = r.top() + i as f32 * 28. + 14.;
@@ -1037,7 +1294,11 @@ fn dialog_zkratek(ui: &mut Ui) -> Co {
     }
     let mut co = Co::Zustat;
     tlacitka(ui, |ui| {
-        if Tl::hlavni("Zavřít").vyska(34.).ukaz(ui).clicked() {
+        if Tl::hlavni(t!("Zavřít", "Close"))
+            .vyska(34.)
+            .ukaz(ui)
+            .clicked()
+        {
             co = Co::Zavrit;
         }
     });

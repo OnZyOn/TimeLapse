@@ -13,6 +13,15 @@ pub const BARVY: [&str; 8] = [
     "Purpurová",
 ];
 
+pub fn nazvy_barev() -> [&'static str; 8] {
+    crate::t!(
+        BARVY,
+        [
+            "Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Violet", "Magenta"
+        ]
+    )
+}
+
 /// Parametry fotografie. Není-li uvedeno jinak, rozsah je −100 až 100 a 0 nic nemění.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

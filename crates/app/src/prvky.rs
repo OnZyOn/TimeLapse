@@ -572,7 +572,11 @@ pub fn posuvnik_id(
             )
             .show(&mut te);
         vystup.response.response.widget_info(|| {
-            WidgetInfo::labeled(Role::TextInput, true, format!("{nazev}, hodnota"))
+            WidgetInfo::labeled(
+                Role::TextInput,
+                true,
+                jadro::tf!("{nazev}, hodnota", "{nazev}, value"),
+            )
         });
         if novy {
             vystup.response.response.request_focus();
@@ -617,7 +621,11 @@ pub fn posuvnik_id(
         );
         zapis(ui.ctx(), "hodnota", nazev, t);
         oh.widget_info(|| {
-            WidgetInfo::labeled(Role::Button, povoleno, format!("{nazev}: napsat hodnotu"))
+            WidgetInfo::labeled(
+                Role::Button,
+                povoleno,
+                jadro::tf!("{nazev}: napsat hodnotu", "{nazev}: enter a value"),
+            )
         });
         if oh.clicked() {
             let s = cislo(*v as f64, m.desetin);
@@ -699,10 +707,13 @@ pub fn sekce(
     if upraveno {
         let k = Rect::from_center_size(pos2(r.right() - 8., r.center().y), Vec2::splat(RADEK));
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(k));
-        vynulovat = IkonaTl::nova(Ikona::Vynulovat, &format!("Vynulovat: {nazev}"))
-            .barva(TEXT2)
-            .ukaz(&mut c)
-            .clicked();
+        vynulovat = IkonaTl::nova(
+            Ikona::Vynulovat,
+            &jadro::tf!("Vynulovat: {nazev}", "Reset: {nazev}"),
+        )
+        .barva(TEXT2)
+        .ukaz(&mut c)
+        .clicked();
     }
     if o.clicked() {
         ot = !ot;
@@ -918,7 +929,7 @@ pub fn pruh(ui: &mut Ui, podil: f32) {
         WidgetInfo::labeled(
             Role::ProgressIndicator,
             true,
-            format!("Hotovo {}\u{a0}%", (podil * 100.).round()),
+            jadro::tf!("Hotovo {}\u{a0}%", "{}% complete", (podil * 100.).round()),
         )
     });
 }

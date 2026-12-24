@@ -4,12 +4,23 @@ use crate::dialogy::Dialog;
 use crate::ikony::{self, Ikona};
 use crate::nahled::{Pomer, otoc, s_pomerem};
 use crate::prvky::*;
+use crate::soubory::{nacti_vzhledy, nazev_vzhledu, smaz_vzhled, uloz_vzhled};
 use crate::vzhled::*;
 use eframe::egui::{
-    self, Color32, CornerRadius, Mesh, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo,
-    accesskit::Role, pos2, vec2,
+    self, Align2, Color32, CornerRadius, Mesh, Pos2, Rect, Response, Sense, Shape, Stroke,
+    StrokeKind, Ui, Vec2, WidgetInfo, accesskit::Role, pos2, vec2,
 };
-use jadro::{BARVY, Geometrie, Upravy};
+use jadro::{BARVY, Geometrie, Upravy, nazvy_barev};
+
+#[derive(Clone, Default)]
+enum StavVzhledu {
+    #[default]
+    Seznam,
+    Nazev(String),
+    Ukladani(String, Upravy),
+    Nahradit(String, Upravy),
+    Smazat(String),
+}
 
 const VZORKY: [Color32; 8] = [
     Color32::from_rgb(226, 72, 68),
@@ -94,10 +105,26 @@ fn editor_krivky(ui: &mut Ui, k: &mut [f32; 5]) -> bool {
             if nad { 5.5 } else { 4. },
             if nad { MODRA_SVETLA } else { TEXT },
         );
-        let popis = ["Černá", "Stíny", "Střední tóny", "Světla", "Bílá"][i];
-        o.widget_info(|| WidgetInfo::slider(true, k[i] as f64, format!("Křivka: {popis}")));
+        let popis = [
+            jadro::t!("Černá", "Blacks"),
+            jadro::t!("Stíny", "Shadows"),
+            jadro::t!("Střední tóny", "Midtones"),
+            jadro::t!("Světla", "Highlights"),
+            jadro::t!("Bílá", "Whites"),
+        ][i];
+        o.widget_info(|| {
+            WidgetInfo::slider(
+                true,
+                k[i] as f64,
+                jadro::tf!("Křivka: {popis}", "Curve: {popis}"),
+            )
+        });
         o.on_hover_cursor(egui::CursorIcon::ResizeVertical)
-            .on_hover_text(format!("{popis}: {} %", (k[i] * 100.).round()));
+            .on_hover_text(jadro::tf!(
+                "{popis}: {} %",
+                "{popis}: {}%",
+                (k[i] * 100.).round()
+            ));
     }
     *k != pred
 }
@@ -175,20 +202,41 @@ impl Aplikace {
             (0 | 1, _) => (
                 Ikona::Klic,
                 TEXT2,
-                "Úpravy platí pro celou sekvenci".to_owned(),
-                "Další klíč (K) dovolí plynulou změnu v čase.",
+                jadro::t!(
+                    "Úpravy platí pro celou sekvenci",
+                    "Edits apply to the entire sequence"
+                )
+                .to_owned(),
+                jadro::t!(
+                    "Další klíč (K) dovolí plynulou změnu v čase.",
+                    "Add a keyframe (K) to vary edits over time."
+                ),
             ),
             (_, true) => (
                 Ikona::KlicPlny,
                 MODRA_SVETLA,
-                format!("Upravujete klíč {poradi} na snímku {}", i + 1),
-                "Mezi klíči se hodnoty mění plynule.",
+                jadro::tf!(
+                    "Upravujete klíč {poradi} na snímku {}",
+                    "Editing keyframe {poradi} on frame {}",
+                    i + 1
+                ),
+                jadro::t!(
+                    "Mezi klíči se hodnoty mění plynule.",
+                    "Values change smoothly between keyframes."
+                ),
             ),
             _ => (
                 Ikona::Klic,
                 VAROVANI,
-                format!("Úprava vytvoří klíč na snímku {}", i + 1),
-                "Teď vidíte hodnoty dopočítané mezi klíči.",
+                jadro::tf!(
+                    "Úprava vytvoří klíč na snímku {}",
+                    "Editing will add a keyframe on frame {}",
+                    i + 1
+                ),
+                jadro::t!(
+                    "Teď vidíte hodnoty dopočítané mezi klíči.",
+                    "These values are interpolated between keyframes."
+                ),
             ),
         };
         let (r, o) = ui.allocate_exact_size(vec2(ui.available_width(), 48.), Sense::hover());
@@ -226,6 +274,7 @@ impl Aplikace {
     }
 
     pub(super) fn panel_upravy(&mut self, ui: &mut Ui) {
+        self.sleduj_vyber_uprav();
         if self.pohled.orez.is_some() {
             self.panel_orez(ui);
             return;
@@ -249,26 +298,83 @@ impl Aplikace {
         };
 
         let zm = u.expozice != 0. || [u.kontrast, u.svetla, u.stiny, u.bila, u.cerna] != [0.; 5];
-        if sekce(ui, "Světlo", true, zm, |ui| {
-            posuvnik(ui, "Expozice", &mut u.expozice, EV);
-            posuvnik(ui, "Kontrast", &mut u.kontrast, Rozsah::STO);
-            posuvnik(ui, "Světla", &mut u.svetla, Rozsah::STO);
-            posuvnik(ui, "Stíny", &mut u.stiny, Rozsah::STO);
-            posuvnik(ui, "Bílá", &mut u.bila, Rozsah::STO);
-            posuvnik(ui, "Černá", &mut u.cerna, Rozsah::STO);
-        }) {
+        if sekce_s_id(
+            ui,
+            "Světlo",
+            jadro::t!("Světlo", "Light"),
+            true,
+            zm,
+            |ui| {
+                posuvnik_s_popisem(
+                    ui,
+                    "Expozice",
+                    jadro::t!("Expozice", "Exposure"),
+                    &mut u.expozice,
+                    EV,
+                    None,
+                );
+                posuvnik_s_popisem(
+                    ui,
+                    "Kontrast",
+                    jadro::t!("Kontrast", "Contrast"),
+                    &mut u.kontrast,
+                    Rozsah::STO,
+                    None,
+                );
+                posuvnik_s_popisem(
+                    ui,
+                    "Světla",
+                    jadro::t!("Světla", "Highlights"),
+                    &mut u.svetla,
+                    Rozsah::STO,
+                    None,
+                );
+                posuvnik_s_popisem(
+                    ui,
+                    "Stíny",
+                    jadro::t!("Stíny", "Shadows"),
+                    &mut u.stiny,
+                    Rozsah::STO,
+                    None,
+                );
+                posuvnik_s_popisem(
+                    ui,
+                    "Bílá",
+                    jadro::t!("Bílá", "Whites"),
+                    &mut u.bila,
+                    Rozsah::STO,
+                    None,
+                );
+                posuvnik_s_popisem(
+                    ui,
+                    "Černá",
+                    jadro::t!("Černá", "Blacks"),
+                    &mut u.cerna,
+                    Rozsah::STO,
+                    None,
+                );
+            },
+        ) {
             (u.expozice, u.kontrast, u.svetla, u.stiny, u.bila, u.cerna) = (0., 0., 0., 0., 0., 0.);
         }
-        if sekce(ui, "Křivka", false, u.krivka != v.krivka, |ui| {
-            editor_krivky(ui, &mut u.krivka);
-        }) {
+        if sekce_s_id(
+            ui,
+            "Křivka",
+            jadro::t!("Křivka", "Curve"),
+            false,
+            u.krivka != v.krivka,
+            |ui| {
+                editor_krivky(ui, &mut u.krivka);
+            },
+        ) {
             u.krivka = v.krivka;
         }
         let zm = u.teplota != v.teplota || [u.odstin, u.zivost, u.sytost] != [0.; 3];
-        if sekce(ui, "Barva", true, zm, |ui| {
-            posuvnik(
+        if sekce_s_id(ui, "Barva", jadro::t!("Barva", "Color"), true, zm, |ui| {
+            posuvnik_s_popisem(
                 ui,
                 "Teplota",
+                jadro::t!("Teplota", "Temperature"),
                 &mut u.teplota,
                 Rozsah {
                     od: 2000.,
@@ -280,81 +386,180 @@ impl Aplikace {
                     od_vychozi: true,
                     ..Rozsah::STO
                 },
+                None,
             );
-            posuvnik(ui, "Odstín", &mut u.odstin, Rozsah::STO);
-            posuvnik(ui, "Živost", &mut u.zivost, Rozsah::STO);
-            posuvnik(ui, "Sytost", &mut u.sytost, Rozsah::STO);
+            posuvnik_s_popisem(
+                ui,
+                "Odstín",
+                jadro::t!("Odstín", "Tint"),
+                &mut u.odstin,
+                Rozsah::STO,
+                None,
+            );
+            posuvnik_s_popisem(
+                ui,
+                "Živost",
+                jadro::t!("Živost", "Vibrance"),
+                &mut u.zivost,
+                Rozsah::STO,
+                None,
+            );
+            posuvnik_s_popisem(
+                ui,
+                "Sytost",
+                jadro::t!("Sytost", "Saturation"),
+                &mut u.sytost,
+                Rozsah::STO,
+                None,
+            );
             if !raw {
                 ui.add_space(4.);
                 odstavec(
                     ui,
-                    "U JPG je teplota jen relativní, vyvážení bílé už použil fotoaparát. 6500 K nic nemění.",
+                    jadro::t!(
+                        "U JPG je teplota jen relativní, vyvážení bílé už použil fotoaparát. 6500 K nic nemění.",
+                        "The camera already applied white balance to JPEGs. Temperature is relative, and 6500 K leaves it unchanged."
+                    ),
                 );
             }
         }) {
             (u.teplota, u.odstin, u.zivost, u.sytost) = (v.teplota, 0., 0., 0.);
         }
-        if sekce(ui, "Jednotlivé barvy", false, u.hsl != v.hsl, |ui| {
-            let w = ui.available_width();
-            prepinac(
-                ui,
-                "Vlastnost barvy",
-                &mut self.pohled.hsl,
-                &[(0, "Odstín"), (1, "Sytost"), (2, "Jas")],
-                w,
-            );
-            ui.add_space(6.);
-            let k = self.pohled.hsl;
-            for (i, b) in BARVY.iter().enumerate() {
-                posuvnik_id(
+        if sekce_s_id(
+            ui,
+            "Jednotlivé barvy",
+            jadro::t!("Jednotlivé barvy", "Color mixer"),
+            false,
+            u.hsl != v.hsl,
+            |ui| {
+                let w = ui.available_width();
+                prepinac_s_id(
                     ui,
-                    &format!("{b}{k}"),
-                    b,
-                    &mut u.hsl[i][k],
-                    Rozsah::STO,
-                    Some(VZORKY[i]),
+                    "Vlastnost barvy",
+                    jadro::t!("Vlastnost barvy", "Color property"),
+                    &mut self.pohled.hsl,
+                    &[
+                        (0, jadro::t!("Odstín", "Hue")),
+                        (1, jadro::t!("Sytost", "Saturation")),
+                        (2, jadro::t!("Jas", "Luminance")),
+                    ],
+                    w,
                 );
-            }
-        }) {
+                ui.add_space(6.);
+                let k = self.pohled.hsl;
+                let nazvy = nazvy_barev();
+                for (i, b) in BARVY.iter().enumerate() {
+                    posuvnik_s_popisem(
+                        ui,
+                        &format!("{b}{k}"),
+                        nazvy[i],
+                        &mut u.hsl[i][k],
+                        Rozsah::STO,
+                        Some(VZORKY[i]),
+                    );
+                }
+            },
+        ) {
             u.hsl = v.hsl;
         }
         let zm = [u.zretelnost, u.opar, u.doostreni, u.sum, u.vinetace] != [0.; 5];
-        if sekce(ui, "Detail", false, zm, |ui| {
-            posuvnik(ui, "Zřetelnost", &mut u.zretelnost, Rozsah::STO);
-            posuvnik(ui, "Odstranit opar", &mut u.opar, Rozsah::STO);
-            posuvnik(ui, "Doostření", &mut u.doostreni, Rozsah::KLADNY);
-            posuvnik(ui, "Redukce šumu", &mut u.sum, Rozsah::KLADNY);
-            posuvnik(ui, "Vinětace", &mut u.vinetace, Rozsah::STO);
-        }) {
+        if sekce_s_id(
+            ui,
+            "Detail",
+            jadro::t!("Detail", "Detail"),
+            false,
+            zm,
+            |ui| {
+                posuvnik_s_popisem(
+                    ui,
+                    "Zřetelnost",
+                    jadro::t!("Zřetelnost", "Clarity"),
+                    &mut u.zretelnost,
+                    Rozsah::STO,
+                    None,
+                );
+                posuvnik_s_popisem(
+                    ui,
+                    "Odstranit opar",
+                    jadro::t!("Odstranit opar", "Dehaze"),
+                    &mut u.opar,
+                    Rozsah::STO,
+                    None,
+                );
+                posuvnik_s_popisem(
+                    ui,
+                    "Doostření",
+                    jadro::t!("Doostření", "Sharpening"),
+                    &mut u.doostreni,
+                    Rozsah::KLADNY,
+                    None,
+                );
+                posuvnik_s_popisem(
+                    ui,
+                    "Redukce šumu",
+                    jadro::t!("Redukce šumu", "Noise reduction"),
+                    &mut u.sum,
+                    Rozsah::KLADNY,
+                    None,
+                );
+                posuvnik_s_popisem(
+                    ui,
+                    "Vinětace",
+                    jadro::t!("Vinětace", "Vignette"),
+                    &mut u.vinetace,
+                    Rozsah::STO,
+                    None,
+                );
+            },
+        ) {
             (u.zretelnost, u.opar, u.doostreni, u.sum, u.vinetace) = (0., 0., 0., 0., 0.);
         }
         let mut orez = false;
         let mut otaceni = None;
-        if sekce(ui, "Geometrie", false, geo != Geometrie::default(), |ui| {
-            let w = ui.available_width();
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.;
-                orez = Tl::nove("Oříznout a narovnat")
-                    .ikona(Ikona::Orez)
-                    .sirka(w - 72.)
-                    .ukaz(ui)
-                    .clicked();
-                if IkonaTl::nova(Ikona::OtocitVlevo, "Otočit doleva")
+        if sekce_s_id(
+            ui,
+            "Geometrie",
+            jadro::t!("Geometrie", "Geometry"),
+            false,
+            geo != Geometrie::default(),
+            |ui| {
+                let w = ui.available_width();
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.;
+                    orez = Tl::nove(jadro::t!("Oříznout a narovnat", "Crop and straighten"))
+                        .ikona(Ikona::Orez)
+                        .sirka(w - 72.)
+                        .ukaz(ui)
+                        .clicked();
+                    if IkonaTl::nova(
+                        Ikona::OtocitVlevo,
+                        jadro::t!("Otočit doleva", "Rotate left"),
+                    )
                     .ukaz(ui)
                     .clicked()
-                {
-                    otaceni = Some(false);
-                }
-                if IkonaTl::nova(Ikona::OtocitVpravo, "Otočit doprava")
+                    {
+                        otaceni = Some(false);
+                    }
+                    if IkonaTl::nova(
+                        Ikona::OtocitVpravo,
+                        jadro::t!("Otočit doprava", "Rotate right"),
+                    )
                     .ukaz(ui)
                     .clicked()
-                {
-                    otaceni = Some(true);
-                }
-            });
-            ui.add_space(6.);
-            odstavec(ui, "Ořez a otočení jsou společné pro celou sekvenci.");
-        }) {
+                    {
+                        otaceni = Some(true);
+                    }
+                });
+                ui.add_space(6.);
+                odstavec(
+                    ui,
+                    jadro::t!(
+                        "Ořez a otočení jsou společné pro celou sekvenci.",
+                        "Crop and rotation apply to the entire sequence."
+                    ),
+                );
+            },
+        ) {
             self.uprav(|p| p.geometrie = Geometrie::default());
         }
         if orez {
@@ -371,12 +576,16 @@ impl Aplikace {
     pub(super) fn pata_uprav(&mut self, ui: &mut Ui) {
         if self.pohled.orez.is_some() {
             let w = (ui.available_width() - 8.) / 2.;
-            if Tl::nove("Zrušit").vyska(36.).sirka(w).ukaz(ui).clicked()
+            if Tl::nove(jadro::t!("Zrušit", "Cancel"))
+                .vyska(36.)
+                .sirka(w)
+                .ukaz(ui)
+                .clicked()
                 && let Some(o) = self.pohled.orez.take()
             {
                 self.uprav(|p| p.geometrie = o.puvodni);
             }
-            if Tl::hlavni("Použít ořez")
+            if Tl::hlavni(jadro::t!("Použít ořez", "Apply crop"))
                 .vyska(36.)
                 .sirka(w)
                 .ukaz(ui)
@@ -387,40 +596,242 @@ impl Aplikace {
             return;
         }
         ui.spacing_mut().item_spacing.x = 4.;
-        if IkonaTl::nova(Ikona::Kopirovat, "Kopírovat úpravy (⌘C)")
-            .velikost(36.)
-            .ukaz(ui)
-            .clicked()
+        if IkonaTl::nova(
+            Ikona::Kopirovat,
+            jadro::t!("Kopírovat úpravy (⌘C)", "Copy edits (⌘C)"),
+        )
+        .velikost(36.)
+        .ukaz(ui)
+        .clicked()
         {
             self.kopiruj_upravy();
         }
-        if IkonaTl::nova(Ikona::Vlozit, "Vložit úpravy (⌘V)")
-            .velikost(36.)
-            .povoleno(self.schranka.is_some())
-            .ukaz(ui)
-            .clicked()
+        if IkonaTl::nova(
+            Ikona::Vlozit,
+            jadro::t!("Vložit úpravy (⌘V)", "Paste edits (⌘V)"),
+        )
+        .velikost(36.)
+        .povoleno(self.schranka.is_some())
+        .ukaz(ui)
+        .clicked()
         {
             self.vloz_upravy(None);
         }
         let upraveno = self.projekt().is_some_and(|p| !p.klice.is_empty());
-        if IkonaTl::nova(Ikona::Vynulovat, "Vynulovat všechny úpravy na tomto snímku")
-            .velikost(36.)
-            .povoleno(upraveno)
-            .ukaz(ui)
-            .clicked()
+        if IkonaTl::nova(
+            Ikona::Vynulovat,
+            jadro::t!(
+                "Vynulovat všechny úpravy na tomto snímku",
+                "Reset all edits on this frame"
+            ),
+        )
+        .velikost(36.)
+        .povoleno(upraveno)
+        .ukaz(ui)
+        .clicked()
         {
             self.zapis_upravy(Upravy::default());
         }
-        let w = ui.available_width();
-        if Tl::nove("Navrhnout klíče…")
-            .ikona(Ikona::KlicPlus)
-            .vyska(36.)
-            .sirka(w)
-            .ukaz(ui)
-            .clicked()
+        if IkonaTl::nova(
+            Ikona::VsechnyKlice,
+            jadro::t!("Použít na všechny klíče", "Apply to all keyframes"),
+        )
+        .velikost(36.)
+        .povoleno(self.projekt().is_some_and(|p| p.klice.len() >= 2))
+        .ukaz(ui)
+        .clicked()
         {
+            self.pouzij_upravy_na_klice();
+        }
+        self.menu_vzhledu(ui);
+        let popis = jadro::t!("Navrhnout klíče…", "Suggest keyframes…");
+        let w = ui.available_width();
+        let tl = if w >= sirka(ui, popis, zaklad()) + 44. {
+            Tl::nove(popis)
+                .ikona(Ikona::KlicPlus)
+                .vyska(36.)
+                .sirka(w)
+                .ukaz(ui)
+        } else {
+            IkonaTl::nova(Ikona::KlicPlus, popis).velikost(36.).ukaz(ui)
+        };
+        if tl.clicked() {
             self.dialog = Some(Dialog::Pruvodce { pocet: 5 });
         }
+    }
+
+    fn menu_vzhledu(&mut self, ui: &mut Ui) {
+        use StavVzhledu::*;
+
+        let tl = IkonaTl::nova(Ikona::Vzhledy, jadro::t!("Vzhledy", "Looks"))
+            .velikost(36.)
+            .ukaz(ui);
+        let id = tl.id.with("vzhledy");
+        let mut stav = ui
+            .ctx()
+            .data_mut(|d| d.get_temp::<StavVzhledu>(id))
+            .unwrap_or_default();
+        let data = self.prostredi.data.clone();
+        if let Some(vysledek) = self.prace_vzhledu.as_ref().and_then(|p| p.hotovo()) {
+            self.prace_vzhledu = None;
+            match vysledek {
+                Some(Ok((seznam, ulozeno))) => {
+                    self.vzhledy = seznam;
+                    if let Ukladani(nazev, u) = stav {
+                        stav = if ulozeno { Seznam } else { Nahradit(nazev, u) };
+                    }
+                }
+                _ => {
+                    self.chyba(jadro::t!(
+                        "Vzhled se nepodařilo uložit nebo smazat.",
+                        "Couldn’t save or delete the look."
+                    ));
+                    stav = Seznam;
+                }
+            }
+        }
+        let popup = egui::Popup::menu(&tl)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .layout(egui::Layout::top_down(egui::Align::LEFT))
+            .width(248.);
+        let bylo_otevreno = egui::Popup::is_id_open(ui.ctx(), popup.get_id());
+        if tl.clicked() && !bylo_otevreno && self.prace_vzhledu.is_none() {
+            stav = Seznam;
+            self.prace_vzhledu = Some(crate::prace::Prace::spust(ui.ctx(), move |_| {
+                Ok((nacti_vzhledy(&data), true))
+            }));
+        }
+        let popup_id = popup.get_id();
+        popup.show(|ui| {
+            // Pevná šířka: nabídka jinak zúží obsah podle nejkratšího textu.
+            ui.set_width(248.);
+            if self.prace_vzhledu.is_some() {
+                odstavec(ui, jadro::t!("Pracuji…", "Working…"));
+                return;
+            }
+            let mut dalsi = None;
+            match &mut stav {
+                Seznam => {
+                    if self.vzhledy.is_empty() {
+                        odstavec(
+                            ui,
+                            jadro::t!(
+                                "Uložte si úpravy a použijte je i v jiném projektu.",
+                                "Save your edits to reuse them in other projects."
+                            ),
+                        );
+                    }
+                    let mut pouzit = None;
+                    egui::ScrollArea::vertical()
+                        .max_height(240.)
+                        .show(ui, |ui| {
+                            for (nazev, u) in &self.vzhledy {
+                                ui.push_id(nazev, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let w = ui.available_width()
+                                            - RADEK
+                                            - ui.spacing().item_spacing.x;
+                                        ui.scope(|ui| {
+                                            ui.set_width(w);
+                                            if crate::osa::polozka(ui, nazev) {
+                                                pouzit = Some(u.clone());
+                                            }
+                                        });
+                                        if IkonaTl::nova(
+                                            Ikona::Kos,
+                                            jadro::t!("Smazat vzhled", "Delete look"),
+                                        )
+                                        .ukaz(ui)
+                                        .clicked()
+                                        {
+                                            dalsi = Some(Smazat(nazev.clone()));
+                                        }
+                                    })
+                                });
+                            }
+                        });
+                    if let Some(u) = pouzit {
+                        self.pouzij_vzhled(u);
+                        egui::Popup::close_id(ui.ctx(), popup_id);
+                    } else if Tl::nove(jadro::t!("Uložit aktuální…", "Save current…"))
+                        .sirka(ui.available_width())
+                        .ukaz(ui)
+                        .clicked()
+                    {
+                        dalsi = Some(Nazev(String::new()));
+                    }
+                }
+                Nazev(nazev) => {
+                    let popis = jadro::t!("Název vzhledu", "Look name");
+                    let o = pole(ui, popis, nazev, popis, 1);
+                    if ui.memory(|m| m.focused().is_none()) {
+                        o.request_focus();
+                    }
+                    if let Some((k, _)) = nazev.char_indices().nth(60) {
+                        nazev.truncate(k);
+                    }
+                    match volba(ui, jadro::t!("Uložit", "Save"), !nazev.trim().is_empty()) {
+                        Some(true) => {
+                            if let Some(p) = self.projekt() {
+                                let jmeno = nazev_vzhledu(nazev);
+                                let u = p.upravy(self.pohled.snimek);
+                                self.uloz_vzhled_na_pozadi(jmeno.clone(), u.clone(), false);
+                                dalsi = Some(Ukladani(jmeno, u));
+                            }
+                        }
+                        Some(false) => dalsi = Some(Seznam),
+                        None => {}
+                    }
+                }
+                Nahradit(nazev, u) => {
+                    odstavec(
+                        ui,
+                        jadro::tf!("Nahradit vzhled „{nazev}“?", "Replace “{nazev}”?"),
+                    );
+                    match volba(ui, jadro::t!("Nahradit", "Replace"), true) {
+                        Some(true) => {
+                            self.uloz_vzhled_na_pozadi(nazev.clone(), u.clone(), true);
+                            dalsi = Some(Seznam);
+                        }
+                        Some(false) => dalsi = Some(Seznam),
+                        None => {}
+                    }
+                }
+                Smazat(nazev) => {
+                    odstavec(
+                        ui,
+                        jadro::tf!("Smazat vzhled „{nazev}“?", "Delete “{nazev}”?"),
+                    );
+                    match volba(ui, jadro::t!("Smazat", "Delete"), true) {
+                        Some(true) => {
+                            let data = self.prostredi.data.clone();
+                            let nazev = nazev.clone();
+                            self.prace_vzhledu =
+                                Some(crate::prace::Prace::spust(ui.ctx(), move |_| {
+                                    smaz_vzhled(&data, &nazev)?;
+                                    Ok((nacti_vzhledy(&data), true))
+                                }));
+                            dalsi = Some(Seznam);
+                        }
+                        Some(false) => dalsi = Some(Seznam),
+                        None => {}
+                    }
+                }
+                Ukladani(..) => {}
+            }
+            if let Some(d) = dalsi {
+                stav = d;
+            }
+        });
+        ui.ctx().data_mut(|d| d.insert_temp(id, stav));
+    }
+
+    fn uloz_vzhled_na_pozadi(&mut self, nazev: String, u: Upravy, nahradit: bool) {
+        let data = self.prostredi.data.clone();
+        self.prace_vzhledu = Some(crate::prace::Prace::spust(&self.ctx, move |_| {
+            let ulozeno = uloz_vzhled(&data, &nazev, &u, nahradit)?;
+            Ok((nacti_vzhledy(&data), ulozeno))
+        }));
     }
 
     fn panel_orez(&mut self, ui: &mut Ui) {
@@ -429,7 +840,7 @@ impl Aplikace {
         };
         let mut g = p.geometrie.clone();
         let cely = self.rozmery(true).unwrap_or(vec2(3., 2.));
-        nadpis(ui, "Poměr stran");
+        nadpis(ui, jadro::t!("Poměr stran", "Aspect ratio"));
         let w = (ui.available_width() - 16.) / 3.;
         let mut novy = None;
         for r in Pomer::VSE.chunks(3) {
@@ -437,7 +848,14 @@ impl Aplikace {
                 ui.spacing_mut().item_spacing.x = 8.;
                 for (p, s) in r {
                     let mut a = *p == o.pomer;
-                    if prepinac(ui, &format!("Poměr {s}"), &mut a, &[(true, *s)], w) {
+                    if prepinac_s_id(
+                        ui,
+                        &format!("Poměr {s}"),
+                        &jadro::tf!("Poměr {s}", "Aspect ratio {s}"),
+                        &mut a,
+                        &[(true, *s)],
+                        w,
+                    ) {
                         novy = Some(*p);
                     }
                 }
@@ -451,9 +869,10 @@ impl Aplikace {
             }
         }
         delitko(ui);
-        posuvnik(
+        posuvnik_s_popisem(
             ui,
             "Narovnání",
+            jadro::t!("Narovnání", "Straighten"),
             &mut g.narovnani,
             Rozsah {
                 od: -45.,
@@ -463,12 +882,13 @@ impl Aplikace {
                 jednotka: "\u{a0}°",
                 ..Rozsah::STO
             },
+            None,
         );
         ui.add_space(8.);
         let mut otaceni = None;
         ui.horizontal(|ui| {
             let w = (ui.available_width() - 8.) / 2.;
-            if Tl::nove("Doleva")
+            if Tl::nove(jadro::t!("Doleva", "Left"))
                 .ikona(Ikona::OtocitVlevo)
                 .sirka(w)
                 .ukaz(ui)
@@ -476,7 +896,7 @@ impl Aplikace {
             {
                 otaceni = Some(false);
             }
-            if Tl::nove("Doprava")
+            if Tl::nove(jadro::t!("Doprava", "Right"))
                 .ikona(Ikona::OtocitVpravo)
                 .sirka(w)
                 .ukaz(ui)
@@ -487,7 +907,7 @@ impl Aplikace {
         });
         ui.add_space(8.);
         let w = ui.available_width();
-        if Tl::nove("Vrátit celý snímek")
+        if Tl::nove(jadro::t!("Vrátit celý snímek", "Restore full frame"))
             .ikona(Ikona::Vynulovat)
             .sirka(w)
             .ukaz(ui)
@@ -498,7 +918,10 @@ impl Aplikace {
         ui.add_space(12.);
         odstavec(
             ui,
-            "Tažením za rohy a okraje upravíte výřez. Tažením uvnitř ho posunete.",
+            jadro::t!(
+                "Tažením za rohy a okraje upravíte výřez. Tažením uvnitř ho posunete.",
+                "Drag the corners or edges to resize the crop. Drag inside it to move it."
+            ),
         );
         if self.projekt().is_some_and(|p| p.geometrie != g) {
             self.uprav(|p| p.geometrie = g);
@@ -507,6 +930,196 @@ impl Aplikace {
             self.uprav(|p| otoc(p, v));
         }
     }
+}
+
+fn sekce_s_id(
+    ui: &mut Ui,
+    klic: &str,
+    nazev: &str,
+    otevrena: bool,
+    upraveno: bool,
+    obsah: impl FnOnce(&mut Ui),
+) -> bool {
+    let id = ui.make_persistent_id(("sekce", klic));
+    let mut ot = ui.data_mut(|d| *d.get_temp_mut_or(id, otevrena));
+    let (r, o) = ui.allocate_exact_size(vec2(ui.available_width(), 36.), Sense::click());
+    ui.painter().hline(
+        r.left() - OKRAJ..=r.right() + OKRAJ,
+        r.top(),
+        Stroke::new(1., LINKA),
+    );
+    let mut vynulovat = false;
+    if upraveno {
+        let k = Rect::from_center_size(pos2(r.right() - 8., r.center().y), Vec2::splat(RADEK));
+        let mut c = ui.new_child(egui::UiBuilder::new().max_rect(k));
+        vynulovat = IkonaTl::nova(
+            Ikona::Vynulovat,
+            &jadro::tf!("Vynulovat: {nazev}", "Reset {nazev}"),
+        )
+        .barva(TEXT2)
+        .ukaz(&mut c)
+        .clicked();
+    }
+    if o.clicked() {
+        ot = !ot;
+        ui.data_mut(|d| d.insert_temp(id, ot));
+    }
+    let p = ui.painter();
+    let c = ikony::stred(Rect::from_center_size(
+        pos2(r.left() + 5., r.center().y),
+        Vec2::splat(20.),
+    ));
+    ikony::kresli(
+        p,
+        c,
+        if ot { Ikona::Dolu } else { Ikona::Vpravo },
+        if o.hovered() { TEXT } else { TEXT2 },
+    );
+    let t = text(
+        p,
+        pos2(r.left() + 18., r.center().y),
+        Align2::LEFT_CENTER,
+        nazev,
+        tucne(13.),
+        TEXT,
+    );
+    if upraveno {
+        p.circle_filled(pos2(t.right() + 9., r.center().y + 0.5), 2.5, MODRA_SVETLA);
+    }
+    ramecek_vyberu(ui, &o, r, 4);
+    o.widget_info(|| WidgetInfo::selected(Role::DisclosureTriangle, true, ot, nazev));
+    if ot {
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.;
+            obsah(ui);
+        });
+        ui.add_space(12.);
+    }
+    vynulovat
+}
+
+pub(super) fn prepinac_s_id<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    klic: &str,
+    nazev: &str,
+    hodnota: &mut T,
+    volby: &[(T, &str)],
+    w: f32,
+) -> bool {
+    let (r, _) = ui.allocate_exact_size(vec2(w, RADEK), Sense::hover());
+    let id = ui.make_persistent_id(("prepinac", klic));
+    ui.painter()
+        .rect_filled(r, CornerRadius::same(RADIUS), POLE);
+    let krok = (w - 4.) / volby.len() as f32;
+    let mut zmena = false;
+    for (k, (v, s)) in volby.iter().enumerate() {
+        let c = Rect::from_min_size(
+            pos2(r.left() + 2. + k as f32 * krok, r.top() + 2.),
+            vec2(krok, RADEK - 4.),
+        );
+        let o = ui.interact(c, id.with(k), Sense::click());
+        let vybrano = v == hodnota;
+        let pod = if vybrano {
+            PRVEK_VYBRANY
+        } else {
+            vypln(&o, Color32::TRANSPARENT, PRVEK, PRVEK_NAD)
+        };
+        let p = ui.painter();
+        p.rect_filled(c, CornerRadius::same(5), pod);
+        let barva = if !ui.is_enabled() {
+            TEXT3
+        } else if vybrano || o.hovered() {
+            TEXT
+        } else {
+            TEXT2
+        };
+        text_do(
+            p,
+            c.center(),
+            Align2::CENTER_CENTER,
+            s,
+            zaklad(),
+            barva,
+            krok - 4.,
+        );
+        ramecek_vyberu(ui, &o, c, 5);
+        let povoleno = ui.is_enabled();
+        o.widget_info(|| {
+            WidgetInfo::selected(Role::Button, povoleno, vybrano, format!("{nazev}: {s}"))
+        });
+        if o.clicked() && !vybrano {
+            *hodnota = *v;
+            zmena = true;
+        }
+    }
+    zmena
+}
+
+fn ramecek_vyberu(ui: &Ui, o: &Response, r: Rect, z: u8) {
+    if o.has_focus() {
+        ui.painter().rect_stroke(
+            r.expand(2.),
+            CornerRadius::same(z + 2),
+            Stroke::new(1.5, MODRA_SVETLA),
+            StrokeKind::Middle,
+        );
+    }
+}
+
+fn vypln(o: &Response, zaklad: Color32, nad: Color32, stisk: Color32) -> Color32 {
+    if o.is_pointer_button_down_on() {
+        stisk
+    } else if o.hovered() || o.has_focus() {
+        nad
+    } else {
+        zaklad
+    }
+}
+
+fn posuvnik_s_popisem(
+    ui: &mut Ui,
+    klic: &str,
+    nazev: &str,
+    hodnota: &mut f32,
+    rozsah: Rozsah,
+    vzorek: Option<Color32>,
+) {
+    let id = ui.make_persistent_id(("posuvnik", klic));
+    let pole = id.with("pole");
+    let psani = ui.data(|d| d.get_temp::<String>(pole).is_some());
+    posuvnik_id(ui, klic, nazev, hodnota, rozsah, vzorek);
+    if jadro::anglicky() {
+        let (id, popis) = if psani {
+            (pole, format!("{nazev}, value"))
+        } else {
+            (id.with("hodnota"), format!("Enter value for {nazev}"))
+        };
+        ui.ctx()
+            .accesskit_node_builder(id, |uzel| uzel.set_label(popis));
+    }
+}
+
+/// Dvojice tlačítek malé nabídky. Some(true) potvrzuje, Some(false) ruší.
+fn volba(ui: &mut Ui, ano: &str, povoleno: bool) -> Option<bool> {
+    ui.horizontal(|ui| {
+        let w = (ui.available_width() - ui.spacing().item_spacing.x) / 2.;
+        let zrusit = Tl::nove(jadro::t!("Zrušit", "Cancel"))
+            .sirka(w)
+            .ukaz(ui)
+            .clicked();
+        let potvrdit = Tl::hlavni(ano)
+            .sirka(w)
+            .vyska(RADEK)
+            .povoleno(povoleno)
+            .ukaz(ui)
+            .clicked();
+        if potvrdit {
+            Some(true)
+        } else {
+            zrusit.then_some(false)
+        }
+    })
+    .inner
 }
 
 #[cfg(test)]

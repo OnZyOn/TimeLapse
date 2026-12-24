@@ -1,9 +1,11 @@
 //! Společné datové typy. Nezávisí na macOS ani na rozhraní.
+pub mod jazyk;
 mod obraz;
 pub mod projekt;
 pub mod sekvence;
 pub mod upravy;
 
+pub use jazyk::{Jazyk, anglicky, jazyk, nastav_jazyk};
 pub use obraz::{JAS, Obraz};
 pub use projekt::*;
 pub use sekvence::*;
@@ -13,13 +15,13 @@ pub use upravy::*;
 pub enum Chyba {
     #[error("{0}")]
     Zprava(String),
-    #[error("Soubor {cesta} nejde načíst: {duvod}")]
+    #[error("{}", crate::tf!("Soubor {} nejde načíst: {}", "Couldn’t load {}: {}", cesta, duvod))]
     Soubor { cesta: String, duvod: String },
-    #[error("Akce byla zrušena.")]
+    #[error("{}", crate::t!("Akce byla zrušena.", "The operation was canceled."))]
     Zruseno,
-    #[error("Chyba při práci se souborem: {0}")]
+    #[error("{}", crate::tf!("Chyba při práci se souborem: {}", "File operation failed: {}", .0))]
     Io(#[from] std::io::Error),
-    #[error("Neplatný zápis projektu: {0}")]
+    #[error("{}", crate::tf!("Neplatný zápis projektu: {}", "Invalid project data: {}", .0))]
     Json(#[from] serde_json::Error),
 }
 pub type Vysledek<T> = Result<T, Chyba>;

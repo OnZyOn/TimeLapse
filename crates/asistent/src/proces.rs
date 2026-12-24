@@ -73,7 +73,13 @@ fn cti(mut r: impl Read, data: &mut Vec<u8>, zbyva: usize) -> Vysledek<bool> {
                 data.extend_from_slice(&buf[..n]);
                 nacteno += n;
             }
-            Ok(_) => return Err("Odpověď asistenta překročila 2 MB.".into()),
+            Ok(_) => {
+                return Err(jadro::t!(
+                    "Odpověď asistenta překročila 2 MB.",
+                    "The assistant response exceeded 2 MB."
+                )
+                .into());
+            }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e.into()),
@@ -100,7 +106,12 @@ fn spust(c: &mut Command, vstup: &[u8], stop: &AtomicBool, cas: Duration) -> Vys
         .stderr(Stdio::piped())
         .spawn()?;
     let vysledek = (|| {
-        let chyba = || Chyba::from("Nepodařilo se připojit k asistentovi.");
+        let chyba = || {
+            Chyba::from(jadro::t!(
+                "Nepodařilo se připojit k asistentovi.",
+                "Couldn’t connect to the assistant."
+            ))
+        };
         let dovnitr = proces.stdin.take().ok_or_else(chyba)?;
         let mut ven = proces.stdout.take().ok_or_else(chyba)?;
         let mut chyby = proces.stderr.take().ok_or_else(chyba)?;
@@ -116,7 +127,11 @@ fn spust(c: &mut Command, vstup: &[u8], stop: &AtomicBool, cas: Duration) -> Vys
                 return Err(Chyba::Zruseno);
             }
             if zacatek.elapsed() >= cas {
-                return Err("Asistent neodpověděl v časovém limitu.".into());
+                return Err(jadro::t!(
+                    "Asistent neodpověděl v časovém limitu.",
+                    "The assistant didn’t respond in time."
+                )
+                .into());
             }
             if vstup.is_empty() {
                 roura = None;
@@ -242,10 +257,20 @@ fn katalog_modelu() {
 }
 
 fn chybi(s: Sluzba) -> Chyba {
-    format!("Nástroj {} není nainstalovaný.", s.nazev()).into()
+    jadro::tf!(
+        "Nástroj {} není nainstalovaný.",
+        "{} isn’t installed.",
+        s.nazev()
+    )
+    .into()
 }
 fn neprihlasen(s: Sluzba) -> Chyba {
-    format!("Přihlaste se k předplatnému služby {}.", s.nazev()).into()
+    jadro::tf!(
+        "Přihlaste se k předplatnému služby {}.",
+        "Sign in to your {} subscription.",
+        s.nazev()
+    )
+    .into()
 }
 
 pub fn prihlas(s: Sluzba, stop: &AtomicBool) -> Vysledek<()> {
@@ -292,12 +317,21 @@ fn base64(data: &[u8]) -> String {
 fn priprav_nahledy(d: &Dotaz) -> Vysledek<Vec<Vec<u8>>> {
     use image::{ImageFormat, ImageReader, Limits, codecs::jpeg::JpegEncoder};
     if d.nahledy.len() > 8 {
-        return Err("Asistent může dostat nejvýše osm náhledů.".into());
+        return Err(jadro::t!(
+            "Asistent může dostat nejvýše osm náhledů.",
+            "The assistant can receive up to eight previews."
+        )
+        .into());
     }
     d.nahledy
         .iter()
         .map(|(i, data)| {
-            let chyba = || Chyba::from("Asistent dostal neplatný náhled.");
+            let chyba = || {
+                Chyba::from(jadro::t!(
+                    "Asistent dostal neplatný náhled.",
+                    "The assistant received an invalid preview."
+                ))
+            };
             if *i >= d.prehled.snimku || data.len() > LIMIT {
                 return Err(chyba());
             }
@@ -348,8 +382,9 @@ fn zeptej_v(
             .map(|i| prehled.krivka[i * (n - 1) / 199])
             .collect();
     }
+    let jazyk = jadro::t!("Vysvětlení piš česky.", "Write the explanation in English.");
     let prompt = format!(
-        "{POPIS}\nSchéma: {schema}\nZadání: {}\nPřehled: {}\nIndexy náhledů v pořadí: {}",
+        "{POPIS}\n{jazyk}\nSchéma: {schema}\nZadání: {}\nPřehled: {}\nIndexy náhledů v pořadí: {}",
         d.zadani,
         serde_json::to_string(&prehled)?,
         json!(d.nahledy.iter().map(|(i, _)| i).collect::<Vec<_>>())
@@ -459,7 +494,12 @@ fn zeptej_v(
         }
     } else if v.stav.success() {
         return odpoved(
-            serde_json::from_slice(&v.ven).map_err(|_| "Asistent vrátil neplatnou odpověď.")?,
+            serde_json::from_slice(&v.ven).map_err(|_| {
+                jadro::t!(
+                    "Asistent vrátil neplatnou odpověď.",
+                    "The assistant returned an invalid response."
+                )
+            })?,
             d.prehled.snimku,
         );
     }
@@ -478,7 +518,11 @@ fn chyba_odpovedi(s: Sluzba, v: &Vystup) -> Chyba {
         "rate_limit",
         "429",
     ]) {
-        "Asistent dosáhl limitu předplatného. Zkuste to později.".into()
+        jadro::t!(
+            "Asistent dosáhl limitu předplatného. Zkuste to později.",
+            "The assistant reached the subscription limit. Try again later."
+        )
+        .into()
     } else if obsahuje(&[
         "not logged in",
         "please login",
@@ -488,9 +532,17 @@ fn chyba_odpovedi(s: Sluzba, v: &Vystup) -> Chyba {
     ]) {
         neprihlasen(s)
     } else if v.stav.success() {
-        "Asistent vrátil neplatnou odpověď.".into()
+        jadro::t!(
+            "Asistent vrátil neplatnou odpověď.",
+            "The assistant returned an invalid response."
+        )
+        .into()
     } else {
-        "Asistent dotaz nedokončil.".into()
+        jadro::t!(
+            "Asistent dotaz nedokončil.",
+            "The assistant didn’t complete the request."
+        )
+        .into()
     }
 }
 

@@ -29,6 +29,7 @@ mkdir -p "$obsah/MacOS" "$obsah/Resources"
 sed "s/__VERZE__/$verze/g" balicek/Info.plist > "$obsah/Info.plist"
 plutil -lint "$obsah/Info.plist"
 cp balicek/TimeLapse.icns LICENCE-TRETICH-STRAN.md "$obsah/Resources/"
+cp -R balicek/cs.lproj balicek/en.lproj "$obsah/Resources/"
 install -m 755 "$binarka" "$obsah/MacOS/TimeLapse"
 strip -x "$obsah/MacOS/TimeLapse"
 if strings -a "$obsah/MacOS/TimeLapse" | grep -F "$HOME" >&2; then

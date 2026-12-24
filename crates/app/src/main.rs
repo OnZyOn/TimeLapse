@@ -1,8 +1,14 @@
 use eframe::{egui, egui_wgpu};
 use std::sync::Arc;
-use timelapse::{aplikace::*, nabidka, soubory::Prostredi};
+use timelapse::{
+    aplikace::*,
+    nabidka,
+    soubory::{Nastaveni, Prostredi},
+};
 
 fn main() -> eframe::Result {
+    let prostredi = Prostredi::vychozi();
+    Nastaveni::nacti(&prostredi).pouzij_jazyk();
     let k_vymene = KVymene::default();
     let k = k_vymene.clone();
     let mut wgpu = egui_wgpu::WgpuConfiguration::default();
@@ -34,7 +40,7 @@ fn main() -> eframe::Result {
         volby,
         Box::new(move |cc| {
             nabidka::vytvor(&cc.egui_ctx);
-            let mut aplikace = Aplikace::nova(cc, Prostredi::vychozi(), k);
+            let mut aplikace = Aplikace::nova(cc, prostredi, k);
             let args: Vec<_> = std::env::args_os().skip(1).collect();
             if args.iter().any(|a| a == "--po-aktualizaci") {
                 aplikace.argumenty_aktualizace = Some(args);
@@ -48,9 +54,11 @@ fn main() -> eframe::Result {
     {
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
-            .set_title("Aktualizace se nepovedla")
+            .set_title(jadro::t!("Aktualizace se nepovedla", "Update failed"))
             .set_description(e.to_string())
-            .set_buttons(rfd::MessageButtons::OkCustom("Zavřít".into()))
+            .set_buttons(rfd::MessageButtons::OkCustom(
+                jadro::t!("Zavřít", "Close").into(),
+            ))
             .show();
     }
     Ok(())

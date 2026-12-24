@@ -1,16 +1,37 @@
 //! Obrazové a video služby macOS.
 use half::f16;
-use jadro::{Chyba, Format, Metadata, Obraz, VolbyRaw, Vysledek, je_raw};
+use jadro::{Chyba, Format, Jazyk, Metadata, Obraz, VolbyRaw, Vysledek, je_raw};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr::{NonNull, null, null_mut};
 
+use std::sync::atomic::{AtomicBool, Ordering};
+type Kontrola = extern "C" fn(*const c_void) -> bool;
+extern "C" fn zruseno(stop: *const c_void) -> bool {
+    // Swift kontroluje příznak jen během synchronního volání.
+    unsafe { &*stop.cast::<AtomicBool>() }.load(Ordering::Relaxed)
+}
+#[test]
+fn kontrola_zruseni() {
+    let stop = AtomicBool::new(false);
+    let p = (&raw const stop).cast();
+    assert!(!zruseno(p));
+    stop.store(true, Ordering::Relaxed);
+    assert!(zruseno(p));
+}
 type Text = *mut c_char;
 type Alokuj = extern "C" fn(*mut c_void, u32, u32) -> *mut c_void;
 pub type SnimekVidea = (u32, u32, Vec<[u8; 4]>);
 
+pub fn uvolni() {
+    unsafe { tl_uvolni() }
+}
+
 unsafe extern "C" {
+    fn tl_uvolni();
+    fn tl_jazyk(anglicky: bool);
+    fn tl_system_cesky() -> bool;
     fn tl_meta(c: *const c_char, rozmery: *mut u32, cisla: *mut f64, texty: *mut Text) -> Text;
     fn tl_dekoder(c: *const c_char, verze: *mut Text, hodnoty: *mut f32) -> Text;
     fn tl_nahled(c: *const c_char, max: u32, stav: *mut c_void, alokuj: Alokuj) -> Text;
@@ -35,15 +56,39 @@ unsafe extern "C" {
         kvalita: u8,
         stav: *mut *mut c_void,
     ) -> Text;
-    fn tl_pridej(stav: *mut c_void, rgba: *const u16) -> Text;
-    fn tl_dokonci(stav: *mut c_void) -> Text;
+    fn tl_pridej(
+        stav: *mut c_void,
+        rgba: *const u16,
+        stop: *const c_void,
+        kontrola: Kontrola,
+    ) -> Text;
+    fn tl_dokonci(stav: *mut c_void, stop: *const c_void, kontrola: Kontrola) -> Text;
     fn tl_zrus(stav: *mut c_void);
     fn tl_info(c: *const c_char, cisla: *mut u32, fps: *mut f64, kodek: *mut u32) -> Text;
     fn tl_snimek(c: *const c_char, index: u32, stav: *mut c_void, alokuj: Alokuj) -> Text;
 }
 
+/// Jazyk zpráv, které vznikají ve Swiftu.
+pub fn nastav_jazyk(j: Jazyk) {
+    unsafe { tl_jazyk(j == Jazyk::Anglictina) }
+}
+/// Čeština pro češtinu a slovenštinu, jinak angličtina.
+pub fn jazyk_systemu() -> Jazyk {
+    if unsafe { tl_system_cesky() } {
+        Jazyk::Cestina
+    } else {
+        Jazyk::Anglictina
+    }
+}
+
 fn retezec(s: &[u8]) -> Vysledek<CString> {
-    CString::new(s).map_err(|_| "Cesta nebo název obsahuje nulový znak.".into())
+    CString::new(s).map_err(|_| {
+        jadro::t!(
+            "Cesta nebo název obsahuje nulový znak.",
+            "The path or name contains a null character."
+        )
+        .into()
+    })
 }
 
 fn cesta(c: &Path) -> Vysledek<CString> {
@@ -148,7 +193,7 @@ fn pocet(w: u32, h: u32) -> Vysledek<usize> {
     (w as usize)
         .checked_mul(h as usize)
         .filter(|&n| n > 0 && n <= isize::MAX as usize / 8)
-        .ok_or_else(|| "Neplatné rozměry obrazu.".into())
+        .ok_or_else(|| jadro::t!("Neplatné rozměry obrazu.", "Invalid image dimensions.").into())
 }
 
 extern "C" fn alokuj<T: Copy + Default>(stav: *mut c_void, w: u32, h: u32) -> *mut c_void {
@@ -190,7 +235,11 @@ pub fn nacti(c: &Path, max_strana: Option<u32>, raw: Option<&VolbyRaw>) -> Vysle
 
 fn over_data(n: usize, rgba: &[[u16; 4]]) -> Vysledek<()> {
     if rgba.len() != n {
-        return Err("Počet pixelů nesouhlasí s rozměry obrazu.".into());
+        return Err(jadro::t!(
+            "Počet pixelů nesouhlasí s rozměry obrazu.",
+            "The pixel count doesn’t match the image dimensions."
+        )
+        .into());
     }
     Ok(())
 }
@@ -242,7 +291,10 @@ unsafe impl Send for Video {}
 impl Video {
     pub fn novy(c: &Path, format: Format, w: u32, h: u32, fps: u32, kvalita: u8) -> Vysledek<Self> {
         let n = pocet(w, h)?;
-        let druh = druh(format).ok_or("Tento formát není video.")?;
+        let druh = druh(format).ok_or(jadro::t!(
+            "Tento formát není video.",
+            "This isn’t a video format."
+        ))?;
         let adresa = cesta(c)?;
         let mut stav = null_mut();
         vysledek(unsafe {
@@ -256,17 +308,35 @@ impl Video {
                 &mut stav,
             )
         })?;
-        let stav = NonNull::new(stav).ok_or("Zapisovač videa se nepodařilo otevřít.")?;
+        let stav = NonNull::new(stav).ok_or(jadro::t!(
+            "Zapisovač videa se nepodařilo otevřít.",
+            "Couldn’t open the video writer."
+        ))?;
         Ok(Self { stav, pocet: n })
     }
 
     pub fn pridej(&mut self, rgba: &[[u16; 4]]) -> Vysledek<()> {
+        self.pridej_se_stop(rgba, &AtomicBool::new(false))
+    }
+    pub fn pridej_se_stop(&mut self, rgba: &[[u16; 4]], stop: &AtomicBool) -> Vysledek<()> {
         over_data(self.pocet, rgba)?;
-        vysledek(unsafe { tl_pridej(self.stav.as_ptr(), rgba.as_ptr().cast()) })
+        vysledek(unsafe {
+            tl_pridej(
+                self.stav.as_ptr(),
+                rgba.as_ptr().cast(),
+                std::ptr::from_ref(stop).cast(),
+                zruseno,
+            )
+        })
     }
 
     pub fn dokonci(self) -> Vysledek<()> {
-        vysledek(unsafe { tl_dokonci(self.stav.as_ptr()) })
+        self.dokonci_se_stop(&AtomicBool::new(false))
+    }
+    pub fn dokonci_se_stop(self, stop: &AtomicBool) -> Vysledek<()> {
+        vysledek(unsafe {
+            tl_dokonci(self.stav.as_ptr(), std::ptr::from_ref(stop).cast(), zruseno)
+        })
     }
 }
 
@@ -318,4 +388,55 @@ pub fn snimek_videa(c: &Path, index: u32) -> Vysledek<SnimekVidea> {
         c,
     )?;
     Ok(vystup)
+}
+
+unsafe extern "C" {
+    fn tl_cinnost_zacni() -> NonNull<c_void>;
+    fn tl_cinnost_ukonci(cinnost: NonNull<c_void>);
+}
+
+#[must_use]
+pub struct Cinnost(NonNull<c_void>);
+
+pub fn zacni_cinnost() -> Cinnost {
+    Cinnost(unsafe { tl_cinnost_zacni() })
+}
+
+// Počítání odkazů i ukončení činnosti ve Foundation smí běžet z libovolného vlákna.
+unsafe impl Send for Cinnost {}
+unsafe impl Sync for Cinnost {}
+
+impl Drop for Cinnost {
+    fn drop(&mut self) {
+        unsafe { tl_cinnost_ukonci(self.0) }
+    }
+}
+
+#[test]
+fn kontrola_jpeg() {
+    unsafe extern "C" {
+        fn tl_test_jpeg(c: *const c_char, cely: bool) -> bool;
+    }
+    let f = tempfile::NamedTempFile::new().unwrap();
+    let c = cesta(f.path()).unwrap();
+    let over = |cely| unsafe { tl_test_jpeg(c.as_ptr(), cely) };
+    let mut b = vec![255, 216, 255, 218, 0, 2];
+    b.resize(8192, 0);
+    std::fs::write(f.path(), &b).unwrap();
+    assert!(!over(false) && !over(true));
+    b.extend([255, 217, 0]);
+    std::fs::write(f.path(), &b).unwrap();
+    assert!(over(false) && over(true));
+    b[4] = 255;
+    std::fs::write(f.path(), &b).unwrap();
+    assert!(over(false) && !over(true));
+}
+
+#[test]
+fn uvolneni_bez_kontextu() {
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(uvolni);
+        }
+    });
 }

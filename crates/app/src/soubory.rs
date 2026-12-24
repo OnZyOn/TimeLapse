@@ -1,5 +1,5 @@
 //! Nastavení aplikace, nedávné projekty, rozpracované projekty a doplněk projektu.
-use jadro::{Fotka, Projekt};
+use jadro::{Fotka, Jazyk, Projekt};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -44,6 +44,8 @@ pub struct Nastaveni {
     pub souhlas: bool,
     pub kontrolovat: bool,
     pub slozka_exportu: Option<PathBuf>,
+    /// `None` znamená jazyk podle macOS.
+    pub jazyk: Option<Jazyk>,
 }
 impl Default for Nastaveni {
     fn default() -> Self {
@@ -55,10 +57,17 @@ impl Default for Nastaveni {
             souhlas: false,
             kontrolovat: true,
             slozka_exportu: None,
+            jazyk: None,
         }
     }
 }
 impl Nastaveni {
+    /// Přepne jazyk textů, chyb i nabídky. Bez volby platí jazyk systému.
+    pub fn pouzij_jazyk(&self) {
+        let j = self.jazyk.unwrap_or_else(apple::jazyk_systemu);
+        jadro::nastav_jazyk(j);
+        apple::nastav_jazyk(j);
+    }
     pub fn nacti(p: &Prostredi) -> Self {
         std::fs::read(p.data.join("nastaveni.json"))
             .ok()
@@ -97,6 +106,7 @@ pub const BOK: &str = "rozhrani.json";
 pub struct Bok {
     /// Otisk úprav při posledním odstranění blikání.
     pub otisk: Option<u64>,
+    pub vynechane_pri_behu: Option<Vec<usize>>,
     pub rms_pred: Option<f64>,
     pub rms_po: Option<f64>,
     pub pruchody: u8,
@@ -105,6 +115,27 @@ pub struct Bok {
     pub snimek: usize,
 }
 impl Bok {
+    pub fn vynechane(p: &Projekt) -> Vec<usize> {
+        p.snimky
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.vynechan.then_some(i))
+            .collect()
+    }
+    pub fn dopln_vynechane(&mut self, p: &Projekt) {
+        // Starší projekty znají jen výběr při uložení.
+        if self.otisk.is_some() {
+            self.vynechane_pri_behu
+                .get_or_insert_with(|| Self::vynechane(p));
+        }
+    }
+    pub fn pokryva(&self, p: &Projekt) -> bool {
+        self.vynechane_pri_behu
+            .iter()
+            .flatten()
+            .all(|&i| p.snimky.get(i).is_some_and(|s| s.vynechan))
+    }
+
     pub fn nacti(slozka: &Path) -> Self {
         std::fs::read(slozka.join(BOK))
             .ok()
@@ -149,7 +180,11 @@ pub fn bezpecny_nazev(s: &str) -> String {
         })
         .collect();
     let s = s.trim().trim_start_matches('.').to_owned();
-    if s.is_empty() { "Časosběr".into() } else { s }
+    if s.is_empty() {
+        jadro::t!("Časosběr", "Timelapse").into()
+    } else {
+        s
+    }
 }
 /// Cesta, která ještě neexistuje: „Západ.mp4“, „Západ 2.mp4“ a tak dál.
 pub fn volna_cesta(slozka: &Path, nazev: &str, pripona: Option<&str>) -> PathBuf {
@@ -196,26 +231,98 @@ pub fn opustene(p: &Prostredi) -> Vec<Nedavny> {
 pub fn pred(cas: u64) -> String {
     let s = ted().saturating_sub(cas);
     match s {
-        0..60 => "před chvílí".into(),
+        0..60 => jadro::t!("před chvílí", "just now").into(),
         60..3600 => {
             let m = s / 60;
             if m == 1 {
-                "před minutou".into()
+                jadro::t!("před minutou", "1 minute ago").into()
             } else {
-                format!("před {m} minutami")
+                jadro::tf!("před {m} minutami", "{m} minutes ago")
             }
         }
         3600..86400 => {
             let h = s / 3600;
             if h == 1 {
-                "před hodinou".into()
+                jadro::t!("před hodinou", "1 hour ago").into()
             } else {
-                format!("před {h} hodinami")
+                jadro::tf!("před {h} hodinami", "{h} hours ago")
             }
         }
-        86400..172800 => "včera".into(),
-        _ => format!("před {} dny", crate::vzhled::cislo((s / 86400) as f64, 0)),
+        86400..172800 => jadro::t!("včera", "yesterday").into(),
+        _ => jadro::tf!(
+            "před {} dny",
+            "{} days ago",
+            crate::vzhled::cislo((s / 86400) as f64, 0)
+        ),
     }
+}
+
+pub(crate) type VysledekVzhledu = jadro::Vysledek<(Vec<(String, jadro::Upravy)>, bool)>;
+
+pub fn nazev_vzhledu(nazev: &str) -> String {
+    let nazev = nazev.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    bezpecny_nazev(&nazev.replace(['\\', '<', '>', '"', '|', '?', '*'], "-"))
+}
+
+pub fn nacti_vzhledy(data: &Path) -> Vec<(String, jadro::Upravy)> {
+    let mut vzhledy: Vec<_> = std::fs::read_dir(data.join("vzhledy"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|z| {
+            if !z.file_type().ok()?.is_file() {
+                return None;
+            }
+            let cesta = z.path();
+            let nazev = cesta.file_stem()?.to_str()?;
+            if cesta.extension()?.to_str()? != "json" || nazev_vzhledu(nazev) != nazev {
+                return None;
+            }
+            let soubor = std::fs::File::open(&cesta).ok()?;
+            use std::io::Read;
+            let mut obsah = Vec::new();
+            soubor.take(16_385).read_to_end(&mut obsah).ok()?;
+            if obsah.len() > 16_384 {
+                return None;
+            }
+            let mut u: jadro::Upravy = serde_json::from_slice(&obsah).ok()?;
+            u.omez();
+            Some((nazev.to_owned(), u))
+        })
+        .collect();
+    vzhledy.sort_by(|a, b| a.0.cmp(&b.0));
+    vzhledy
+}
+
+/// Vrací false, pokud již existuje soubor a nahrazení nebylo potvrzeno.
+pub fn uloz_vzhled(
+    data: &Path,
+    nazev: &str,
+    u: &jadro::Upravy,
+    nahradit: bool,
+) -> jadro::Vysledek<bool> {
+    let slozka = data.join("vzhledy");
+    std::fs::create_dir_all(&slozka)?;
+    let cesta = slozka.join(format!("{}.json", nazev_vzhledu(nazev)));
+    let mut docasny = tempfile::NamedTempFile::new_in(&slozka)?;
+    serde_json::to_writer(docasny.as_file_mut(), u)?;
+    if nahradit {
+        docasny.persist(cesta).map_err(|e| e.error)?;
+    } else if let Err(e) = docasny.persist_noclobber(cesta) {
+        if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+            return Ok(false);
+        }
+        return Err(e.error.into());
+    }
+    Ok(true)
+}
+
+pub fn smaz_vzhled(data: &Path, nazev: &str) -> jadro::Vysledek<()> {
+    std::fs::remove_file(
+        data.join("vzhledy")
+            .join(format!("{}.json", nazev_vzhledu(nazev))),
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -235,5 +342,25 @@ mod tests {
         );
         assert_eq!(bezpecny_nazev(" a/b:c "), "a-b-c");
         assert_eq!(bezpecny_nazev(""), "Časosběr");
+    }
+
+    #[test]
+    fn oprava_vraceny_snimek() {
+        let f = Fotka {
+            cesta: "a.jpg".into(),
+            meta: Default::default(),
+        };
+        let mut p = Projekt::novy("test", jadro::seskup(vec![f; 3], 1).0);
+        p.snimky[1].vynechan = true;
+        let mut bok: Bok = serde_json::from_str(r#"{"otisk":42}"#).unwrap();
+        bok.dopln_vynechane(&p);
+        p.snimky[2].vynechan = true;
+        assert!(bok.pokryva(&p));
+        let mut bok: Bok = serde_json::from_slice(&serde_json::to_vec(&bok).unwrap()).unwrap();
+        bok.dopln_vynechane(&p);
+        p.snimky[2].vynechan = false;
+        assert!(bok.pokryva(&p));
+        p.snimky[1].vynechan = false;
+        assert!(!bok.pokryva(&p));
     }
 }

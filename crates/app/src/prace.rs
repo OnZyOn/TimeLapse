@@ -56,7 +56,11 @@ impl Potvrzeni {
     pub fn hotovo(&self) -> Option<Result<(), String>> {
         match self.rx.try_recv() {
             Ok(v) => Some(v),
-            Err(TryRecvError::Disconnected) => Some(Err("Ukládání bylo přerušeno.".into())),
+            Err(TryRecvError::Disconnected) => Some(Err(jadro::t!(
+                "Ukládání bylo přerušeno.",
+                "Saving was interrupted."
+            )
+            .into())),
             Err(TryRecvError::Empty) => None,
         }
     }
@@ -69,8 +73,14 @@ impl Potvrzeni {
         use std::sync::mpsc::RecvTimeoutError;
         match self.rx.recv_timeout(limit) {
             Ok(v) => v,
-            Err(RecvTimeoutError::Timeout) => Err("Disk do pěti sekund nepotvrdil zápis.".into()),
-            Err(RecvTimeoutError::Disconnected) => Err("Ukládání bylo přerušeno.".into()),
+            Err(RecvTimeoutError::Timeout) => Err(jadro::t!(
+                "Disk do pěti sekund nepotvrdil zápis.",
+                "The write didn’t finish within five seconds."
+            )
+            .into()),
+            Err(RecvTimeoutError::Disconnected) => {
+                Err(jadro::t!("Ukládání bylo přerušeno.", "Saving was interrupted.").into())
+            }
         }
     }
 }

@@ -1,0 +1,7 @@
+"NSDesktopFolderUsageDescription" = "TimeLapse needs access to photos and projects on your Desktop.";
+"NSDocumentsFolderUsageDescription" = "TimeLapse needs access to photos and projects in your Documents folder.";
+"NSDownloadsFolderUsageDescription" = "TimeLapse needs access to photos and projects in your Downloads folder.";
+"NSNetworkVolumesUsageDescription" = "TimeLapse needs access to photos and projects on network volumes.";
+"NSRemovableVolumesUsageDescription" = "TimeLapse needs access to photos and projects on removable volumes.";
+"Projekt TimeLapse" = "TimeLapse project";
+"Složka nebo fotografie" = "Folder or photo";

@@ -14,43 +14,105 @@ pub struct Stav {
     pub nazev: Option<String>,
     cil: Option<PathBuf>,
     hotovo: Option<PathBuf>,
+    nahrady: Vec<usize>,
+    jen_usek: bool,
 }
 impl Stav {
-    pub fn hotovo(&mut self, c: PathBuf) {
+    pub fn hotovo(&mut self, c: PathBuf, nahrady: Vec<usize>) {
         if self.cil.as_deref() == Some(&c) {
             self.hotovo = Some(c);
+            self.nahrady = nahrady;
             self.cil = None;
         }
     }
 }
 
-pub const FORMATY: [(Format, &str, &str); 5] = [
-    (Format::H264, "H.264", "Přehraje ho každé zařízení i web."),
-    (
-        Format::Hevc10,
-        "HEVC 10 bitů",
-        "Menší soubor a jemnější přechody na obloze.",
-    ),
-    (
-        Format::ProRes422Hq,
-        "ProRes 422 HQ",
-        "Velký soubor pro další střih.",
-    ),
-    (Format::Jpg, "Sekvence JPG", "Složka s jednotlivými snímky."),
-    (
-        Format::Tiff16,
-        "Sekvence TIFF 16 bitů",
-        "Složka snímků v nejvyšší kvalitě.",
-    ),
-];
+fn souhrn(nahrady: &[usize]) -> String {
+    let n = nahrady.len();
+    let mut seznam = nahrady
+        .iter()
+        .take(6)
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if n > 6 {
+        seznam.push_str(", …");
+    }
+    jadro::tf!(
+        "Nahrazené snímky: {n} ({seznam})",
+        "Replaced frames: {n} ({seznam})"
+    )
+}
+#[test]
+fn kratky_souhrn() {
+    assert!(souhrn(&[12, 40, 41]).ends_with("3 (12, 40, 41)"));
+    assert!(souhrn(&[1, 2, 3, 4, 5, 6, 7]).ends_with("7 (1, 2, 3, 4, 5, 6, …)"));
+}
+
+fn formaty() -> [(Format, &'static str, &'static str); 5] {
+    [
+        (
+            Format::H264,
+            "H.264",
+            jadro::t!(
+                "Přehraje ho každé zařízení i web.",
+                "Plays on any device and on the web."
+            ),
+        ),
+        (
+            Format::Hevc10,
+            jadro::t!("HEVC 10 bitů", "10-bit HEVC"),
+            jadro::t!(
+                "Menší soubor a jemnější přechody na obloze.",
+                "Smaller files and smoother gradients in the sky."
+            ),
+        ),
+        (
+            Format::ProRes422Hq,
+            "ProRes 422 HQ",
+            jadro::t!(
+                "Velký soubor pro další střih.",
+                "Large file for further editing."
+            ),
+        ),
+        (
+            Format::Jpg,
+            jadro::t!("Sekvence JPG", "JPG sequence"),
+            jadro::t!(
+                "Složka s jednotlivými snímky.",
+                "Folder of individual frames."
+            ),
+        ),
+        (
+            Format::Tiff16,
+            jadro::t!("Sekvence TIFF 16 bitů", "16-bit TIFF sequence"),
+            jadro::t!(
+                "Složka snímků v nejvyšší kvalitě.",
+                "Folder of full-quality frames."
+            ),
+        ),
+    ]
+}
 pub const ROZLISENI: [(Rozliseni, &str); 4] = [
     (Rozliseni::FullHd, "Full HD"),
     (Rozliseni::K4, "4K"),
     (Rozliseni::K8, "8K"),
     (Rozliseni::Puvodni, "Původní"),
 ];
+pub fn rozliseni() -> [(Rozliseni, &'static str); 4] {
+    ROZLISENI.map(|(r, s)| {
+        (
+            r,
+            if r == Rozliseni::Puvodni {
+                jadro::t!(s, "Original")
+            } else {
+                s
+            },
+        )
+    })
+}
 pub fn nazev_formatu(f: Format) -> &'static str {
-    FORMATY.iter().find(|x| x.0 == f).map_or("", |x| x.1)
+    formaty().iter().find(|x| x.0 == f).map_or("", |x| x.1)
 }
 fn pripona(f: Format) -> Option<&'static str> {
     match f {
@@ -59,7 +121,12 @@ fn pripona(f: Format) -> Option<&'static str> {
         Format::Jpg | Format::Tiff16 => None,
     }
 }
-pub(crate) const CEKA_NA_EXPORT: &str = "Snímek můžete uložit, až skončí probíhající export.";
+pub fn ceka_na_export() -> &'static str {
+    jadro::t!(
+        "Snímek můžete uložit, až skončí probíhající export.",
+        "You can save this frame when the current export finishes."
+    )
+}
 
 fn nazev_exportu(s: &str, format: Format) -> String {
     let s = s.replace(['/', '\\', ':'], "");
@@ -68,7 +135,11 @@ fn nazev_exportu(s: &str, format: Format) -> String {
         (Some((jmeno, koncovka)), Some(p)) if koncovka.eq_ignore_ascii_case(p) => jmeno,
         _ => s,
     };
-    bezpecny_nazev(zaklad)
+    if jadro::anglicky() && zaklad.trim().trim_start_matches('.').is_empty() {
+        "Timelapse".into()
+    } else {
+        bezpecny_nazev(zaklad)
+    }
 }
 
 pub fn ukaz_ve_finderu(p: &Path) {
@@ -93,6 +164,26 @@ fn odhad(n: &NastaveniExportu, w: u32, h: u32, snimku: usize) -> u64 {
     (na_snimek * snimku as f64) as u64
 }
 
+fn ukazka(p: &Projekt, od: usize, fps: u32) -> std::ops::Range<usize> {
+    let konec = (od..p.snimky.len())
+        .filter(|&i| !p.snimky[i].vynechan)
+        .take(5 * fps.max(1) as usize)
+        .last()
+        .map_or(od, |i| i + 1);
+    od..konec
+}
+#[test]
+fn pet_sekund() {
+    let f = Fotka {
+        cesta: "a.jpg".into(),
+        meta: Default::default(),
+    };
+    let mut p = Projekt::novy("test", seskup(vec![f; 200], 1).0);
+    p.snimky[12].vynechan = true;
+    assert_eq!(ukazka(&p, 10, 24), 10..131);
+    assert_eq!(ukazka(&p, 190, 30), 190..200);
+}
+
 impl Aplikace {
     pub fn slozka_exportu(&self) -> PathBuf {
         self.nastaveni
@@ -107,10 +198,13 @@ impl Aplikace {
     }
     fn cil_exportu(&self) -> Option<PathBuf> {
         let p = self.projekt()?;
-        let nazev = nazev_exportu(
+        let mut nazev = nazev_exportu(
             self.panel.export.nazev.as_deref().unwrap_or(&p.nazev),
             p.export.format,
         );
+        if self.panel.export.jen_usek {
+            nazev.push_str(jadro::t!(" – ukázka", " – sample"));
+        }
         Some(volna_cesta(
             &self.slozka_exportu(),
             &nazev,
@@ -124,7 +218,13 @@ impl Aplikace {
         self.panel.export.hotovo = None;
         self.panel.export.cil = Some(c.clone());
         self.pohled.hraje = None;
-        self.stroj.exportuj(c);
+        let usek = self.projekt().and_then(|p| {
+            self.panel
+                .export
+                .jen_usek
+                .then(|| ukazka(p, self.pohled.snimek, p.export.fps))
+        });
+        self.stroj.exportuj(c, usek);
     }
     pub fn uloz_tento_snimek(&mut self) {
         if self.uloha(Uloha::Export).is_some() {
@@ -134,14 +234,30 @@ impl Aplikace {
         let i = self.pohled.snimek;
         let f = &p.snimky[i].hlavni().cesta;
         if let Some(c) = rfd::FileDialog::new()
-            .set_title("Uložit snímek")
+            .set_title(jadro::t!("Uložit snímek", "Save frame"))
             .set_directory(self.slozka_exportu())
-            .set_file_name(format!("{} upravený.jpg", nazev_slozky(f)))
-            .add_filter("Obrázek JPG nebo TIFF", &["jpg", "tiff"])
+            .set_file_name(jadro::tf!(
+                "{} upravený.jpg",
+                "{} edited.jpg",
+                nazev_slozky(f)
+            ))
+            .add_filter(
+                jadro::t!("Obrázek JPG nebo TIFF", "JPG or TIFF image"),
+                &["jpg", "tiff"],
+            )
             .save_file()
         {
             self.synchronizuj();
-            self.stroj.uloz_snimek(i, c);
+            let zbytek = self
+                .otevreny
+                .as_ref()
+                .unwrap()
+                .bok
+                .zbytek
+                .iter()
+                .map(|f| f.cesta.clone())
+                .collect();
+            self.stroj.uloz_snimek_se_zbytkem(i, c, zbytek);
         }
     }
 
@@ -149,25 +265,49 @@ impl Aplikace {
         let Some(p) = self.projekt() else { return };
         let mut e = p.export.clone();
         let pred = e.clone();
-        let snimku = p.snimky.iter().filter(|s| !s.vynechan).count();
+
         let bezi = self.uloha(Uloha::Export).is_some();
 
-        if self.prubeh_ui(ui, Uloha::Export, "Zrušit export") {
+        if self.prubeh_ui(
+            ui,
+            Uloha::Export,
+            jadro::t!("Zrušit export", "Cancel export"),
+        ) {
             delitko(ui);
         } else if let Some(c) = self.panel.export.hotovo.clone() {
             zprava(
                 ui,
                 Ikona::Hotovo,
                 HOTOVO,
-                &format!("Export je hotový: {}", nazev_souboru(&c)),
+                &jadro::tf!(
+                    "Export je hotový: {}",
+                    "Export complete: {}",
+                    nazev_souboru(&c)
+                ),
             );
+            if !self.panel.export.nahrady.is_empty() {
+                zprava(
+                    ui,
+                    Ikona::Varovani,
+                    VAROVANI,
+                    &souhrn(&self.panel.export.nahrady),
+                );
+            }
             ui.add_space(8.);
             ui.horizontal(|ui| {
                 let w = (ui.available_width() - 8.) / 2.;
-                if Tl::nove("Ukázat ve Finderu").sirka(w).ukaz(ui).clicked() {
+                if Tl::nove(jadro::t!("Ukázat ve Finderu", "Show in Finder"))
+                    .sirka(w)
+                    .ukaz(ui)
+                    .clicked()
+                {
                     ukaz_ve_finderu(&c);
                 }
-                if Tl::nove("Otevřít").sirka(w).ukaz(ui).clicked() {
+                if Tl::nove(jadro::t!("Otevřít", "Open"))
+                    .sirka(w)
+                    .ukaz(ui)
+                    .clicked()
+                {
                     otevri(&c);
                 }
             });
@@ -178,11 +318,15 @@ impl Aplikace {
                     .projekt()
                     .is_some_and(|p| p.deflicker.zapnuto && p.snimky.len() > 1) =>
                 {
-                    Some("Blikání zatím není odstraněné. Spustíte ho v kroku Deflicker.")
+                    Some(jadro::t!(
+                        "Blikání zatím není odstraněné. Spustíte ho v kroku Deflicker.",
+                        "Flicker hasn’t been removed yet. You can do that in the Deflicker step."
+                    ))
                 }
-                Some(false) => Some(
+                Some(false) => Some(jadro::t!(
                     "Úpravy se po odstranění blikání změnily. V kroku Deflicker ho spusťte znovu.",
-                ),
+                    "Edits changed after flicker removal. Run Deflicker again."
+                )),
                 _ => None,
             };
             if let Some(s) = s {
@@ -197,13 +341,15 @@ impl Aplikace {
             let zakaz = |e: &NastaveniExportu| {
                 let (w, h) = rozmery(e)?;
                 (self.umi.umi(&self.ctx, e.format, w, h) == Some(false)).then(|| {
-                    format!(
+                    jadro::tf!(
                         "Kodér v tomto Macu neumí {} v rozlišení {w} × {h}.",
+                        "This Mac can’t encode {} at {w} × {h}.",
                         nazev_formatu(e.format)
                     )
                 })
             };
-            let volby: Vec<_> = FORMATY
+            let formaty = formaty();
+            let volby: Vec<_> = formaty
                 .iter()
                 .map(|(f, s, _)| {
                     (
@@ -215,10 +361,16 @@ impl Aplikace {
                     )
                 })
                 .collect();
-            if let Some(k) = radek_vyber(ui, "Formát", nazev_formatu(e.format), &volby) {
-                e.format = FORMATY[k].0;
+            if let Some(k) = radek_vyber(
+                ui,
+                jadro::t!("Formát", "Format"),
+                nazev_formatu(e.format),
+                &volby,
+            ) {
+                e.format = formaty[k].0;
             }
-            let volby: Vec<_> = ROZLISENI
+            let rozliseni = rozliseni();
+            let volby: Vec<_> = rozliseni
                 .iter()
                 .map(|(r, s)| {
                     let q = NastaveniExportu {
@@ -230,12 +382,17 @@ impl Aplikace {
                     (s, zakaz(&q))
                 })
                 .collect();
-            let k = ROZLISENI
+            let k = rozliseni
                 .iter()
                 .position(|x| x.0 == e.rozliseni)
                 .unwrap_or(0);
-            if let Some(k) = radek_vyber(ui, "Rozlišení", &volby[k].0, &volby) {
-                e.rozliseni = ROZLISENI[k].0;
+            if let Some(k) = radek_vyber(
+                ui,
+                jadro::t!("Rozlišení", "Resolution"),
+                &volby[k].0,
+                &volby,
+            ) {
+                e.rozliseni = rozliseni[k].0;
             }
             if let Some(d) = zakaz(&e) {
                 ui.add_space(4.);
@@ -246,13 +403,18 @@ impl Aplikace {
             let video = pripona(e.format).is_some();
             let volby: Vec<_> = FPS
                 .iter()
-                .map(|f| (format!("{f} snímků za sekundu"), None))
+                .map(|f| {
+                    (
+                        jadro::tf!("{f} snímků za sekundu", "{f} frames per second"),
+                        None,
+                    )
+                })
                 .collect();
             let rychlost = ui.add_enabled_ui(video, |ui| {
                 radek_vyber(
                     ui,
-                    "Rychlost",
-                    &format!("{} snímků za sekundu", e.fps),
+                    jadro::t!("Rychlost", "Frame rate"),
+                    &jadro::tf!("{} snímků za sekundu", "{} frames per second", e.fps),
                     &volby,
                 )
             });
@@ -263,59 +425,102 @@ impl Aplikace {
                 !matches!(e.format, Format::ProRes422Hq | Format::Tiff16),
                 |ui| {
                     let mut q = e.kvalita as f32;
-                    if posuvnik(
+                    if posuvnik_id(
                         ui,
                         "Kvalita",
+                        jadro::t!("Kvalita", "Quality"),
                         &mut q,
                         Rozsah {
                             od: 1.,
                             vychozi: 85.,
-                            jednotka: "\u{a0}%",
+                            jednotka: jadro::t!("\u{a0}%", "%"),
                             ..Rozsah::KLADNY
                         },
+                        None,
                     ) {
                         e.kvalita = q as u8;
                     }
                 },
             );
             let mut r = e.rozmazani as f32;
-            if posuvnik(
+            if posuvnik_id(
                 ui,
                 "Rozmazání",
+                jadro::t!("Rozmazání", "Motion blur"),
                 &mut r,
                 Rozsah {
                     od: 1.,
                     do_: 9.,
                     vychozi: 1.,
-                    jednotka: "\u{a0}sn.",
+                    jednotka: jadro::t!("\u{a0}sn.", "\u{a0}f"),
                     ..Rozsah::KLADNY
                 },
+                None,
             ) {
                 e.rozmazani = r as u8;
             }
-            let popis = FORMATY.iter().find(|x| x.0 == e.format).map_or("", |x| x.2);
+            let popis = formaty.iter().find(|x| x.0 == e.format).map_or("", |x| x.2);
             odstavec(
                 ui,
                 if e.rozmazani > 1 {
-                    format!("{popis} Každý snímek se prolne s okolními, pohyb bude měkčí.")
+                    jadro::tf!(
+                        "{popis} Každý snímek se prolne s okolními, pohyb bude měkčí.",
+                        "{popis} Blends neighboring frames for smoother motion."
+                    )
                 } else {
                     popis.to_owned()
                 },
             );
 
             delitko(ui);
-            nadpis(ui, "Výsledek");
+            nadpis(ui, jadro::t!("Výsledek", "Output"));
+            ui.push_id("jen_usek", |ui| {
+                vypinac(
+                    ui,
+                    jadro::t!("Jen úsek", "Segment only"),
+                    &mut self.panel.export.jen_usek,
+                )
+            });
+            if self.panel.export.jen_usek {
+                odstavec(
+                    ui,
+                    jadro::t!(
+                        "Až 5 sekund od aktuálního snímku.",
+                        "Up to 5 seconds from the current frame."
+                    )
+                    .to_owned(),
+                );
+            }
+            let p = self.projekt().unwrap();
+            let rozsah = if self.panel.export.jen_usek {
+                ukazka(p, self.pohled.snimek, e.fps)
+            } else {
+                0..p.snimky.len()
+            };
+            let snimku = rozsah.filter(|&i| !p.snimky[i].vynechan).count();
             if let Some((w, h)) = self.stroj.rozmery_exportu(&e) {
-                udaj(ui, "Rozměry", &format!("{w} × {h}"));
-                udaj(ui, "Snímků", &cislo(snimku as f64, 0));
+                udaj(
+                    ui,
+                    jadro::t!("Rozměry", "Dimensions"),
+                    &format!("{w} × {h}"),
+                );
+                udaj(ui, jadro::t!("Snímků", "Frames"), &cislo(snimku as f64, 0));
                 if video {
-                    udaj(ui, "Délka", &trvani(snimku as f64 / e.fps.max(1) as f64));
+                    udaj(
+                        ui,
+                        jadro::t!("Délka", "Duration"),
+                        &trvani(snimku as f64 / e.fps.max(1) as f64),
+                    );
                 }
-                udaj(ui, "Velikost asi", &velikost(odhad(&e, w, h, snimku)));
+                udaj(
+                    ui,
+                    jadro::t!("Velikost asi", "Est. size"),
+                    &velikost(odhad(&e, w, h, snimku)),
+                );
             }
 
             delitko(ui);
-            nadpis(ui, "Umístění");
+            nadpis(ui, jadro::t!("Umístění", "Location"));
             let mut nazev = self
                 .panel
                 .export
@@ -323,7 +528,15 @@ impl Aplikace {
                 .clone()
                 .or_else(|| self.projekt().map(|p| p.nazev.clone()))
                 .unwrap_or_default();
-            if pole(ui, "Název výsledku", &mut nazev, "Název", 1).changed() {
+            if pole(
+                ui,
+                jadro::t!("Název výsledku", "Output name"),
+                &mut nazev,
+                jadro::t!("Název", "Name"),
+                1,
+            )
+            .changed()
+            {
                 self.panel.export.nazev = Some(nazev);
             }
             ui.add_space(8.);
@@ -343,7 +556,7 @@ impl Aplikace {
                 q,
                 pos2(r.left() + 28., r.center().y),
                 Align2::LEFT_CENTER,
-                &nazev_souboru(&slozka).replace("Movies", "Filmy"),
+                &nazev_souboru(&slozka).replace("Movies", jadro::t!("Filmy", "Movies")),
                 zaklad(),
                 TEXT,
                 r.width() - 120.,
@@ -353,9 +566,12 @@ impl Aplikace {
                     .id_salt("zmenit")
                     .max_rect(Rect::from_min_max(pos2(r.right() - 84., r.top()), r.max)),
             );
-            if Tl::nove("Změnit…").sirka(84.).ukaz(&mut u).clicked()
+            if Tl::nove(jadro::t!("Změnit…", "Change…"))
+                .sirka(84.)
+                .ukaz(&mut u)
+                .clicked()
                 && let Some(d) = rfd::FileDialog::new()
-                    .set_title("Kam uložit výsledek")
+                    .set_title(jadro::t!("Kam uložit výsledek", "Choose export location"))
                     .set_directory(&slozka)
                     .pick_folder()
             {
@@ -366,23 +582,28 @@ impl Aplikace {
                 ui.add_space(4.);
                 odstavec(
                     ui,
-                    format!(
+                    jadro::tf!(
                         "Vznikne {} „{}“. Existující soubor se nikdy nepřepíše.",
-                        if video { "soubor" } else { "složka" },
+                        "Creates a {} named “{}”. Existing files are never overwritten.",
+                        if video {
+                            jadro::t!("soubor", "file")
+                        } else {
+                            jadro::t!("složka", "folder")
+                        },
                         nazev_souboru(&c)
                     ),
                 );
             }
         });
         delitko(ui);
-        nadpis(ui, "Jediný snímek");
+        nadpis(ui, jadro::t!("Jediný snímek", "Single frame"));
         let w = ui.available_width();
-        if Tl::nove("Uložit tento snímek…")
+        if Tl::nove(jadro::t!("Uložit tento snímek…", "Save this frame…"))
             .povoleno(!bezi)
             .ikona(Ikona::Stahnout)
             .sirka(w)
             .ukaz(ui)
-            .on_disabled_hover_text(CEKA_NA_EXPORT)
+            .on_disabled_hover_text(ceka_na_export())
             .clicked()
         {
             self.uloz_tento_snimek();
@@ -390,7 +611,10 @@ impl Aplikace {
         ui.add_space(8.);
         odstavec(
             ui,
-            "V plném rozlišení jako JPG nebo TIFF, podle zvolené přípony.",
+            jadro::t!(
+                "V plném rozlišení jako JPG nebo TIFF, podle zvolené přípony.",
+                "Saves at full resolution as JPG or TIFF, based on the file extension."
+            ),
         );
         if e != pred {
             self.uprav(|p| p.export = e);
@@ -400,15 +624,22 @@ impl Aplikace {
     pub(super) fn pata_exportu(&mut self, ui: &mut Ui) {
         let Some(p) = self.projekt() else { return };
         let e = p.export.clone();
-        let umi = self
-            .stroj
-            .rozmery_exportu(&e)
-            .is_some_and(|(w, h)| self.umi.umi(&self.ctx, e.format, w, h) != Some(false));
+        let umi = (!self.panel.export.jen_usek || !ukazka(p, self.pohled.snimek, e.fps).is_empty())
+            && self
+                .stroj
+                .rozmery_exportu(&e)
+                .is_some_and(|(w, h)| self.umi.umi(&self.ctx, e.format, w, h) != Some(false));
         let bezi = self.uloha(Uloha::Export);
         let popis = match &bezi {
-            Some(q) => format!("Exportuje se… {}\u{a0}%", (q.podil() * 100.).floor()),
-            None if pripona(e.format).is_some() => "Exportovat video".into(),
-            None => "Exportovat snímky".into(),
+            Some(q) => jadro::tf!(
+                "Exportuje se… {}\u{a0}%",
+                "Exporting… {}%",
+                (q.podil() * 100.).floor()
+            ),
+            None if pripona(e.format).is_some() => {
+                jadro::t!("Exportovat video", "Export video").into()
+            }
+            None => jadro::t!("Exportovat snímky", "Export frames").into(),
         };
         let w = ui.available_width();
         let o = Tl::hlavni(&popis)

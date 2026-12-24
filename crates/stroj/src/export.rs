@@ -2,12 +2,99 @@ use super::*;
 use obraz::Vystup;
 use rayon::prelude::*;
 use std::fs;
+use std::ops::Range;
+use std::os::unix::fs::MetadataExt;
+
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use std::{collections::VecDeque, ffi::CString, sync::mpsc::sync_channel};
+
+const PREDPONA: &str = ".timelapse-";
+
+fn zaznam(cache: &Path, tmp: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+    use std::io::Write;
+    fs::create_dir_all(cache)?;
+    let mut f = tempfile::Builder::new()
+        .prefix("export-")
+        .rand_bytes(16)
+        .tempfile_in(cache)?;
+    f.as_file().try_lock()?;
+    let cesta = tmp.canonicalize()?;
+    let m = cesta.metadata()?;
+    serde_json::to_writer(&mut f, &(m.dev(), m.ino(), cesta))?;
+    f.flush()?;
+    Ok(f)
+}
+fn vlastni(jmeno: &str, zacatek: &str) -> bool {
+    jmeno
+        .strip_prefix(zacatek)
+        .is_some_and(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+pub(super) fn uklid(cache: &Path) {
+    let Ok(soubory) = fs::read_dir(cache) else {
+        return;
+    };
+    for e in soubory.flatten() {
+        if !vlastni(&e.file_name().to_string_lossy(), "export-")
+            || !e.file_type().is_ok_and(|t| t.is_file())
+        {
+            continue;
+        }
+        let Ok(f) = fs::File::open(e.path()) else {
+            continue;
+        };
+        if f.try_lock().is_err() {
+            continue;
+        }
+        let Ok((disk, id, cesta)) = serde_json::from_reader::<_, (u64, u64, PathBuf)>(&f) else {
+            continue;
+        };
+        if !cesta.is_absolute()
+            || !cesta
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| vlastni(n, PREDPONA))
+        {
+            continue;
+        }
+        if let Ok(m) = fs::symlink_metadata(&cesta)
+            && m.is_dir()
+            && (m.dev(), m.ino()) == (disk, id)
+            && fs::remove_dir_all(&cesta).is_ok()
+        {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+}
+#[test]
+fn uklid_po_padu() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = d.path().join("cache");
+    let nova = |jmeno: &str| {
+        let c = d.path().join(jmeno);
+        fs::create_dir(&c).unwrap();
+        c
+    };
+    let c = tempfile::Builder::new()
+        .prefix(PREDPONA)
+        .rand_bytes(16)
+        .tempdir_in(d.path())
+        .unwrap()
+        .keep();
+    let jina = nova(".timelapse-1234567890abcdeg");
+    let cizi = nova(".timelapse-fotky");
+    let f = zaznam(&cache, &c).unwrap();
+    uklid(&cache);
+    assert!(c.exists());
+    drop(f.keep().unwrap());
+    drop(zaznam(&cache, &cizi).unwrap().keep().unwrap());
+    uklid(&cache);
+    assert!(!c.exists() && jina.exists() && cizi.exists());
+}
+
 fn video(f: Format) -> bool {
     !matches!(f, Format::Tiff16 | Format::Jpg)
 }
-fn velikost(p: &Projekt, i: usize, n: &NastaveniExportu) -> Option<(u32, u32)> {
+fn vyrez(p: &Projekt, i: usize) -> Option<(f32, f32)> {
     let m = &p.snimky.get(i)?.fotky.get(p.snimky[i].reference)?.meta;
     let (mut w, mut h) = (m.sirka as f32, m.vyska as f32);
     if p.geometrie.ctvrtky % 2 == 1 {
@@ -19,6 +106,10 @@ fn velikost(p: &Projekt, i: usize, n: &NastaveniExportu) -> Option<(u32, u32)> {
     if w <= 0. || h <= 0. {
         return None;
     }
+    Some((w, h))
+}
+fn velikost(p: &Projekt, i: usize, n: &NastaveniExportu) -> Option<(u32, u32)> {
+    let (w, h) = vyrez(p, i)?;
     let limit = match n.rozliseni {
         Rozliseni::FullHd => 1920.,
         Rozliseni::K4 => 3840.,
@@ -37,7 +128,8 @@ pub(super) fn rozmery(p: &Projekt, n: &NastaveniExportu) -> Option<(u32, u32)> {
     velikost(p, p.snimky.iter().position(|s| !s.vynechan)?, n)
 }
 fn cesta(c: &Path) -> Vysledek<CString> {
-    CString::new(c.as_os_str().as_encoded_bytes()).map_err(|_| "Neplatná cesta.".into())
+    CString::new(c.as_os_str().as_encoded_bytes())
+        .map_err(|_| jadro::t!("Neplatná cesta.", "Invalid path.").into())
 }
 fn vydat(od: &Path, kam: &Path) -> Vysledek<()> {
     let (a, b) = (cesta(od)?, cesta(kam)?);
@@ -84,8 +176,9 @@ fn dokonci_vydani(tmp: tempfile::TempDir, od: &Path, kam: &Path) -> Vysledek<()>
     if let Err(e) = vydat(od, kam) {
         // Po částečném přesunu mohou být hotové snímky na obou místech.
         let _ = tmp.keep();
-        return Err(format!(
+        return Err(jadro::tf!(
             "Výsledky zůstaly v {}. Část už může být v {}. {e}",
+            "The results remain in {}. Some may already be in {}. {e}",
             od.display(),
             kam.display()
         )
@@ -135,9 +228,12 @@ fn misto(c: &Path, n: usize, w: u32, h: u32, f: Format) -> Vysledek<()> {
                 _ => 0.12,
             };
         if volno < odhad {
-            return Err(
-                format!("Na disku není dost místa. Odhad je {:.1} GB.", odhad / 1e9).into(),
-            );
+            return Err(jadro::tf!(
+                "Na disku není dost místa. Odhad je {:.1} GB.",
+                "Not enough disk space. Estimated requirement: {:.1} GB.",
+                odhad / 1e9
+            )
+            .into());
         }
     }
     Ok(())
@@ -185,6 +281,51 @@ fn prumer(okno: &VecDeque<Arc<Vystup>>) -> Vec<[u16; 4]> {
     });
     data
 }
+fn delsi_strana(a: f32, b: f32, w: u32, h: u32) -> u32 {
+    let (a, b) = (a as f64, b as f64);
+    let (x, y) = (w as f64 / a, h as f64 / b);
+    let delsi = a.max(b);
+    let vejde = x.min(y) * delsi;
+    let pokryje = x.max(y) * delsi;
+    if pokryje - vejde < 4. {
+        pokryje.ceil() as u32
+    } else {
+        vejde.round().max(1.) as u32
+    }
+}
+#[test]
+fn zaokrouhleni_videa() {
+    for (a, b) in [(6016, 4000), (7360, 4912)] {
+        let f = Fotka {
+            cesta: "a.jpg".into(),
+            meta: Metadata {
+                sirka: a,
+                vyska: b,
+                ..Default::default()
+            },
+        };
+        let mut p = Projekt::novy("test", seskup(vec![f], 1).0);
+        p.export.format = Format::H264;
+        for r in [
+            Rozliseni::K4,
+            Rozliseni::FullHd,
+            Rozliseni::K8,
+            Rozliseni::Puvodni,
+        ] {
+            p.export.rozliseni = r;
+            let (w, h) = rozmery(&p, &p.export).unwrap();
+            let m = delsi_strana(a as f32, b as f32, w, h);
+            assert!(m >= w && (b as f32 * (m as f32 / a as f32)).round() >= h as f32);
+            assert_eq!(delsi_strana(b as f32, a as f32, w, h), h);
+        }
+    }
+    let o = Vystup {
+        sirka: 4,
+        vyska: 1,
+        data: (1..=4).map(|x| [x; 4]).collect(),
+    };
+    assert_eq!(ramecek(o, 2, 1).data, [[2; 4], [3; 4]]);
+}
 fn ramecek(o: Vystup, w: u32, h: u32) -> Vystup {
     if (o.sirka, o.vyska) == (w, h) {
         return o;
@@ -193,7 +334,7 @@ fn ramecek(o: Vystup, w: u32, h: u32) -> Vystup {
     let x = o.sirka.min(w);
     let y = o.vyska.min(h);
     for j in 0..y {
-        let a = (j * o.sirka) as usize;
+        let a = (((o.vyska - y) / 2 + j) * o.sirka + (o.sirka - x) / 2) as usize;
         let b = (((h - y) / 2 + j) * w + (w - x) / 2) as usize;
         data[b..b + x as usize].copy_from_slice(&o.data[a..a + x as usize])
     }
@@ -210,13 +351,156 @@ fn uloz(c: &Path, f: Format, w: u32, h: u32, data: &[[u16; 4]], k: u8) -> Vysled
         apple::uloz_tiff(c, w, h, data)
     }
 }
+fn over_slozku(cesta: &Path) -> Vysledek<()> {
+    if let Some(d) = cesta.parent()
+        && !d.as_os_str().is_empty()
+        && !d.is_dir()
+    {
+        return Err(jadro::tf!(
+            "Zdrojová složka není dostupná: {}",
+            "Source folder unavailable: {}",
+            d.display()
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn vyber(indexy: &[usize], usek: Option<Range<usize>>, delka: usize) -> (&[usize], Range<usize>) {
+    let Some(r) = usek else {
+        return (indexy, 0..indexy.len());
+    };
+    let a = indexy.partition_point(|&i| i < r.start);
+    let b = indexy.partition_point(|&i| i < r.end);
+    if b <= a {
+        return (&[], 0..0);
+    }
+    let od = a.saturating_sub((delka - 1) / 2);
+    (
+        &indexy[od..(b + delka / 2).min(indexy.len())],
+        a - od..b - od,
+    )
+}
+#[test]
+fn sousede_useku() {
+    let (plan, r) = vyber(&[0, 1, 2, 4, 5, 6, 7], Some(2..5), 4);
+    assert_eq!(plan, [1, 2, 4, 5, 6]);
+    assert_eq!(&plan[r], [2, 4]);
+}
+
+fn over_zdroje_po_exportu<'a>(
+    nahrady: &[usize],
+    cesty: impl Iterator<Item = &'a Path>,
+) -> Vysledek<()> {
+    if !nahrady.is_empty() {
+        let mut slozky = std::collections::HashSet::new();
+        for cesta in cesty {
+            if slozky.insert(cesta.parent()) {
+                over_slozku(cesta)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn odpojeny_zdroj_po_exportu() {
+    let d = tempfile::tempdir().unwrap();
+    let cesta = d.path().join("chybi/f.jpg");
+    assert!(over_zdroje_po_exportu(&[], std::iter::once(cesta.as_path())).is_ok());
+    assert!(over_zdroje_po_exportu(&[1], std::iter::once(cesta.as_path())).is_err());
+}
+
+fn omez_nahrady(nahrady: &mut Vec<usize>, indexy: &[usize], zapis: Range<usize>) {
+    let indexy = &indexy[zapis];
+    nahrady.retain(|&i| indexy.binary_search(&(i - 1)).is_ok());
+}
+
+#[test]
+fn nahrady_jen_v_exportovanem_useku() {
+    let (plan, zapis) = vyber(&[0, 1, 2, 4, 5, 6, 7], Some(2..5), 4);
+    let mut nahrady = vec![2, 3, 5, 6, 7];
+    omez_nahrady(&mut nahrady, plan, zapis);
+    assert_eq!(nahrady, [3, 5]);
+}
+
+fn vydat_snimek(p: &Projekt, zbytek: &[PathBuf], od: &Path, cil: &Path) -> Vysledek<()> {
+    let cil_meta = match cil.metadata() {
+        Ok(m) => Some(m),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    for cesta in p
+        .snimky
+        .iter()
+        .flat_map(|s| &s.fotky)
+        .map(|f| &f.cesta)
+        .chain(zbytek)
+    {
+        if cesta == cil
+            || cil_meta.as_ref().is_some_and(|m| {
+                cesta
+                    .metadata()
+                    .is_ok_and(|f| (f.dev(), f.ino()) == (m.dev(), m.ino()))
+            })
+        {
+            return Err(jadro::t!(
+                "Zdrojovou fotku nelze přepsat. Zvolte jiný název.",
+                "Can’t overwrite a source photo. Choose another name."
+            )
+            .into());
+        }
+    }
+    if cil_meta.is_some() {
+        fs::rename(od, cil)?;
+        Ok(())
+    } else {
+        vydat(od, cil)
+    }
+}
+#[test]
+fn nahrada_snimku() {
+    let d = tempfile::tempdir().unwrap();
+    let zdroj = d.path().join("zdroj.jpg");
+    let cil = d.path().join("cil.jpg");
+    let tmp = d.path().join("tmp.jpg");
+    fs::write(&zdroj, [1]).unwrap();
+    fs::write(&tmp, [2]).unwrap();
+    fs::hard_link(&zdroj, &cil).unwrap();
+    let f = Fotka {
+        cesta: zdroj.clone(),
+        meta: Default::default(),
+    };
+    let p = Projekt::novy("test", seskup(vec![f], 1).0);
+    assert!(vydat_snimek(&p, &[], &tmp, &zdroj).is_err());
+    assert!(vydat_snimek(&p, &[], &tmp, &cil).is_err());
+    fs::remove_file(&cil).unwrap();
+    let zbytek = d.path().join("hdr.jpg");
+    fs::write(&zbytek, [3]).unwrap();
+    fs::hard_link(&zbytek, &cil).unwrap();
+    assert!(vydat_snimek(&p, std::slice::from_ref(&zbytek), &tmp, &zbytek).is_err());
+    assert!(vydat_snimek(&p, &[zbytek], &tmp, &cil).is_err());
+    assert_eq!(fs::read(&cil).unwrap(), [3]);
+    fs::remove_file(&cil).unwrap();
+    fs::write(&cil, [3]).unwrap();
+    vydat_snimek(&p, &[], &tmp, &cil).unwrap();
+    assert_eq!(fs::read(cil).unwrap(), [2]);
+    assert_eq!(fs::read(zdroj).unwrap(), [1]);
+}
+
 impl Prace {
-    pub(super) fn export(&self, cil: PathBuf, jeden: Option<usize>) -> Vysledek<Udalost> {
+    pub(super) fn export(
+        &self,
+        cil: PathBuf,
+        jeden: Option<usize>,
+        usek: Option<Range<usize>>,
+        zbytek: &[PathBuf],
+    ) -> Vysledek<Udalost> {
         let v = self.projekt()?;
         let p = &v.p;
         let mut n = p.export.clone();
-        if cil.try_exists()? {
-            return Err("Cíl už existuje.".into());
+        if jeden.is_none() && cil.try_exists()? {
+            return Err(jadro::t!("Cíl už existuje.", "The destination already exists.").into());
         }
         let slozka = cil
             .parent()
@@ -232,7 +516,13 @@ impl Prace {
             {
                 "jpg" | "jpeg" => Format::Jpg,
                 "tif" | "tiff" => Format::Tiff16,
-                _ => return Err("Zvolte příponu JPG nebo TIFF.".into()),
+                _ => {
+                    return Err(jadro::t!(
+                        "Zvolte příponu JPG nebo TIFF.",
+                        "Choose a JPG or TIFF extension."
+                    )
+                    .into());
+                }
             };
             n.rozliseni = Rozliseni::Puvodni;
             n.rozmazani = 1;
@@ -242,14 +532,26 @@ impl Prace {
                 .filter(|&i| !p.snimky[i].vynechan)
                 .collect()
         };
-        let pocet = indexy.len();
-        let (w, h) = velikost(p, *indexy.first().ok_or("Žádné snímky k exportu.")?, &n)
-            .ok_or("Neplatné rozměry.")?;
+        let delka = n.rozmazani.clamp(1, 9) as usize;
+        let prvni = indexy.first().copied();
+        let (indexy, zapis) = vyber(&indexy, usek, delka);
+        let pocet = zapis.len();
+        let Some(prvni) = prvni.filter(|_| pocet > 0) else {
+            return Err(jadro::t!("Žádné snímky k exportu.", "No frames to export.").into());
+        };
+
+        let (w, h) =
+            velikost(p, prvni, &n).ok_or(jadro::t!("Neplatné rozměry.", "Invalid dimensions."))?;
         misto(slozka, pocet, w, h, n.format)?;
         let tmp = tempfile::Builder::new()
-            .prefix(".timelapse")
+            .prefix(PREDPONA)
+            .rand_bytes(16)
             .tempdir_in(slozka)?;
-        let c = tmp.path().join(cil.file_name().ok_or("Chybí název cíle.")?);
+        let _zaznam = zaznam(&self.s.0.exporty, tmp.path())?;
+        let c = tmp.path().join(cil.file_name().ok_or(jadro::t!(
+            "Chybí název cíle.",
+            "The destination name is missing."
+        ))?);
         let film = if video(n.format) {
             Some(apple::Video::novy(&c, n.format, w, h, n.fps, n.kvalita)?)
         } else {
@@ -271,29 +573,29 @@ impl Prace {
             3
         };
         let film = Mutex::new(film);
-        self.postup(0, pocet, "Export snímků");
-        let zpravy = proud(
+        self.postup(0, pocet, jadro::t!("Export snímků", "Exporting frames"));
+        let mut nahrady = proud(
             &plan,
-            n.rozmazani.clamp(1, 9) as usize,
-            zapisovacu,
+            delka,
+            fronty(w as u64 * h as u64 * 8, delka, zapisovacu),
             || self.over(),
-            |i, k| apple::nacti(&p.snimky[i].zdroje()[k].cesta, None, p.raw.as_ref()),
+            |i, k| {
+                let cesta = &p.snimky[i].zdroje()[k].cesta;
+                let fotka = apple::nacti(cesta, None, p.raw.as_ref());
+                if fotka.is_err() {
+                    over_slozku(cesta)?;
+                }
+                Ok(fotka)
+            },
             |i, fotky| snimek::sluc(&p.snimky[i], fotky),
             |i, o| {
                 let z = self.s.0.motor.nahraj(&o);
                 drop(o);
                 self.over()?;
                 let mut q = v.param(&self.s, i, Rezim::Po, None);
-                let mut plne = n.clone();
-                plne.rozliseni = Rozliseni::Puvodni;
-                plne.format = Format::Jpg;
-                if let Some((a, b)) = velikost(p, i, &plne) {
-                    let k = (w as f64 / a as f64).min(h as f64 / b as f64);
-                    if k < 1. {
-                        q.max_strana = Some((k * a.max(b) as f64).round().max(1.) as u32)
-                    }
+                if let Some((a, b)) = vyrez(p, i) {
+                    q.max_strana = Some(delsi_strana(a, b, w, h));
                 }
-
                 self.over()?;
                 let o = self.s.0.motor.vykresli(&z, &q)?;
                 drop(z);
@@ -301,9 +603,16 @@ impl Prace {
                 Ok(ramecek(o, w, h))
             },
             |j, data| {
-                self.postup(j, pocet, "Export snímků");
+                if !zapis.contains(&j) {
+                    return Ok(());
+                }
+                let j = j - zapis.start;
+                self.postup(j, pocet, jadro::t!("Export snímků", "Exporting frames"));
                 if video(n.format) {
-                    return zam(&film).as_mut().unwrap().pridej(data);
+                    return zam(&film)
+                        .as_mut()
+                        .unwrap()
+                        .pridej_se_stop(data, &self.stop);
                 }
                 let ext = if n.format == Format::Jpg {
                     "jpg"
@@ -319,16 +628,30 @@ impl Prace {
             },
         )?;
         self.over()?;
-        self.postup(pocet, pocet, "Dokončení exportu");
+        self.postup(
+            pocet,
+            pocet,
+            jadro::t!("Dokončení exportu", "Finishing export"),
+        );
         if let Some(f) = film.into_inner().unwrap() {
-            f.dokonci()?
+            f.dokonci_se_stop(&self.stop)?
         }
         self.over()?;
-        dokonci_vydani(tmp, &c, &cil)?;
-        if !zpravy.is_empty() {
-            self.zmen(|s| s.udalosti.push(Udalost::Upozorneni(zpravy.join("\n"))))
+        over_zdroje_po_exportu(
+            &nahrady,
+            indexy
+                .iter()
+                .flat_map(|&i| p.snimky[i].zdroje())
+                .map(|f| f.cesta.as_path()),
+        )?;
+        omez_nahrady(&mut nahrady, indexy, zapis);
+        self.over()?;
+        if jeden.is_some() {
+            vydat_snimek(p, zbytek, &c, &cil)?;
+        } else {
+            dokonci_vydani(tmp, &c, &cil)?;
         }
-        Ok(Udalost::Exportovano(cil))
+        Ok(Udalost::Exportovano(cil, nahrady))
     }
 }
 #[test]
@@ -356,7 +679,7 @@ fn prolnuti_a_okraje() {
 }
 
 const DEKODERY: usize = 6;
-/// Paměť pro zdrojové fotky v plném rozlišení. Víc než 2,5 GB už export nezrychlí.
+/// Paměť pro zdrojové i výsledné snímky. Víc než 2,5 GB už export nezrychlí.
 fn rozpocet() -> u64 {
     static R: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *R.get_or_init(|| {
@@ -379,6 +702,38 @@ fn rozpocet() -> u64 {
         }
     })
 }
+struct Fronty {
+    zapisovacu: usize,
+    kapacita: usize,
+    zdroje: u64,
+}
+fn fronty(bajty: u64, delka: usize, pocet: usize) -> Fronty {
+    let velky = bajty > 100_000_000;
+    let zapisovacu = if velky { 1 } else { pocet };
+    let kapacita = if velky { 0 } else { 2 };
+    // Okno, vykreslování, průměr, čekající a právě zapisované snímky.
+    let vystupy = delka + 2 + kapacita + zapisovacu;
+    let zbyva = rozpocet().saturating_sub(bajty.saturating_mul(vystupy as u64));
+    Fronty {
+        zapisovacu,
+        kapacita,
+        zdroje: if velky {
+            zbyva.min(bajty.saturating_mul(2))
+        } else {
+            zbyva
+        },
+    }
+}
+#[test]
+fn pamet_vystupu() {
+    let a = fronty(10_000_000, 1, 3);
+    let b = fronty(10_000_000, 9, 3);
+    assert_eq!(a.zdroje - b.zdroje, 80_000_000);
+    let c = fronty(100_000_001, 9, 3);
+    assert_eq!((c.zapisovacu, c.kapacita), (1, 0));
+    assert!(c.zdroje <= 200_000_002);
+}
+
 struct Davka {
     i: usize,
     pocet: usize,
@@ -430,13 +785,13 @@ impl StavProudu {
 fn proud(
     plan: &[Davka],
     delka: usize,
-    zapisovacu: usize,
+    fronty: Fronty,
     over: impl Fn() -> Vysledek<()> + Sync,
-    cti: impl Fn(usize, usize) -> Vysledek<Obraz> + Sync,
+    cti: impl Fn(usize, usize) -> Vysledek<Vysledek<Obraz>> + Sync,
     sluc: impl Fn(usize, Vec<Obraz>) -> Vysledek<Obraz> + Sync,
     vykresli: impl Fn(usize, Obraz) -> Vysledek<Vystup> + Sync,
     zapis: impl Fn(usize, &[[u16; 4]]) -> Vysledek<()> + Sync,
-) -> Vysledek<Vec<String>> {
+) -> Vysledek<Vec<usize>> {
     let stav = StavProudu::default();
     let kontrola = || {
         if zam(&stav.chyba).is_some() {
@@ -444,18 +799,18 @@ fn proud(
         }
         over()
     };
-    let mut zpravy = vec![];
+    let mut nahrady = vec![];
     thread::scope(|s| {
         let stav = &stav;
         let kontrola = &kontrola;
         let (zdroj, zdroje) = sync_channel::<Vysledek<Obraz>>(0);
         let (uvolni, uvolneno) = std::sync::mpsc::channel();
         let (obraz, obrazy) = sync_channel::<Arc<Vystup>>(0);
-        let (vystup, vystupy) = sync_channel::<(usize, Arc<Vystup>)>(2);
+        let (vystup, vystupy) = sync_channel::<(usize, Arc<Vystup>)>(fronty.kapacita);
         // Každý konec kanálu vlastní jen jeho stupeň. Při chybě se sousedé
         // odblokují i při plné frontě. Potvrzení GPU nikdy neblokuje.
         let vystupy = Arc::new(Mutex::new(vystupy));
-        for _ in 0..zapisovacu {
+        for _ in 0..fronty.zapisovacu {
             let rx = vystupy.clone();
             let zapis = &zapis;
             s.spawn(move || {
@@ -472,22 +827,23 @@ fn proud(
         drop(vystupy);
         s.spawn(move || stav.spust(|| rozmaz(plan.len(), delka, kontrola, obrazy, vystup)));
         let vykresli = &vykresli;
-        let zpravy = &mut zpravy;
+        let nahrady = &mut nahrady;
         s.spawn(move || {
-            stav.spust(|| kresli(plan, kontrola, vykresli, zdroje, uvolni, obraz, zpravy))
+            stav.spust(|| kresli(plan, kontrola, vykresli, zdroje, uvolni, obraz, nahrady))
         });
-        stav.spust(|| dekoduj(plan, kontrola, &cti, &sluc, zdroj, uvolneno));
+        stav.spust(|| dekoduj(plan, fronty.zdroje, kontrola, &cti, &sluc, zdroj, uvolneno));
     });
     if let Some(e) = stav.chyba.into_inner().unwrap() {
         return Err(e);
     }
-    Ok(zpravy)
+    Ok(nahrady)
 }
 
 fn dekoduj(
     plan: &[Davka],
+    limit: u64,
     kontrola: &(impl Fn() -> Vysledek<()> + Sync),
-    cti: &(impl Fn(usize, usize) -> Vysledek<Obraz> + Sync),
+    cti: &(impl Fn(usize, usize) -> Vysledek<Vysledek<Obraz>> + Sync),
     sluc: &impl Fn(usize, Vec<Obraz>) -> Vysledek<Obraz>,
     zdroj: SyncSender<Vysledek<Obraz>>,
     uvolneno: Receiver<()>,
@@ -504,7 +860,7 @@ fn dekoduj(
             kontrola()?;
             // Rozpočet držíme až do potvrzení od GPU, včetně výsledků
             // hotových mimo pořadí. Příliš velká skupina projde sama.
-            while fronta.is_empty() && !vejde_se(&plan[prvni..dalsi], d, rozpocet()) {
+            while fronta.is_empty() && !vejde_se(&plan[prvni..dalsi], d, limit) {
                 if uvolneno.recv().is_err() {
                     return Ok(());
                 }
@@ -513,7 +869,7 @@ fn dekoduj(
             while uvolneno.try_recv().is_ok() {
                 prvni += 1;
             }
-            while dalsi < plan.len() && vejde_se(&plan[prvni..dalsi], &plan[dalsi], rozpocet()) {
+            while dalsi < plan.len() && vejde_se(&plan[prvni..dalsi], &plan[dalsi], limit) {
                 let davka = &plan[dalsi];
                 let mut skupina = Vec::new();
                 for k in 0..davka.pocet {
@@ -521,7 +877,7 @@ fn dekoduj(
                     pool.spawn_fifo(move |_| {
                         let _ = tx.send(hlidej(|| {
                             kontrola()?;
-                            Ok(cti(davka.i, k))
+                            cti(davka.i, k)
                         }));
                     });
                     skupina.push(rx);
@@ -533,7 +889,9 @@ fn dekoduj(
             let mut chyba = None;
             for rx in fronta.pop_front().unwrap() {
                 kontrola()?;
-                match rx.recv().map_err(|_| "Dekodér skončil předčasně.")?? {
+                match rx.recv().map_err(|_| {
+                    jadro::t!("Dekodér skončil předčasně.", "The decoder stopped early.")
+                })?? {
                     Ok(o) => fotky.push(o),
                     Err(e) => {
                         chyba.get_or_insert(e);
@@ -563,7 +921,7 @@ fn kresli(
     zdroje: Receiver<Vysledek<Obraz>>,
     uvolni: Sender<()>,
     obraz: SyncSender<Arc<Vystup>>,
-    zpravy: &mut Vec<String>,
+    nahrady: &mut Vec<usize>,
 ) -> Vysledek<()> {
     // Mezeru vyřeší až nejbližší dobrý snímek zprava. Sdílíme hotové
     // pixely, takže ani dlouhá řada chyb nevyvolá další čtení RAW.
@@ -579,7 +937,14 @@ fn kresli(
             Ok(o) => Some((j, Arc::new(vykresli(d.i, o)?))),
             Err(e) if plan.len() == 1 => return Err(e),
             Err(e) => {
-                chyby.push((j, e));
+                if chyby.len() == 9 {
+                    return Err(jadro::tf!(
+                        "Nelze přečíst 10 snímků za sebou. Zkontrolujte zdrojový disk. {e}",
+                        "Couldn’t read 10 consecutive frames. Check the source drive. {e}"
+                    )
+                    .into());
+                }
+                chyby.push(j);
                 None
             }
         };
@@ -587,18 +952,14 @@ fn kresli(
         if novy.is_none() && j + 1 < plan.len() {
             continue;
         }
-        for (k, e) in chyby.drain(..) {
+        for k in chyby.drain(..) {
             kontrola()?;
-            let (l, o) = minuly
+            let (_, o) = minuly
                 .iter()
                 .chain(&novy)
                 .min_by_key(|(l, _)| l.abs_diff(k))
-                .ok_or("Žádný čitelný snímek.")?;
-            zpravy.push(format!(
-                "Snímek {} nahradil snímek {}. {e}",
-                plan[*l].i + 1,
-                plan[k].i + 1
-            ));
+                .ok_or(jadro::t!("Žádný čitelný snímek.", "No readable frames."))?;
+            nahrady.push(plan[k].i + 1);
             if obraz.send(o.clone()).is_err() {
                 return Ok(());
             }
@@ -677,7 +1038,7 @@ mod testy_proudu {
         vady: &[usize],
         stop: &AtomicBool,
         zapis: impl Fn(usize, u16) -> Vysledek<()> + Sync,
-    ) -> Vysledek<Vec<String>> {
+    ) -> Vysledek<Vec<usize>> {
         let plan: Vec<_> = (0..40)
             .map(|i| {
                 if i % 7 == 6 {
@@ -690,7 +1051,7 @@ mod testy_proudu {
         proud(
             &plan,
             1,
-            1,
+            fronty(8, 1, 1),
             || {
                 if stop.load(Relaxed) {
                     Err(Chyba::Zruseno)
@@ -703,9 +1064,9 @@ mod testy_proudu {
                     thread::sleep(Duration::from_millis(1));
                 }
                 if k == 1 && vady.contains(&i) {
-                    return Err("vada".into());
+                    return Ok(Err("vada".into()));
                 }
-                Ok(Obraz::z_funkce(1, 1, |_, _| [i as f32, k as f32, 0.]))
+                Ok(Ok(Obraz::z_funkce(1, 1, |_, _| [i as f32, k as f32, 0.])))
             },
             |i, mut fotky| {
                 for (k, o) in fotky.iter().enumerate() {
@@ -726,26 +1087,47 @@ mod testy_proudu {
     #[test]
     fn poradi_a_nahrady() {
         let vysledky = Mutex::new(vec![]);
-        let zpravy = simuluj(&[0, 4, 7, 8, 39], &AtomicBool::new(false), |i, x| {
+        let nahrady = simuluj(&[0, 4, 7, 8, 39], &AtomicBool::new(false), |i, x| {
             let mut v = zam(&vysledky);
             assert_eq!(i, v.len());
             v.push(x);
             Ok(())
         })
         .unwrap();
-        assert_eq!(zpravy.len(), 5);
-        assert_eq!(zpravy[1], "Snímek 4 nahradil snímek 5. vada");
+        assert_eq!(nahrady.len(), 5);
+        assert_eq!(nahrady, [1, 5, 8, 9, 40]);
         let v = vysledky.into_inner().unwrap();
         assert_eq!(v.len(), 40);
         assert_eq!(&v[..10], &[1, 1, 2, 3, 3, 5, 6, 6, 9, 9]);
         assert_eq!(v[39], 38);
     }
-    fn s_limitem(f: impl FnOnce() -> Vysledek<Vec<String>> + Send + 'static) -> Chyba {
+    fn s_limitem(f: impl FnOnce() -> Vysledek<Vec<usize>> + Send + 'static) -> Chyba {
         let (tx, rx) = sync_channel(1);
         thread::spawn(move || tx.send(f()).unwrap());
         rx.recv_timeout(Duration::from_secs(5))
             .unwrap()
             .unwrap_err()
+    }
+    #[test]
+    fn vypadek_zdroje() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(over_slozku(&d.path().join("chybi/f.jpg")).is_err());
+        let e = s_limitem(|| {
+            simuluj(
+                &(30..40).collect::<Vec<_>>(),
+                &AtomicBool::new(false),
+                |_, _| Ok(()),
+            )
+        });
+        assert!(e.to_string().contains("10"));
+        assert!(
+            simuluj(
+                &(31..40).collect::<Vec<_>>(),
+                &AtomicBool::new(false),
+                |_, _| Ok(())
+            )
+            .is_ok()
+        );
     }
     #[test]
     fn zruseni_uprostred() {
@@ -782,11 +1164,11 @@ mod testy_proudu {
         proud(
             &plan,
             3,
-            3,
+            fronty(8, 3, 3),
             || Ok(()),
             |i, k| {
                 assert_eq!(k, 0);
-                Ok(Obraz::z_funkce(1, 1, |_, _| [i as f32; 3]))
+                Ok(Ok(Obraz::z_funkce(1, 1, |_, _| [i as f32; 3])))
             },
             |_, mut fotky| Ok(fotky.remove(0)),
             |i, _| {
@@ -820,9 +1202,9 @@ mod testy_proudu {
             proud(
                 &plan,
                 5,
-                3,
+                fronty(8, 5, 3),
                 || Ok(()),
-                |_, _| Ok(Obraz::z_funkce(1, 1, |_, _| [0.; 3])),
+                |_, _| Ok(Ok(Obraz::z_funkce(1, 1, |_, _| [0.; 3]))),
                 |_, mut fotky| Ok(fotky.remove(0)),
                 |_, _| Err("GPU".into()),
                 |_, _| panic!("Neočekávaný zápis"),

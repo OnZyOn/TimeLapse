@@ -73,7 +73,10 @@ impl Aplikace {
             p,
             pos2(h.center().x, h.top() + 22.),
             Align2::CENTER_CENTER,
-            "Hladký časosběr bez blikání",
+            jadro::t!(
+                "Hladký časosběr bez blikání",
+                "Smooth, flicker-free timelapse"
+            ),
             tucne(28.),
             TEXT,
         );
@@ -81,11 +84,23 @@ impl Aplikace {
             p,
             pos2(h.center().x, h.top() + 54.),
             Align2::CENTER_CENTER,
-            "Začněte složkou fotografií. Originály se nikdy nemění.",
+            jadro::t!(
+                "Začněte složkou fotografií. Originály se nikdy nemění.",
+                "Start with a folder of photos. Your originals stay intact."
+            ),
             pismo(14.),
             TEXT2,
         );
-        o.widget_info(|| WidgetInfo::labeled(Role::Heading, true, "Hladký časosběr bez blikání"));
+        o.widget_info(|| {
+            WidgetInfo::labeled(
+                Role::Heading,
+                true,
+                jadro::t!(
+                    "Hladký časosběr bez blikání",
+                    "Smooth, flicker-free timelapse"
+                ),
+            )
+        });
 
         // Plocha pro přetažení, celá klikací.
         let (z, o) = ui.allocate_exact_size(vec2(w, vyska_zony), Sense::click());
@@ -127,13 +142,16 @@ impl Aplikace {
         let y = z.center().y;
         if bezi {
             let s = match &import {
-                Some(q) if q.celkem > 0 => format!(
+                Some(q) if q.celkem > 0 => jadro::tf!(
                     "Čtou se fotografie, {} z {}",
+                    "Reading photos, {} of {}",
                     cislo(q.hotovo as f64, 0),
                     cislo(q.celkem as f64, 0)
                 ),
-                _ if self.ukazka.is_some() => "Připravuje se ukázka…".into(),
-                _ => "Čtou se fotografie…".into(),
+                _ if self.ukazka.is_some() => {
+                    jadro::t!("Připravuje se ukázka…", "Preparing sample…").into()
+                }
+                _ => jadro::t!("Čtou se fotografie…", "Reading photos…").into(),
             };
             text(
                 p,
@@ -148,7 +166,7 @@ impl Aplikace {
             pruh(&mut c, import.map_or(0., |q| q.podil()));
             let b = Rect::from_center_size(pos2(x, y + 40.), vec2(100., 32.));
             let mut c = ui.new_child(egui::UiBuilder::new().id_salt("zrusit").max_rect(b));
-            if Tl::nove("Zrušit")
+            if Tl::nove(jadro::t!("Zrušit", "Cancel"))
                 .vyska(32.)
                 .sirka(100.)
                 .ukaz(&mut c)
@@ -167,7 +185,10 @@ impl Aplikace {
                 p,
                 pos2(x, y - 6.),
                 Align2::CENTER_CENTER,
-                "Přetáhněte sem složku s fotografiemi",
+                jadro::t!(
+                    "Přetáhněte sem složku s fotografiemi",
+                    "Drop a folder of photos here"
+                ),
                 tucne(16.),
                 TEXT,
             );
@@ -175,18 +196,28 @@ impl Aplikace {
                 p,
                 pos2(x, y + 17.),
                 Align2::CENTER_CENTER,
-                "RAW, JPG, TIFF, PNG nebo HEIC",
+                jadro::t!(
+                    "RAW, JPG, TIFF, PNG nebo HEIC",
+                    "RAW, JPG, TIFF, PNG, or HEIC"
+                ),
                 zaklad(),
                 TEXT2,
             );
             let b = Rect::from_center_size(pos2(x, y + 58.), vec2(268., 36.));
             let mut c = ui.new_child(egui::UiBuilder::new().id_salt("otevrit").max_rect(b));
-            let t = Tl::hlavni("Otevřít složku s fotografiemi")
-                .vyska(36.)
-                .sirka(268.)
-                .ukaz(&mut c);
+            let t = Tl::hlavni(jadro::t!(
+                "Otevřít složku s fotografiemi",
+                "Open a folder of photos"
+            ))
+            .vyska(36.)
+            .sirka(268.)
+            .ukaz(&mut c);
             o.widget_info(|| {
-                WidgetInfo::labeled(Role::Group, true, "Plocha pro přetažení fotografií")
+                WidgetInfo::labeled(
+                    Role::Group,
+                    true,
+                    jadro::t!("Plocha pro přetažení fotografií", "Photo drop area"),
+                )
             });
             if t.clicked() || o.clicked() {
                 self.vyber_fotografie();
@@ -197,10 +228,20 @@ impl Aplikace {
         ui.add_enabled_ui(!bezi, |ui| {
             ui.horizontal(|ui| {
                 let w = (w - 12.) / 2.;
-                if karta(ui, Ikona::Projekt, "Otevřít projekt", w) {
+                if karta(
+                    ui,
+                    Ikona::Projekt,
+                    jadro::t!("Otevřít projekt", "Open project"),
+                    w,
+                ) {
                     self.vyber_projekt();
                 }
-                if karta(ui, Ikona::Ukazka, "Vyzkoušet ukázku", w) {
+                if karta(
+                    ui,
+                    Ikona::Ukazka,
+                    jadro::t!("Vyzkoušet ukázku", "Try a sample"),
+                    w,
+                ) {
                     self.prejdi(Dalsi::Ukazka);
                 }
             });
@@ -209,7 +250,12 @@ impl Aplikace {
             return;
         }
         ui.add_space(28.);
-        popisek(ui, "Nedávné projekty", tucne(13.), TEXT2);
+        popisek(
+            ui,
+            jadro::t!("Nedávné projekty", "Recent projects"),
+            tucne(13.),
+            TEXT2,
+        );
         ui.add_space(4.);
         let mut otevrit = None;
         let mut zapomenout = None;
@@ -247,7 +293,11 @@ impl Aplikace {
                 TEXT,
                 w * 0.5,
             );
-            let s = pocet(n.snimku, "snímek", "snímky", "snímků");
+            let s = pocet(
+                n.snimku,
+                ["snímek", "snímky", "snímků"],
+                ["frame", "frames"],
+            );
             text_do(
                 p,
                 pos2(q.right() + 14., y),
@@ -258,7 +308,11 @@ impl Aplikace {
                 t.left() - q.right() - 28.,
             );
             o.widget_info(|| {
-                WidgetInfo::labeled(Role::Button, true, format!("Otevřít projekt {}", n.nazev))
+                WidgetInfo::labeled(
+                    Role::Button,
+                    true,
+                    jadro::tf!("Otevřít projekt {}", "Open project {}", n.nazev),
+                )
             });
             let mut zavrit = false;
             if ui.rect_contains_pointer(r) {
@@ -268,11 +322,14 @@ impl Aplikace {
                         .id_salt(("zapomenout", k))
                         .max_rect(b),
                 );
-                zavrit = IkonaTl::nova(Ikona::Krizek, "Odebrat ze seznamu")
-                    .velikost(24.)
-                    .barva(TEXT2)
-                    .ukaz(&mut c)
-                    .clicked();
+                zavrit = IkonaTl::nova(
+                    Ikona::Krizek,
+                    jadro::t!("Odebrat ze seznamu", "Remove from list"),
+                )
+                .velikost(24.)
+                .barva(TEXT2)
+                .ukaz(&mut c)
+                .clicked();
             }
             if zavrit {
                 zapomenout = Some(n.cesta.clone());

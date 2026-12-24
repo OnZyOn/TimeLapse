@@ -8,6 +8,33 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub fn ram() -> u64 {
+    static RAM: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *RAM.get_or_init(|| {
+        let mut bajty = 0u64;
+        let mut n = size_of_val(&bajty);
+        let r = unsafe {
+            libc::sysctlbyname(
+                c"hw.memsize".as_ptr(),
+                (&raw mut bajty).cast(),
+                &mut n,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if r == 0 && bajty > 0 { bajty } else { 8 << 30 }
+    })
+}
+fn vlakna_pripravy(bajty: u64) -> usize {
+    if bajty <= 8 << 30 {
+        3
+    } else if bajty <= 16 << 30 {
+        5
+    } else {
+        8
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Uloha {
     /// Čtení složky a metadat.
@@ -81,7 +108,7 @@ pub enum Udalost {
         rms: f64,
         pruchody: u8,
     },
-    Exportovano(PathBuf),
+    Exportovano(PathBuf, Vec<usize>),
     Upozorneni(String),
     Zruseno(Uloha),
     Chyba {
@@ -127,6 +154,7 @@ pub struct Stroj(Arc<Vnitrek>);
 struct Vnitrek {
     motor: Motor,
     stav: Mutex<Stav>,
+    exporty: PathBuf,
     disk: mezipamet::Disk,
     fronta: Mutex<nahledy::Fronta>,
     bazen: rayon::ThreadPool,
@@ -284,12 +312,19 @@ impl Stroj {
         self.spust(Uloha::Deflicker, |u| u.vyrovnej())
     }
     /// Exportuje do souboru videa, nebo do nové složky u JPG a TIFF. Existující cíl nepřepíše.
-    pub fn exportuj(&self, _cil: PathBuf) {
-        self.spust(Uloha::Export, move |u| u.export(_cil, None))
+    /// Úsek používá indexy projektu před vynecháním snímků.
+    pub fn exportuj(&self, _cil: PathBuf, usek: Option<std::ops::Range<usize>>) {
+        self.spust(Uloha::Export, move |u| u.export(_cil, None, usek, &[]))
     }
     /// Uloží jediný snímek, i sloučené HDR, v plném rozlišení jako JPG nebo TIFF podle přípony.
+    /// Po potvrzení v dialogu nahradí existující cíl kromě zdrojových fotek.
     pub fn uloz_snimek(&self, _i: usize, _cil: PathBuf) {
-        self.spust(Uloha::Export, move |u| u.export(_cil, Some(_i)))
+        self.uloz_snimek_se_zbytkem(_i, _cil, Vec::new());
+    }
+    pub fn uloz_snimek_se_zbytkem(&self, i: usize, cil: PathBuf, zbytek: Vec<PathBuf>) {
+        self.spust(Uloha::Export, move |u| {
+            u.export(cil, Some(i), None, &zbytek)
+        })
     }
     /// Rozměry výsledku pro dané nastavení exportu.
     pub fn rozmery_exportu(&self, n: &NastaveniExportu) -> Option<(u32, u32)> {
@@ -318,8 +353,13 @@ impl Stroj {
 }
 
 fn hlidej<T>(f: impl FnOnce() -> Vysledek<T>) -> Vysledek<T> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
-        .unwrap_or_else(|_| Err("Neočekávaná chyba pracovního vlákna.".into()))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| {
+        Err(jadro::t!(
+            "Neočekávaná chyba pracovního vlákna.",
+            "Unexpected worker thread error."
+        )
+        .into())
+    })
 }
 impl Stroj {
     fn vytvor(motor: Motor, cesta: PathBuf, probud: Box<dyn Fn() + Send + Sync>) -> Self {
@@ -339,12 +379,16 @@ impl Stroj {
                 .build()
                 .expect("Nelze založit pracovní vlákna")
         };
+        let exporty = cesta.join("exporty");
+        let uklid = exporty.clone();
+        thread::spawn(move || export::uklid(&uklid));
         let s = Self(Arc::new(Vnitrek {
+            exporty,
             motor,
             stav: Mutex::default(),
             disk: mezipamet::Disk::novy(cesta),
             fronta: Mutex::default(),
-            bazen: pool(8),
+            bazen: pool(vlakna_pripravy(ram())),
             viditelne: pool(2),
             miniatury: pool(1),
             predem: pool(1),
@@ -395,6 +439,11 @@ impl Stroj {
     }
     fn zacni(&self, u: Uloha) -> Prace {
         let mut s = zam(&self.0.stav);
+        if u == Uloha::Export
+            && let Some(v) = &s.v
+        {
+            zam(&v.data.ram).export(true);
+        }
         if u == Uloha::Deflicker {
             // Zrušení předchozího výpočtu už nesmí ukončit nově zadaný.
             s.udalosti
@@ -409,7 +458,7 @@ impl Stroj {
                     uloha: u,
                     hotovo: 0,
                     celkem: 1,
-                    popis: "Příprava".into(),
+                    popis: jadro::t!("Příprava", "Preparing").into(),
                     zacatek: Instant::now(),
                 },
             ),
@@ -432,31 +481,13 @@ impl Stroj {
             let _dohled = dohled;
             let r = hlidej(|| {
                 pr.over()?;
-                let _bd = matches!(u, Uloha::Export | Uloha::Deflicker).then(Bdeni::nove);
+                let _cinnost =
+                    matches!(u, Uloha::Export | Uloha::Deflicker).then(apple::zacni_cinnost);
                 f(&pr)
             });
             pr.konec(r.map(Some))
         }) {
             zaloha.konec(Err(e.into()));
-        }
-    }
-}
-struct Bdeni(Option<std::process::Child>);
-impl Bdeni {
-    fn nove() -> Self {
-        Self(
-            std::process::Command::new("/usr/bin/caffeinate")
-                .args(["-i", "-w", &std::process::id().to_string()])
-                .spawn()
-                .ok(),
-        )
-    }
-}
-impl Drop for Bdeni {
-    fn drop(&mut self) {
-        if let Some(c) = &mut self.0 {
-            let _ = c.kill();
-            let _ = c.wait();
         }
     }
 }
@@ -469,7 +500,9 @@ impl Prace {
         }
     }
     fn projekt(&self) -> Vysledek<&Verze> {
-        self.v.as_ref().ok_or("Není otevřený projekt.".into())
+        self.v
+            .as_ref()
+            .ok_or(jadro::t!("Není otevřený projekt.", "No project is open.").into())
     }
     fn zmen(&self, f: impl FnOnce(&mut Stav)) {
         let mut s = zam(&self.s.0.stav);
@@ -496,10 +529,18 @@ impl Prace {
         })
     }
     fn konec(&self, r: Vysledek<Option<Udalost>>) {
+        if matches!(self.u, Uloha::Nahledy | Uloha::Export) {
+            apple::uvolni();
+        }
         self.zmen(|s| {
             s.bezi.remove(&self.u);
+            if self.u == Uloha::Export
+                && let Some(v) = &self.v
+            {
+                zam(&v.data.ram).export(false);
+            }
             let udalost = match r {
-                Ok(Some(u @ Udalost::Exportovano(_))) => u,
+                Ok(Some(u @ Udalost::Exportovano(..))) => u,
                 _ if self.stop.load(Relaxed) => Udalost::Zruseno(self.u),
                 Ok(Some(u)) => u,
                 Ok(None) => return,

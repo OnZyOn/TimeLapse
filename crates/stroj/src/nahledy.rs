@@ -103,6 +103,7 @@ pub(super) struct Ram {
     pub stav: Vec<StavSnimku>,
     pub krivky: Arc<Krivky>,
     pub hotove: Vec<usize>,
+    opakovane: HashSet<usize>,
     pub vzorky: Vec<Option<Arc<Vzorek>>>,
     male: Lru<usize, Option<Arc<Maly>>>,
     obrazy: Lru<usize, Arc<Obraz>>,
@@ -113,10 +114,57 @@ pub(super) struct Ram {
     svetlo: Vec<Option<[f32; 3]>>,
     neuplne: HashSet<usize>,
     posledni: Option<(usize, Instant)>,
+    exportuje: bool,
     hra: bool,
     zpet: bool,
 }
+fn limit(bajty: u64, exportuje: bool) -> usize {
+    (bajty / 16).min(if exportuje {
+        200_000_000
+    } else {
+        1_500_000_000
+    }) as usize
+}
+fn kopie(bajty: u64, exportuje: bool) -> usize {
+    (48 * limit(bajty, exportuje) / 1_500_000_000).max(1)
+}
 impl Ram {
+    pub(super) fn export(&mut self, bezi: bool) {
+        self.exportuje = bezi;
+        if bezi {
+            self.velke.0.clear();
+            self.textury.0.retain(|((_, _, max, _), _)| *max <= 1024);
+            self.gpu.0.truncate(kopie(ram(), true));
+            self.omez();
+        }
+    }
+    fn omez(&mut self) {
+        let mut zbyva = limit(ram(), self.exportuje);
+        self.obrazy.0.retain(|(_, o)| {
+            let vel = o.data.capacity() * 8;
+            let ponech = vel <= zbyva;
+            zbyva = zbyva.saturating_sub(vel);
+            ponech
+        });
+    }
+    fn obnov_vadne(&mut self) -> bool {
+        let mut zmena = false;
+        for (i, stav) in self.stav.iter_mut().enumerate() {
+            if matches!(stav, StavSnimku::Vadny(_)) {
+                // Probíhající měření má v seznamu hotových snímků vlastní pozici.
+                self.opakovane.insert(i);
+                *stav = StavSnimku::Ceka;
+                zmena = true;
+            }
+        }
+        self.male.0.retain(|(_, m)| m.is_some());
+        if zmena {
+            self.textury
+                .0
+                .retain(|((i, ..), _)| self.stav[*i] != StavSnimku::Ceka);
+        }
+        zmena
+    }
     // Stav patří datům snímku. Změna úprav vadný zdroj neopraví.
     fn vadny_zdroj(&self, t: Ukol) -> bool {
         let i = match t {
@@ -242,13 +290,7 @@ impl Stroj {
             merit.then(|| v.data.mereni.fetch_add(1, Relaxed) + 1)
         };
         if stejna.is_none() && n > 0 {
-            let u = self.zacni(Uloha::Nahledy);
-            u.postup(0, n, "Příprava náhledů");
-            let dalsi = Arc::new(AtomicUsize::new(0));
-            let hotovo = Arc::new(AtomicUsize::new(0));
-            for _ in 0..n.min(8) {
-                self.priprav(u.clone(), dalsi.clone(), hotovo.clone())
-            }
+            self.priprav_vse(n);
         }
         if let Some(id) = id
             && n > 0
@@ -258,7 +300,36 @@ impl Stroj {
             v.prepocitej_po()
         }
     }
-    fn priprav(&self, u: Prace, dalsi: Arc<AtomicUsize>, hotovo: Arc<AtomicUsize>) {
+    pub fn zkus_znovu(&self) {
+        let Some(v) = self.verze() else { return };
+        let id = {
+            let mut a = zam(&v.data.ram);
+            if !a.obnov_vadne() {
+                return;
+            }
+            v.data.mereni.fetch_add(1, Relaxed) + 1
+        };
+        self.priprav_vse(v.p.snimky.len());
+        self.mer(v, id);
+    }
+    fn priprav_vse(&self, n: usize) {
+        let u = self.zacni(Uloha::Nahledy);
+        u.postup(0, n, jadro::t!("Příprava náhledů", "Preparing previews"));
+        let dalsi = Arc::new(AtomicUsize::new(0));
+        let hotovo = Arc::new(AtomicUsize::new(0));
+        // Mac zůstane vzhůru, dokud pracuje aspoň jedno vlákno přípravy.
+        let bdi = Arc::new(apple::zacni_cinnost());
+        for _ in 0..n.min(self.0.bazen.current_num_threads()) {
+            self.priprav(u.clone(), dalsi.clone(), hotovo.clone(), bdi.clone())
+        }
+    }
+    fn priprav(
+        &self,
+        u: Prace,
+        dalsi: Arc<AtomicUsize>,
+        hotovo: Arc<AtomicUsize>,
+        _bdi: Arc<apple::Cinnost>,
+    ) {
         self.0.bazen.spawn_fifo(move || {
             let r = hlidej(|| {
                 u.over()?;
@@ -272,11 +343,11 @@ impl Stroj {
                     let _ = v.pracovni(&u.s, i);
                 }
                 let k = hotovo.fetch_add(1, Relaxed) + 1;
-                u.postup(k, n, "Příprava náhledů");
+                u.postup(k, n, jadro::t!("Příprava náhledů", "Preparing previews"));
                 if k == n {
                     u.konec(Ok(None))
                 } else {
-                    u.s.priprav(u.clone(), dalsi, hotovo)
+                    u.s.priprav(u.clone(), dalsi, hotovo, _bdi)
                 }
                 Ok(())
             });
@@ -359,8 +430,9 @@ impl Stroj {
         if i >= n || max == 0 {
             return None;
         }
-        let k = (i, r, max, v.rev);
         let mut a = zam(&v.data.ram);
+        let max = if a.exportuje { max.min(1024) } else { max };
+        let k = (i, r, max, v.rev);
 
         if let Some((j, t)) = a.posledni {
             if i != j {
@@ -374,6 +446,7 @@ impl Stroj {
         }
         let smer = if a.zpet { -1 } else { 1 };
         let hra = a.hra;
+        let exportuje = a.exportuje;
         a.obnov_opar(i);
         let x = a.textury.dej(&k);
         let zaloha = a
@@ -386,6 +459,7 @@ impl Stroj {
         if x.is_none() {
             self.zadej(&v, Ukol::Zobraz(k), 0)
         } else if !hra
+            && !exportuje
             && x.as_ref().is_some_and(|x| x.1)
             && !zam(&self.0.fronta).zadane.contains(&Ukol::Zobraz(k))
         {
@@ -443,7 +517,7 @@ impl Verze {
         if let Some(o) = a.obrazy.dej(&i) {
             return Ok(o);
         }
-        if a.stav[i] == StavSnimku::Ceka {
+        if a.stav[i] == StavSnimku::Ceka && !a.opakovane.remove(&i) {
             a.hotove.push(i);
         }
         match r {
@@ -455,13 +529,7 @@ impl Verze {
                 let o = Arc::new(o);
                 a.stav[i] = StavSnimku::Pripraven;
                 a.obrazy.0.push_front((i, o.clone()));
-                let mut zbyva = 1_500_000_000usize;
-                a.obrazy.0.retain(|(_, o)| {
-                    let vel = o.data.capacity() * 8;
-                    let ponech = vel <= zbyva;
-                    zbyva = zbyva.saturating_sub(vel);
-                    ponech
-                });
+                a.omez();
                 Ok(o)
             }
             Err(e) => {
@@ -473,7 +541,7 @@ impl Verze {
     fn dekoduj(&self, i: usize, max: Option<u32>, viditelny: bool) -> Vysledek<Obraz> {
         let s = &self.p.snimky[i];
         if s.reference >= s.fotky.len() {
-            return Err("Chybí fotografie.".into());
+            return Err(jadro::t!("Chybí fotografie.", "No photos found.").into());
         }
         let priorita = &self.data.priorita;
         let cti = |f: &Fotka| {
@@ -519,7 +587,9 @@ impl Verze {
         }
         let o = self.nacti_pracovni(s, i, viditelny)?;
         let z = s.0.motor.nahraj(&o);
-        zam(&self.data.ram).gpu.vloz(i, z.clone(), 48);
+        let mut a = zam(&self.data.ram);
+        let n = kopie(ram(), a.exportuje);
+        a.gpu.vloz(i, z.clone(), n);
         Ok(z)
     }
     pub(super) fn param(&self, s: &Stroj, i: usize, r: Rezim, max: Option<u32>) -> Parametry {
@@ -609,6 +679,9 @@ impl Verze {
                     return Ok(());
                 }
                 let ostry = matches!(t, Ukol::Ostry(_));
+                if (ostry || max > 1024) && zam(ram).exportuje {
+                    return Ok(());
+                }
                 let f = self.p.snimky[i].hlavni();
                 let q = self.param_pro(s, i, r, Some(max), false);
                 let [l, t, pravy, b] = q.geometrie.orez;
@@ -622,14 +695,27 @@ impl Verze {
                     ((pravy - l) * x as f32).max((b - t) * y as f32) / w.max(h).max(1) as f32;
                 let cil = ((max as f32 / pomer).ceil() as u32).min(w.max(h));
                 let z = if ostry && cil > 1024 {
-                    let ulozeny = zam(ram).velke.dej(&(i, cil));
+                    let ulozeny = {
+                        let mut a = zam(ram);
+                        if a.exportuje {
+                            return Ok(());
+                        }
+                        a.velke.dej(&(i, cil))
+                    };
                     if let Some(z) = ulozeny {
                         z
                     } else {
                         let _prednost = self.data.priorita.zacni();
                         let o = self.dekoduj(i, (cil < w.max(h)).then_some(cil), true)?;
+                        if zam(ram).exportuje {
+                            return Ok(());
+                        }
                         let z = m.nahraj(&o);
-                        zam(ram).velke.vloz((i, cil), z.clone(), 2);
+                        let mut a = zam(ram);
+                        if a.exportuje {
+                            return Ok(());
+                        }
+                        a.velke.vloz((i, cil), z.clone(), 2);
                         z
                     }
                 } else {
@@ -654,6 +740,9 @@ impl Verze {
                 };
                 let tex = m.vykresli_texturu(&z, &q)?;
                 let mut a = zam(ram);
+                if (ostry || max > 1024) && a.exportuje {
+                    return Ok(());
+                }
                 a.textury.vloz(k, (tex, !ostry && cil > 1024), 10);
                 let mut velke = 0;
                 a.textury.0.retain(|(_, (t, _))| {
@@ -762,7 +851,9 @@ mod testy {
 #[test]
 fn vadny_snimek_nevyzaduje_dalsi_prekresleni() {
     let mut ram = Ram {
-        stav: vec![StavSnimku::Vadny("Chyba čtení".into())],
+        stav: vec![StavSnimku::Vadny(
+            jadro::t!("Chyba čtení", "Read error").into(),
+        )],
         ..Default::default()
     };
     for rev in 1..=2 {
@@ -770,6 +861,23 @@ fn vadny_snimek_nevyzaduje_dalsi_prekresleni() {
         assert!(ram.vadny_zdroj(Ukol::Zobraz((0, Rezim::Po, 1024, rev))));
         assert!(ram.vadny_zdroj(Ukol::Ostry((0, Rezim::Po, 2048, rev))));
     }
-    ram.stav[0] = StavSnimku::Ceka;
+    ram.hotove.push(0);
+    ram.male.vloz(0, None, 1);
+    assert!(ram.obnov_vadne());
+    assert_eq!(ram.hotove, [0]);
+    assert!(ram.opakovane.contains(&0) && ram.male.0.is_empty());
+    assert_eq!(ram.stav[0], StavSnimku::Ceka);
+    assert!(!ram.obnov_vadne());
     assert!(!ram.vadny_zdroj(Ukol::Histogram(0, 1)));
+}
+
+#[test]
+fn pamet_nahledu() {
+    for (gb, pocet, gpu) in [(8, 3, 17), (16, 5, 34), (24, 8, 48)] {
+        let n = gb << 30;
+        assert_eq!(vlakna_pripravy(n), pocet);
+        assert_eq!(limit(n, false), (n as usize / 16).min(1_500_000_000));
+        assert_eq!(kopie(n, false), gpu);
+        assert_eq!(limit(n, true), 200_000_000);
+    }
 }

@@ -25,15 +25,7 @@ pub enum Pomer {
     P(u32, u32),
 }
 impl Pomer {
-    pub const VSE: [(Self, &'static str); 7] = [
-        (Self::Volny, "Volný"),
-        (Self::Puvodni, "Původní"),
-        (Self::P(16, 9), "16 : 9"),
-        (Self::P(4, 3), "4 : 3"),
-        (Self::P(1, 1), "1 : 1"),
-        (Self::P(9, 16), "9 : 16"),
-        (Self::P(21, 9), "21 : 9"),
-    ];
+    pub const VSE: Pomery = Pomery;
     /// Šířka ku výšce v podílech celého obrazu o rozměrech `cely`.
     pub fn podil(self, cely: Vec2) -> Option<f32> {
         match self {
@@ -41,6 +33,34 @@ impl Pomer {
             Self::Puvodni => Some(1.),
             Self::P(a, b) => Some(a as f32 / b as f32 * cely.y / cely.x),
         }
+    }
+}
+
+pub struct Pomery;
+
+impl Pomery {
+    pub fn chunks(self, n: usize) -> std::slice::Chunks<'static, (Pomer, &'static str)> {
+        let pomery: &'static [(Pomer, &str)] = jadro::t!(
+            &[
+                (Pomer::Volny, "Volný"),
+                (Pomer::Puvodni, "Původní"),
+                (Pomer::P(16, 9), "16 : 9"),
+                (Pomer::P(4, 3), "4 : 3"),
+                (Pomer::P(1, 1), "1 : 1"),
+                (Pomer::P(9, 16), "9 : 16"),
+                (Pomer::P(21, 9), "21 : 9"),
+            ],
+            &[
+                (Pomer::Volny, "Free"),
+                (Pomer::Puvodni, "Original"),
+                (Pomer::P(16, 9), "16 : 9"),
+                (Pomer::P(4, 3), "4 : 3"),
+                (Pomer::P(1, 1), "1 : 1"),
+                (Pomer::P(9, 16), "9 : 16"),
+                (Pomer::P(21, 9), "21 : 9"),
+            ],
+        );
+        pomery.chunks(n)
     }
 }
 
@@ -389,7 +409,7 @@ impl Aplikace {
         // Potřebné rozlišení po skocích, aby změna velikosti okna nepočítala stále znovu.
         let delsi = velikost.max_elem() * ppp;
         let skutecny = v.max_elem().ceil() as u32;
-        let max = if self.pohled.hraje.is_some() {
+        let max = if self.pohled.hraje.is_some() || self.uloha(stroj::Uloha::Export).is_some() {
             1024
         } else if self.pohled.meritko == 0. || orezava {
             ((delsi / 256.).ceil() as u32 * 256).clamp(512, 2048)
@@ -440,17 +460,23 @@ impl Aplikace {
         // Popisky v rohu, aby bylo vždy jasné, co je vidět.
         let mut popisky: Vec<(String, Color32)> = vec![];
         if self.pohled.pred {
-            popisky.push(("Před úpravami".into(), TEXT));
+            popisky.push((jadro::t!("Před úpravami", "Before edits").into(), TEXT));
         }
         if self.asist.ukaz_navrh {
-            popisky.push(("Návrh asistenta".into(), MODRA_SVETLA));
+            popisky.push((
+                jadro::t!("Návrh asistenta", "Assistant suggestion").into(),
+                MODRA_SVETLA,
+            ));
         }
         let vynechan = self
             .projekt()
             .and_then(|p| p.snimky.get(self.pohled.snimek))
             .is_some_and(|s| s.vynechan);
         if vynechan {
-            popisky.push(("Vynechaný snímek".into(), VAROVANI));
+            popisky.push((
+                jadro::t!("Vynechaný snímek", "Skipped frame").into(),
+                VAROVANI,
+            ));
         }
         let mut x = plocha.left() + 12.;
         for (s, b) in popisky {
@@ -471,8 +497,9 @@ impl Aplikace {
         let u = &mut vpravo;
         u.spacing_mut().item_spacing.x = 4.;
         let mut celek = self.pohled.meritko == 0.;
-        let procent = format!(
+        let procent = jadro::tf!(
             "{}\u{a0}%",
+            "{}%",
             cislo(
                 if celek {
                     100.
@@ -482,34 +509,50 @@ impl Aplikace {
                 0
             )
         );
-        if prepinac(
+        if crate::panely::prepinac_s_popisem(
             u,
             "Zvětšení",
+            jadro::t!("Zvětšení", "Zoom"),
             &mut celek,
-            &[(true, "Celek"), (false, &procent)],
+            &[(true, jadro::t!("Celek", "Fit")), (false, &procent)],
             136.,
         ) {
             self.pohled.meritko = if celek { 0. } else { 1. };
         }
         u.add_space(6.);
-        if IkonaTl::nova(Ikona::Prepaly, "Vyznačit přepaly a slité stíny")
-            .aktivni(self.pohled.prepaly)
-            .ukaz(u)
-            .clicked()
+        if IkonaTl::nova(
+            Ikona::Prepaly,
+            jadro::t!(
+                "Vyznačit přepaly a slité stíny",
+                "Show clipped highlights and shadows"
+            ),
+        )
+        .aktivni(self.pohled.prepaly)
+        .ukaz(u)
+        .clicked()
         {
             self.pohled.prepaly = !self.pohled.prepaly;
         }
-        if IkonaTl::nova(Ikona::Porovnat, "Ukázat snímek před úpravami (\\ nebo B)")
-            .aktivni(self.pohled.pred)
-            .ukaz(u)
-            .clicked()
+        if IkonaTl::nova(
+            Ikona::Porovnat,
+            jadro::t!(
+                "Ukázat snímek před úpravami (\\ nebo B)",
+                "Show frame before edits (\\ or B)"
+            ),
+        )
+        .aktivni(self.pohled.pred)
+        .ukaz(u)
+        .clicked()
         {
             self.pohled.pred = !self.pohled.pred;
         }
-        if IkonaTl::nova(Ikona::Orez, "Ořez a narovnání")
-            .aktivni(self.pohled.orez.is_some())
-            .ukaz(u)
-            .clicked()
+        if IkonaTl::nova(
+            Ikona::Orez,
+            jadro::t!("Ořez a narovnání", "Crop and straighten"),
+        )
+        .aktivni(self.pohled.orez.is_some())
+        .ukaz(u)
+        .clicked()
         {
             self.prepni_orez();
         }
@@ -533,7 +576,11 @@ impl Aplikace {
             udaje.push(format!("ISO\u{a0}{}", cislo(i, 0)));
         }
         if s.je_hdr() {
-            udaje.push(format!("HDR z {} expozic", s.fotky.len()));
+            udaje.push(jadro::tf!(
+                "HDR z {} expozic",
+                "HDR from {} exposures",
+                s.fotky.len()
+            ));
         }
         let p = ui.painter();
         let y = r.center().y;
@@ -725,10 +772,13 @@ impl Aplikace {
                     q.rect_filled(z, 6., Color32::from_rgba_unmultiplied(24, 24, 22, 215));
                     let mut c =
                         ui.new_child(egui::UiBuilder::new().id_salt(("smaz", k)).max_rect(z));
-                    if IkonaTl::nova(Ikona::Kos, "Smazat oblast (Delete)")
-                        .velikost(24.)
-                        .ukaz(&mut c)
-                        .clicked()
+                    if IkonaTl::nova(
+                        Ikona::Kos,
+                        jadro::t!("Smazat oblast (Delete)", "Delete area (Delete)"),
+                    )
+                    .velikost(24.)
+                    .ukaz(&mut c)
+                    .clicked()
                     {
                         self.smaz_vybrane();
                         return;
@@ -740,7 +790,10 @@ impl Aplikace {
             self.uprav(|p| p.deflicker.oblasti[k] = srovnej(o));
         }
         if oblasti.is_empty() {
-            let s = "Měří se celý snímek. Tažením myší vyznačte klidnou část, třeba oblohu.";
+            let s = jadro::t!(
+                "Měří se celý snímek. Tažením myší vyznačte klidnou část, třeba oblohu.",
+                "Metering the whole frame. Drag to select an area with little movement, such as the sky."
+            );
             let w = (sirka(ui, s, male()) + 28.).min(plocha.width() - 32.);
             let r = Rect::from_center_size(
                 pos2(plocha.center().x, plocha.bottom() - 30.),
@@ -768,7 +821,7 @@ impl Aplikace {
         let (vynechan, chybi) = (s.vynechan, s.fotky.iter().any(|f| !f.cesta.exists()));
         let r = Rect::from_center_size(
             plocha.center(),
-            vec2((plocha.width() - 48.).min(420.), 190.),
+            vec2((plocha.width() - 48.).min(420.), 224.),
         );
         let mut u = ui.new_child(
             egui::UiBuilder::new()
@@ -779,26 +832,37 @@ impl Aplikace {
         ikony::kresli(u.painter(), c.center(), Ikona::Varovani, VAROVANI);
         u.label(
             egui::RichText::new(if chybi {
-                "Fotografie chybí"
+                jadro::t!("Fotografie chybí", "Photo missing")
             } else {
-                "Fotografii nejde načíst"
+                jadro::t!("Fotografii nejde načíst", "Couldn’t load photo")
             })
             .font(tucne(16.)),
         );
         odstavec(&mut u, duvod);
         u.add_space(4.);
+        if u.push_id("zkus_znovu", |ui| {
+            Tl::nove(jadro::t!("Zkusit znovu", "Try again")).ukaz(ui)
+        })
+        .inner
+        .clicked()
+        {
+            self.stroj.zkus_znovu();
+        }
         let popis = if vynechan {
-            "Vrátit snímek do videa"
+            jadro::t!("Vrátit snímek do videa", "Restore frame to video")
         } else {
-            "Vynechat snímek"
+            jadro::t!("Vynechat snímek", "Skip frame")
         };
         if Tl::hlavni(popis).ukaz(&mut u).clicked() {
             self.uprav(|p| p.snimky[i].vynechan = !vynechan);
         }
         if chybi
-            && Tl::nove("Najít přesunuté fotografie…")
-                .ukaz(&mut u)
-                .clicked()
+            && Tl::nove(jadro::t!(
+                "Najít přesunuté fotografie…",
+                "Find moved photos…"
+            ))
+            .ukaz(&mut u)
+            .clicked()
         {
             self.dialog = Some(crate::dialogy::Dialog::Chybejici);
         }

@@ -167,8 +167,8 @@ fn tok_a_video() {
     assert!(jpg.iter().all(|(_, b)| b.starts_with(&[255, 216])));
     let cil = c.join("výsledek.mp4");
     if apple::umi(Format::H264, 320, 180) {
-        s.exportuj(cil.clone());
-        assert!(matches!(udalost(&s), Udalost::Exportovano(_)));
+        s.exportuj(cil.clone(), None);
+        assert!(matches!(udalost(&s), Udalost::Exportovano(..)));
         let v = apple::info_videa(&cil).unwrap();
         assert_eq!((v.sirka, v.vyska, v.snimku), (320, 180, 32))
     } else {
@@ -177,8 +177,8 @@ fn tok_a_video() {
     p.export.format = Format::Jpg;
     s.nastav(&p);
     let cil = c.join("výstup");
-    s.exportuj(cil.clone());
-    assert!(matches!(udalost(&s), Udalost::Exportovano(_)));
+    s.exportuj(cil.clone(), None);
+    assert!(matches!(udalost(&s), Udalost::Exportovano(..)));
     let y: Vec<_> = najdi_fotky(&cil)
         .unwrap()
         .iter()
@@ -186,7 +186,7 @@ fn tok_a_video() {
         .collect();
     assert_eq!(y.len(), 32);
     assert!(chveni(&y) * 10. < chveni(&k.puvodni));
-    s.exportuj(cil);
+    s.exportuj(cil, None);
     assert!(matches!(
         udalost(&s),
         Udalost::Chyba {
@@ -214,7 +214,7 @@ fn preruseni_a_vymena() {
     assert_eq!(korekce(&s).len(), 20);
     assert!(matches!(s.stav(9), StavSnimku::Vadny(_)));
     let cil = c.join("série");
-    s.exportuj(cil.clone());
+    s.exportuj(cil.clone(), None);
     s.zrus(Uloha::Export);
     assert!(matches!(udalost(&s), Udalost::Zruseno(Uloha::Export)));
     assert!(!cil.exists());
@@ -224,19 +224,8 @@ fn preruseni_a_vymena() {
             .flatten()
             .any(|e| e.file_name().to_string_lossy().starts_with(".timelapse"))
     );
-    s.exportuj(cil.clone());
-    let mut varovani = false;
-    cekej(|| {
-        for u in s.udalosti() {
-            match u {
-                Udalost::Upozorneni(_) => varovani = true,
-                Udalost::Exportovano(_) => return Some(()),
-                e => panic!("{e:?}"),
-            }
-        }
-        None
-    });
-    assert!(varovani);
+    s.exportuj(cil.clone(), None);
+    assert!(matches!(udalost(&s), Udalost::Exportovano(_, nahrady) if nahrady == [10]));
     assert_eq!(najdi_fotky(&cil).unwrap().len(), 20);
     s.zavri();
     assert!(s.prubeh().is_empty())

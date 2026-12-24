@@ -39,6 +39,7 @@ impl Prikaz {
     ];
 }
 thread_local! {
+    static CIL: std::cell::RefCell<Option<Retained<Cil>>> = const { std::cell::RefCell::new(None) };
     static SNIMEK: std::cell::RefCell<Option<Retained<NSMenuItem>>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -48,7 +49,7 @@ pub(crate) fn nastav_snimek(bezi: bool) {
             && i.isEnabled() == bezi
         {
             i.setEnabled(!bezi);
-            let text = bezi.then(|| NSString::from_str(crate::panely::export::CEKA_NA_EXPORT));
+            let text = bezi.then(|| NSString::from_str(crate::panely::export::ceka_na_export()));
             i.setToolTip(text.as_deref());
         }
     });
@@ -96,6 +97,7 @@ pub fn vytvor(ctx: &eframe::egui::Context) {
     if let Ok(mut o) = OKNO.lock() {
         *o = Some(ctx.clone());
     }
+    let bezi = SNIMEK.with_borrow(|p| p.as_ref().is_some_and(|i| !i.isEnabled()));
     // SAFETY: init z NSObject.
     let cil: Retained<Cil> = unsafe { msg_send![Cil::alloc(m), init] };
     let hlavni = NSMenu::new(m);
@@ -143,42 +145,117 @@ pub fn vytvor(ctx: &eframe::egui::Context) {
     let cara = |n: &NSMenu| n.addItem(&NSMenuItem::separatorItem(m));
 
     let a = nabidka("TimeLapse");
-    polozka(&a, "O aplikaci TimeLapse", "", false, Prikaz::OAplikaci);
     polozka(
         &a,
-        "Zkontrolovat aktualizace…",
+        jadro::t!("O aplikaci TimeLapse", "About TimeLapse"),
+        "",
+        false,
+        Prikaz::OAplikaci,
+    );
+    polozka(
+        &a,
+        jadro::t!("Zkontrolovat aktualizace…", "Check for Updates…"),
         "",
         false,
         Prikaz::Aktualizace,
     );
     cara(&a);
-    polozka(&a, "Nastavení…", ",", false, Prikaz::Nastaveni);
+    polozka(
+        &a,
+        jadro::t!("Nastavení…", "Settings…"),
+        ",",
+        false,
+        Prikaz::Nastaveni,
+    );
     cara(&a);
-    systemova(&a, "Skrýt TimeLapse", "h", sel!(hide:));
-    systemova(&a, "Skrýt ostatní", "", sel!(hideOtherApplications:));
-    systemova(&a, "Zobrazit vše", "", sel!(unhideAllApplications:));
+    systemova(
+        &a,
+        jadro::t!("Skrýt TimeLapse", "Hide TimeLapse"),
+        "h",
+        sel!(hide:),
+    );
+    systemova(
+        &a,
+        jadro::t!("Skrýt ostatní", "Hide Others"),
+        "",
+        sel!(hideOtherApplications:),
+    );
+    systemova(
+        &a,
+        jadro::t!("Zobrazit vše", "Show All"),
+        "",
+        sel!(unhideAllApplications:),
+    );
     cara(&a);
-    polozka(&a, "Ukončit TimeLapse", "q", false, Prikaz::Ukoncit);
+    polozka(
+        &a,
+        jadro::t!("Ukončit TimeLapse", "Quit TimeLapse"),
+        "q",
+        false,
+        Prikaz::Ukoncit,
+    );
 
-    let s = nabidka("Soubor");
-    polozka(&s, "Nový projekt z fotografií…", "n", false, Prikaz::Novy);
-    polozka(&s, "Otevřít projekt…", "o", false, Prikaz::Otevrit);
+    let s = nabidka(jadro::t!("Soubor", "File"));
+    polozka(
+        &s,
+        jadro::t!("Nový projekt z fotografií…", "New Project from Photos…"),
+        "n",
+        false,
+        Prikaz::Novy,
+    );
+    polozka(
+        &s,
+        jadro::t!("Otevřít projekt…", "Open Project…"),
+        "o",
+        false,
+        Prikaz::Otevrit,
+    );
     cara(&s);
-    polozka(&s, "Uložit", "s", false, Prikaz::Ulozit);
-    polozka(&s, "Uložit jako…", "s", true, Prikaz::UlozitJako);
-    polozka(&s, "Uložit tento snímek…", "", false, Prikaz::Snimek);
+    polozka(&s, jadro::t!("Uložit", "Save"), "s", false, Prikaz::Ulozit);
+    polozka(
+        &s,
+        jadro::t!("Uložit jako…", "Save As…"),
+        "s",
+        true,
+        Prikaz::UlozitJako,
+    );
+    polozka(
+        &s,
+        jadro::t!("Uložit tento snímek…", "Save This Frame…"),
+        "",
+        false,
+        Prikaz::Snimek,
+    );
     cara(&s);
-    polozka(&s, "Zavřít projekt", "w", false, Prikaz::Zavrit);
+    polozka(
+        &s,
+        jadro::t!("Zavřít projekt", "Close Project"),
+        "w",
+        false,
+        Prikaz::Zavrit,
+    );
 
-    let o = nabidka("Okno");
-    systemova(&o, "Minimalizovat", "m", sel!(performMiniaturize:));
-    systemova(&o, "Zvětšit", "", sel!(performZoom:));
-    let n = nabidka("Nápověda");
-    polozka(&n, "Klávesové zkratky", "", false, Prikaz::Zkratky);
+    let o = nabidka(jadro::t!("Okno", "Window"));
+    systemova(
+        &o,
+        jadro::t!("Minimalizovat", "Minimize"),
+        "m",
+        sel!(performMiniaturize:),
+    );
+    systemova(&o, jadro::t!("Zvětšit", "Zoom"), "", sel!(performZoom:));
+    let n = nabidka(jadro::t!("Nápověda", "Help"));
+    polozka(
+        &n,
+        jadro::t!("Klávesové zkratky", "Keyboard Shortcuts"),
+        "",
+        false,
+        Prikaz::Zkratky,
+    );
 
     NSApplication::sharedApplication(m).setMainMenu(Some(&hlavni));
-    // Nabídka drží cíl jen slabě, proto se nechá žít do konce běhu.
-    std::mem::forget(cil);
+    nastav_snimek(bezi);
+    // Nabídka drží cíl jen slabě.
+    CIL.replace(Some(cil));
 }
 
 impl Aplikace {

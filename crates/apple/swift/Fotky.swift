@@ -13,7 +13,7 @@ func most(_ prace: () throws -> Void) -> UnsafeMutablePointer<CChar>? {
     autoreleasepool {
         do { try prace(); return nil }
         catch let chyba as Zprava { return strdup(chyba.text) }
-        catch { return strdup("Operace selhala. \(error.localizedDescription)") }
+        catch { return strdup(t("Operace selhala. \(error.localizedDescription)", "The operation failed. \(error.localizedDescription)")) }
     }
 }
 
@@ -23,7 +23,7 @@ func adresa(_ cesta: UnsafePointer<CChar>) -> URL {
 
 func docasna(_ cil: URL) throws -> URL {
     guard !FileManager.default.fileExists(atPath: cil.path) else {
-        throw Zprava("Cílový soubor už existuje.")
+        throw Zprava(t("Cílový soubor už existuje.", "The destination file already exists."))
     }
     return cil.deletingLastPathComponent().appendingPathComponent(".timelapse-\(UUID().uuidString)")
 }
@@ -33,9 +33,9 @@ func presun(_ zdroj: URL, _ cil: URL) throws {
         try cil.withUnsafeFileSystemRepresentation { b in
             if renamex_np(a!, b!, UInt32(RENAME_EXCL)) == 0 { return }
             let chyba = errno
-            if chyba == EEXIST { throw Zprava("Cílový soubor už existuje.") }
+            if chyba == EEXIST { throw Zprava(t("Cílový soubor už existuje.", "The destination file already exists.")) }
             guard chyba == ENOTSUP || chyba == EINVAL else {
-                throw Zprava("Výsledný soubor se nepodařilo přejmenovat.")
+                throw Zprava(t("Výsledný soubor se nepodařilo přejmenovat.", "Couldn’t rename the output file."))
             }
             // Fotky i video zapisujeme do souboru. Na exFAT nejprve obsadíme jeho jméno.
             try presunSoubor(a!, b!)
@@ -46,13 +46,13 @@ func presun(_ zdroj: URL, _ cil: URL) throws {
 private func presunSoubor(_ a: UnsafePointer<CChar>, _ b: UnsafePointer<CChar>) throws {
     let soubor = Darwin.open(b, O_WRONLY | O_CREAT | O_EXCL, mode_t(0o600))
     guard soubor >= 0 else {
-        if errno == EEXIST { throw Zprava("Cílový soubor už existuje.") }
-        throw Zprava("Cílový soubor se nepodařilo vytvořit.")
+        if errno == EEXIST { throw Zprava(t("Cílový soubor už existuje.", "The destination file already exists.")) }
+        throw Zprava(t("Cílový soubor se nepodařilo vytvořit.", "Couldn’t create the destination file."))
     }
     defer { Darwin.close(soubor) }
     if Darwin.rename(a, b) != 0 {
         Darwin.unlink(b)
-        throw Zprava("Výsledný soubor se nepodařilo přejmenovat.")
+        throw Zprava(t("Výsledný soubor se nepodařilo přejmenovat.", "Couldn’t rename the output file."))
     }
 }
 
@@ -67,24 +67,59 @@ let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
 let pracovni = CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020)!
 // Společný kontext by dekódování RAW řadil za sebe, proto má každé vlákno vlastní.
 private let klicKontextu = "timelapse.kontext"
-func kontext() -> CIContext {
-    if let k = Thread.current.threadDictionary[klicKontextu] as? CIContext { return k }
-    let k = CIContext(options: [.workingColorSpace: pracovni, .cacheIntermediates: false])
+private final class Kontext {
+    let ci = CIContext(options: [.workingColorSpace: pracovni, .cacheIntermediates: false, .memoryTarget: 384])
+    let zamek = NSLock()
+}
+
+private let kontexty = NSHashTable<Kontext>.weakObjects()
+private let zamekKontextu = NSLock()
+
+private func kontext() -> Kontext {
+    if let k = Thread.current.threadDictionary[klicKontextu] as? Kontext { return k }
+    let k = Kontext()
     Thread.current.threadDictionary[klicKontextu] = k
+    zamekKontextu.withLock { kontexty.add(k) }
     return k
 }
 
-func zdroj(_ url: URL) throws -> CGImageSource {
+@_cdecl("tl_uvolni")
+func uvolni() {
+    autoreleasepool {
+        let seznam = zamekKontextu.withLock { kontexty.allObjects }
+        for k in seznam where k.zamek.try() {
+            defer { k.zamek.unlock() }
+            k.ci.clearCaches()
+        }
+    }
+}
+
+private func overJpeg(_ url: URL, cely: Bool) throws -> Bool {
+    if cely { return uplnyJpeg(try Data(contentsOf: url, options: .mappedIfSafe)) }
+    let soubor = try FileHandle(forReadingFrom: url)
+    defer { try? soubor.close() }
+    let delka = try soubor.seekToEnd()
+    let pocet = min(delka, 4096)
+    try soubor.seek(toOffset: delka - pocet)
+    let konec = try soubor.read(upToCount: Int(pocet))
+    return konec?.range(of: Data([0xff, 0xd9])) != nil
+}
+
+@_cdecl("tl_test_jpeg")
+func testJpeg(_ cesta: UnsafePointer<CChar>, _ cely: Bool) -> Bool {
+    (try? overJpeg(adresa(cesta), cely: cely)) == true
+}
+
+func zdroj(_ url: URL, cely: Bool = false) throws -> CGImageSource {
     guard FileManager.default.fileExists(atPath: url.path) else {
-        throw Zprava("Soubor neexistuje.")
+        throw Zprava(t("Soubor neexistuje.", "The file doesn’t exist."))
     }
     guard let s = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
           CGImageSourceGetCount(s) > 0 else {
-        throw Zprava("Soubor je poškozený nebo má nepodporovaný formát.")
+        throw Zprava(t("Soubor je poškozený nebo má nepodporovaný formát.", "The file is damaged or uses an unsupported format."))
     }
     if CGImageSourceGetType(s) as String? == UTType.jpeg.identifier {
-        let data = try Data(contentsOf: url, options: .alwaysMapped)
-        guard uplnyJpeg(data) else { throw Zprava("Obrázek JPEG je poškozený nebo neúplný.") }
+        guard try overJpeg(url, cely: cely) else { throw Zprava(t("Obrázek JPEG je poškozený nebo neúplný.", "The JPEG image is damaged or incomplete.")) }
     }
     return s
 }
@@ -122,7 +157,7 @@ func vlastnosti(_ zdroj: CGImageSource) throws -> [CFString: Any] {
     guard let p = CGImageSourceCopyPropertiesAtIndex(zdroj, 0, nil) as? [CFString: Any],
           p[kCGImagePropertyPixelWidth] is UInt32, p[kCGImagePropertyPixelHeight] is UInt32,
           CGImageSourceGetStatusAtIndex(zdroj, 0) == .statusComplete else {
-        throw Zprava("Obrázek je poškozený nebo neúplný.")
+        throw Zprava(t("Obrázek je poškozený nebo neúplný.", "The image is damaged or incomplete."))
     }
     return p
 }
@@ -164,9 +199,9 @@ func metadata(_ cesta: UnsafePointer<CChar>, _ rozmer: UnsafeMutablePointer<UInt
 }
 
 func raw(_ url: URL) throws -> CIRAWFilter {
-    guard FileManager.default.fileExists(atPath: url.path) else { throw Zprava("Soubor neexistuje.") }
+    guard FileManager.default.fileExists(atPath: url.path) else { throw Zprava(t("Soubor neexistuje.", "The file doesn’t exist.")) }
     guard let filtr = CIRAWFilter(imageURL: url) else {
-        throw Zprava("RAW je poškozený nebo tento fotoaparát není podporovaný.")
+        throw Zprava(t("RAW je poškozený nebo tento fotoaparát není podporovaný.", "The RAW file is damaged or the camera is unsupported."))
     }
     return filtr
 }
@@ -193,12 +228,12 @@ func nahled(_ cesta: UnsafePointer<CChar>, _ maximum: UInt32, _ stav: UnsafeMuta
             kCGImageSourceCreateThumbnailFromImageIfAbsent: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: maximum
-        ] as CFDictionary) else { throw Zprava("Fotografie nemá čitelný náhled.") }
+        ] as CFDictionary) else { throw Zprava(t("Fotografie nemá čitelný náhled.", "The photo has no readable preview.")) }
         guard let cil = alokuj(stav, UInt32(cg.width), UInt32(cg.height)),
               let kresba = CGContext(data: cil, width: cg.width, height: cg.height, bitsPerComponent: 8,
                                      bytesPerRow: cg.width * 4, space: srgb,
                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
-            throw Zprava("Na náhled není dost paměti.")
+            throw Zprava(t("Na náhled není dost paměti.", "Not enough memory for the preview."))
         }
         kresba.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
     }
@@ -221,7 +256,7 @@ func nacti(_ cesta: UnsafePointer<CChar>, _ jeRaw: Bool, _ maximum: UInt32,
                 let id = String(cString: verze)
                 if f.decoderVersion.rawValue != id {
                     guard let zadana = f.supportedDecoderVersions.first(where: { $0.rawValue == id }) else {
-                        throw Zprava("Požadovaná verze RAW dekodéru není dostupná.")
+                        throw Zprava(t("Požadovaná verze RAW dekodéru není dostupná.", "The requested RAW decoder version is unavailable."))
                     }
                     f.decoderVersion = zadana
                 }
@@ -250,11 +285,11 @@ func nacti(_ cesta: UnsafePointer<CChar>, _ jeRaw: Bool, _ maximum: UInt32,
             if maximum > 0 {
                 f.scaleFactor = Float(min(1, Double(maximum) / max(f.nativeSize.width, f.nativeSize.height)))
             }
-            guard let vystup = f.outputImage else { throw Zprava("RAW se nepodařilo vyvolat.") }
+            guard let vystup = f.outputImage else { throw Zprava(t("RAW se nepodařilo vyvolat.", "Couldn’t develop the RAW photo.")) }
             // Pevné zesílení zachovává poměr expozic i hodnoty světel nad jedničkou.
             obraz = vystup.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: 1.0])
         } else {
-            let s = try zdroj(url)
+            let s = try zdroj(url, cely: true)
             let p = try vlastnosti(s)
             let w = p[kCGImagePropertyPixelWidth] as? UInt32 ?? 0
             let h = p[kCGImagePropertyPixelHeight] as? UInt32 ?? 0
@@ -269,7 +304,7 @@ func nacti(_ cesta: UnsafePointer<CChar>, _ jeRaw: Bool, _ maximum: UInt32,
                 cg = CGImageSourceCreateImageAtIndex(s, 0, nil)
             }
             guard let cg, CGImageSourceGetStatusAtIndex(s, 0) == .statusComplete else {
-                throw Zprava("Obrázek je poškozený nebo neúplný.")
+                throw Zprava(t("Obrázek je poškozený nebo neúplný.", "The image is damaged or incomplete."))
             }
             let prostor = cg.colorSpace.flatMap { $0.name == nil && $0.copyICCData() == nil && $0.model == .rgb ? nil : $0 } ?? srgb
             let barevny = prostor == cg.colorSpace ? cg : (cg.copy(colorSpace: prostor) ?? cg)
@@ -280,12 +315,12 @@ func nacti(_ cesta: UnsafePointer<CChar>, _ jeRaw: Bool, _ maximum: UInt32,
         let plocha = obraz.extent
         guard !plocha.isInfinite, plocha.width > 0, plocha.height > 0,
               plocha.width <= Double(UInt32.max), plocha.height <= Double(UInt32.max) else {
-            throw Zprava("Obrázek má neplatné rozměry.")
+            throw Zprava(t("Obrázek má neplatné rozměry.", "The image has invalid dimensions."))
         }
         let pomer = maximum == 0 ? 1 : min(1, Double(maximum) / max(plocha.width, plocha.height))
         let w = UInt32(max(1, floor(plocha.width * pomer)))
         let h = UInt32(max(1, floor(plocha.height * pomer)))
-        guard let cil = alokuj(stav, w, h) else { throw Zprava("Na obrázek není dost paměti.") }
+        guard let cil = alokuj(stav, w, h) else { throw Zprava(t("Na obrázek není dost paměti.", "Not enough memory for the image.")) }
         if let rastr {
             let bity = CGBitmapInfo.floatComponents.rawValue | CGBitmapInfo.byteOrder16Little.rawValue
                 | CGImageAlphaInfo.premultipliedLast.rawValue
@@ -318,10 +353,13 @@ func nacti(_ cesta: UnsafePointer<CChar>, _ jeRaw: Bool, _ maximum: UInt32,
         cilObrazu.isClamped = false
         cilObrazu.isDithered = false
         do {
-            let uloha = try kontext().startTask(toRender: meritko, to: cilObrazu)
+            let k = kontext()
+            k.zamek.lock()
+            defer { k.zamek.unlock() }
+            let uloha = try k.ci.startTask(toRender: meritko, to: cilObrazu)
             _ = try uloha.waitUntilCompleted()
         } catch {
-            throw Zprava("Core Image nedokázalo vykreslit obraz. \(error.localizedDescription)")
+            throw Zprava(t("Core Image nedokázalo vykreslit obraz. \(error.localizedDescription)", "Core Image couldn’t render the image. \(error.localizedDescription)"))
         }
     }
 }
@@ -344,7 +382,7 @@ func zapis(_ cil: URL, _ w: Int, _ h: Int, _ rgba: UnsafePointer<UInt16>,
         // Vstup od Rustu zůstává platný do dokončení zápisu.
         poskytovatel = CGDataProvider(dataInfo: nil, data: rgba, size: velikost) { _, _, _ in }
     } else {
-        guard let pamet = malloc(velikost) else { throw Zprava("Na uložení JPEG není dost paměti.") }
+        guard let pamet = malloc(velikost) else { throw Zprava(t("Na uložení JPEG není dost paměti.", "Not enough memory to save the JPEG.")) }
         let osm = pamet.assumingMemoryBound(to: UInt8.self)
         for i in 0..<velikost { osm[i] = UInt8((UInt32(rgba[i]) + 128) / 257) }
         poskytovatel = CGDataProvider(dataInfo: nil, data: pamet, size: velikost) { _, data, _ in
@@ -361,12 +399,12 @@ func zapis(_ cil: URL, _ w: Int, _ h: Int, _ rgba: UnsafePointer<UInt16>,
                               provider: poskytovatel, decode: nil, shouldInterpolate: false, intent: .defaultIntent),
           let zapisovac = CGImageDestinationCreateWithURL(tmp as CFURL,
                         (tiff ? UTType.tiff : UTType.jpeg).identifier as CFString, 1, nil) else {
-        throw Zprava("Fotografii se nepodařilo připravit k uložení.")
+        throw Zprava(t("Fotografii se nepodařilo připravit k uložení.", "Couldn’t prepare the photo for saving."))
     }
     var volby = vlastnosti
     if !tiff { volby[kCGImageDestinationLossyCompressionQuality] = Double(kvalita) / 100 }
     CGImageDestinationAddImage(zapisovac, obraz, volby as CFDictionary)
-    guard CGImageDestinationFinalize(zapisovac) else { throw Zprava("Fotografii se nepodařilo uložit.") }
+    guard CGImageDestinationFinalize(zapisovac) else { throw Zprava(t("Fotografii se nepodařilo uložit.", "Couldn’t save the photo.")) }
     try presun(tmp, cil)
 }
 

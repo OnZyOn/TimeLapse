@@ -42,7 +42,7 @@ impl Krok {
         match self {
             Self::Import => "Import",
             Self::Hdr => "HDR",
-            Self::Upravy => "Úpravy",
+            Self::Upravy => jadro::t!("Úpravy", "Edit"),
             Self::Deflicker => "Deflicker",
             Self::Export => "Export",
         }
@@ -133,6 +133,7 @@ pub struct Pohled {
     pub osa_n: f64,
     pub hraje: Option<(f64, usize)>,
     pub hsl: usize,
+    zaklad_uprav: Option<(usize, Upravy)>,
 }
 impl Default for Pohled {
     fn default() -> Self {
@@ -151,6 +152,7 @@ impl Default for Pohled {
             osa_n: 1.,
             hraje: None,
             hsl: 0,
+            zaklad_uprav: None,
         }
     }
 }
@@ -205,13 +207,15 @@ pub struct Aplikace {
     probuzeni: Arc<AtomicU64>,
     /// Co má stroj právě nastavené: revize projektu a zda jde o návrh asistenta.
     odeslano: Option<(u64, bool)>,
-    otisk_behu: Option<u64>,
+    otisk_behu: Option<(u64, Vec<usize>)>,
     pub krivky: Arc<stroj::Krivky>,
     krivky_klic: (u64, u64),
     posledni_kontrola: Option<f64>,
     pub smi_zavrit: bool,
     titulek: String,
     pub schranka: Option<Upravy>,
+    pub(crate) vzhledy: Vec<(String, Upravy)>,
+    pub(crate) prace_vzhledu: Option<Prace<crate::soubory::VysledekVzhledu>>,
 }
 
 impl Aplikace {
@@ -264,6 +268,8 @@ impl Aplikace {
             smi_zavrit: false,
             titulek: String::new(),
             schranka: None,
+            vzhledy: Vec::new(),
+            prace_vzhledu: None,
             prostredi,
             ctx,
         };
@@ -349,6 +355,7 @@ impl Aplikace {
         self.pohled.oblast = None;
         let n = self.n();
         self.pohled.snimek = self.pohled.snimek.min(n.saturating_sub(1));
+        self.sleduj_vyber_uprav();
         self.osa.over(&mut self.pohled, n);
     }
     pub fn n(&self) -> usize {
@@ -360,7 +367,7 @@ impl Aplikace {
     pub fn neulozeny(&self) -> bool {
         self.otevreny.as_ref().is_some_and(|o| o.cesta.is_none())
     }
-    /// Otisk všeho, na čem závisí výsledek odstranění blikání.
+    /// Výběr snímků kontrolujeme zvlášť, aby další vynechání nezneplatnilo výsledek.
     pub fn otisk(p: &Projekt) -> u64 {
         let mut h = std::hash::DefaultHasher::new();
         let mut d = p.deflicker.clone();
@@ -384,7 +391,7 @@ impl Aplikace {
         if o.p.korekce.is_empty() {
             return None;
         }
-        Some(o.bok.otisk == Some(Self::otisk(&o.p)))
+        Some(o.bok.otisk == Some(Self::otisk(&o.p)) && o.bok.pokryva(&o.p))
     }
 
     pub fn otevri_projekt(&mut self, p: Projekt, cesta: Option<PathBuf>, bok: Bok) {
@@ -415,6 +422,8 @@ impl Aplikace {
         self.nahled.zapomen();
         self.osa.zapomen(self.rs.as_ref());
         self.panel = Default::default();
+        let mut bok = bok;
+        bok.dopln_vynechane(&p);
         self.otevreny = Some(Otevreny {
             p,
             historie: Default::default(),
@@ -429,6 +438,7 @@ impl Aplikace {
             bok,
             exportovano: None,
         });
+        self.sleduj_vyber_uprav();
         if chybi > 0 {
             self.dialog = Some(Dialog::Chybejici);
         }
@@ -442,7 +452,10 @@ impl Aplikace {
                 self.nastaveni
                     .nedavne
                     .retain(|n| n.cesta != cesta || cesta.exists());
-                self.chyba(format!("Projekt se nepodařilo otevřít. {e}"));
+                self.chyba(jadro::tf!(
+                    "Projekt se nepodařilo otevřít. {e}",
+                    "Couldn’t open the project. {e}"
+                ));
             }
         }
     }
@@ -513,7 +526,7 @@ impl Aplikace {
                         .tempdir()
                         .map_err(|e| e.to_string())?
                         .keep();
-                    stroj::ukazka(&d.join("Soumrak")).map_err(|e| e.to_string())
+                    stroj::ukazka(&d.join(jadro::t!("Soumrak", "Dusk"))).map_err(|e| e.to_string())
                 }));
             }
         }
@@ -526,14 +539,18 @@ impl Aplikace {
         } else if cesty.iter().any(|c| c.is_dir() || je_fotografie(c)) {
             self.prejdi(Dalsi::Importovat(cesty));
         } else if !cesty.is_empty() {
-            self.chyba(
+            self.chyba(jadro::t!(
                 "Tento soubor neumím otevřít. Přetáhněte složku s fotografiemi nebo projekt.",
-            );
+                "This file can’t be opened. Drop a folder of photos or a project."
+            ));
         }
     }
     pub fn vyber_fotografie(&mut self) {
         if let Some(c) = rfd::FileDialog::new()
-            .set_title("Vyberte složku s fotografiemi")
+            .set_title(jadro::t!(
+                "Vyberte složku s fotografiemi",
+                "Choose a folder of photos"
+            ))
             .pick_folder()
         {
             self.prijmi(vec![c]);
@@ -541,14 +558,23 @@ impl Aplikace {
     }
     pub fn vyber_projekt(&mut self) {
         if let Some(c) = rfd::FileDialog::new()
-            .set_title("Vyberte projekt TimeLapse")
-            .add_filter("Projekt TimeLapse", &["timelapse"])
+            .set_title(jadro::t!(
+                "Vyberte projekt TimeLapse",
+                "Choose a TimeLapse project"
+            ))
+            .add_filter(
+                jadro::t!("Projekt TimeLapse", "TimeLapse project"),
+                &["timelapse"],
+            )
             .pick_file_or_folder()
         {
             if je_projekt(&c) {
                 self.prejdi(Dalsi::Otevrit(c));
             } else {
-                self.chyba("Vybraná složka není projekt TimeLapse.");
+                self.chyba(jadro::t!(
+                    "Vybraná složka není projekt TimeLapse.",
+                    "The selected folder isn’t a TimeLapse project."
+                ));
             }
         }
     }
@@ -567,7 +593,7 @@ impl Aplikace {
         if !self.over_ulozeni(&Dalsi::Nic) {
             return false;
         }
-        self.hlaska("Uloženo.");
+        self.hlaska(jadro::t!("Uloženo.", "Saved."));
         true
     }
 
@@ -576,7 +602,7 @@ impl Aplikace {
             return false;
         };
         let Some(c) = rfd::FileDialog::new()
-            .set_title("Uložit projekt")
+            .set_title(jadro::t!("Uložit projekt", "Save project"))
             .set_file_name(format!("{}.timelapse", bezpecny_nazev(&p.nazev)))
             .save_file()
         else {
@@ -596,7 +622,10 @@ impl Aplikace {
         }
         if cesta.exists() {
             if !je_projekt(&cesta) && !crate::soubory::prazdna(&cesta) {
-                self.chyba("Na tomto místě už je něco jiného. Zvolte jiný název.");
+                self.chyba(jadro::t!(
+                    "Na tomto místě už je něco jiného. Zvolte jiný název.",
+                    "This name is already in use. Choose another name."
+                ));
                 return false;
             }
             if cesta != vybrana {
@@ -633,7 +662,10 @@ impl Aplikace {
         o.zapsana_revize = o.revize;
         self.nastaveni.pridej_nedavny(&cesta, &o.p);
         self.nastaveni.uloz(&self.prostredi);
-        self.hlaska("Uloženo. Další změny se ukládají samy.");
+        self.hlaska(jadro::t!(
+            "Uloženo. Další změny se ukládají samy.",
+            "Saved. Future changes save automatically."
+        ));
         self.proved(dalsi);
         true
     }
@@ -680,7 +712,11 @@ impl Aplikace {
             .as_ref()
             .is_some_and(|o| o.ulozena_revize != o.revize)
         {
-            return Err("Poslední změny nejsou uložené.".into());
+            return Err(jadro::t!(
+                "Poslední změny nejsou uložené.",
+                "Your latest changes are unsaved."
+            )
+            .into());
         }
         Ok(())
     }
@@ -751,7 +787,7 @@ impl Aplikace {
         }
         self.asist.ukaz_navrh = false;
         self.synchronizuj();
-        self.otisk_behu = self.projekt().map(Self::otisk);
+        self.otisk_behu = self.projekt().map(|p| (Self::otisk(p), Bok::vynechane(p)));
         self.stroj.deflickeruj();
     }
     fn udalosti(&mut self) {
@@ -760,7 +796,10 @@ impl Aplikace {
                 Udalost::Importovano(i) => {
                     self.importuje = false;
                     if i.fotky.is_empty() {
-                        self.chyba("Ve složce nejsou žádné čitelné fotografie.");
+                        self.chyba(jadro::t!(
+                            "Ve složce nejsou žádné čitelné fotografie.",
+                            "The folder contains no readable photos."
+                        ));
                     } else {
                         self.dialog = Some(Dialog::novy_import(i));
                     }
@@ -782,20 +821,23 @@ impl Aplikace {
                         p.deflicker.zapnuto = true;
                     });
                     if let Some(o) = &mut self.otevreny {
-                        o.bok.otisk = otisk;
+                        (o.bok.otisk, o.bok.vynechane_pri_behu) = otisk.unzip();
                         o.bok.rms_pred = pred;
                         o.bok.rms_po = Some(rms);
                         o.bok.pruchody = pruchody;
                     }
                     self.hlaska(if bez_zmeny {
-                        "Sekvence nebliká, korekce není potřeba."
+                        jadro::t!(
+                            "Sekvence nebliká, korekce není potřeba.",
+                            "The sequence has no flicker and needs no correction."
+                        )
                     } else {
-                        "Blikání je odstraněné."
+                        jadro::t!("Blikání je odstraněné.", "Flicker removed.")
                     });
                 }
-                Udalost::Exportovano(c) => {
-                    self.hlaska(format!("Uloženo: {}", nazev_souboru(&c)));
-                    self.panel.export.hotovo(c.clone());
+                Udalost::Exportovano(c, nahrady) => {
+                    self.hlaska(jadro::tf!("Uloženo: {}", "Saved: {}", nazev_souboru(&c)));
+                    self.panel.export.hotovo(c.clone(), nahrady);
                     if let Some(o) = &mut self.otevreny {
                         o.exportovano = Some(c);
                     }
@@ -804,10 +846,19 @@ impl Aplikace {
                 Udalost::Zruseno(u) => {
                     self.importuje &= u != Uloha::Import;
                     self.hlaska(match u {
-                        Uloha::Import => "Import je zrušený.",
-                        Uloha::Nahledy => "Příprava náhledů je zrušená.",
-                        Uloha::Deflicker => "Odstranění blikání je zrušené.",
-                        Uloha::Export => "Export je zrušený. Neúplný soubor se smazal.",
+                        Uloha::Import => jadro::t!("Import je zrušený.", "Import canceled."),
+                        Uloha::Nahledy => jadro::t!(
+                            "Příprava náhledů je zrušená.",
+                            "Preview generation canceled."
+                        ),
+                        Uloha::Deflicker => jadro::t!(
+                            "Odstranění blikání je zrušené.",
+                            "Flicker removal canceled."
+                        ),
+                        Uloha::Export => jadro::t!(
+                            "Export je zrušený. Neúplný soubor se smazal.",
+                            "Export canceled. The partial file was deleted."
+                        ),
                     });
                 }
                 Udalost::Chyba { uloha, text } => {
@@ -817,7 +868,10 @@ impl Aplikace {
             }
         }
         if let Err(e) = self.prevez_zapis(false) {
-            self.chyba(format!("Projekt se nepodařilo uložit. {e}"));
+            self.chyba(jadro::tf!(
+                "Projekt se nepodařilo uložit. {e}",
+                "Couldn’t save the project. {e}"
+            ));
         }
         if let Some(v) = self.ukazka.as_ref().and_then(Prace::hotovo) {
             self.ukazka = None;
@@ -827,7 +881,10 @@ impl Aplikace {
                     self.stroj.importuj(vec![c]);
                 }
                 Some(Err(e)) => self.chyba(e),
-                None => self.chyba("Ukázku se nepodařilo vytvořit."),
+                None => self.chyba(jadro::t!(
+                    "Ukázku se nepodařilo vytvořit.",
+                    "Couldn’t create the sample project."
+                )),
             }
         }
         let klic = self.klic_obrazu();
@@ -849,7 +906,13 @@ impl Aplikace {
         }
         if self.prostredi.offline {
             if rucni {
-                self.akt = Akt::Chyba("Aplikace běží bez přístupu k síti.".into());
+                self.akt = Akt::Chyba(
+                    jadro::t!(
+                        "Aplikace běží bez přístupu k síti.",
+                        "TimeLapse is offline."
+                    )
+                    .into(),
+                );
             }
             return;
         }
@@ -882,11 +945,20 @@ impl Aplikace {
             .iter()
             .any(|p| p.uloha != Uloha::Nahledy)
         {
-            Some("Počká se, až doběhne práce na pozadí.")
+            Some(jadro::t!(
+                "Počká se, až doběhne práce na pozadí.",
+                "Waiting for background tasks to finish."
+            ))
         } else if self.neulozeny() {
-            Some("Nejdřív uložte projekt.")
+            Some(jadro::t!(
+                "Nejdřív uložte projekt.",
+                "Save the project first."
+            ))
         } else if self.asist.bezi() {
-            Some("Počká se na odpověď asistenta.")
+            Some(jadro::t!(
+                "Počká se na odpověď asistenta.",
+                "Waiting for the assistant to reply."
+            ))
         } else {
             None
         }
@@ -922,7 +994,13 @@ impl Aplikace {
                 }
                 Some(Some(Ok(p))) => Akt::Pripravena(nova, Box::new(p)),
                 Some(Some(Err(e))) => Akt::Chyba(e),
-                Some(None) => Akt::Chyba("Aktualizaci se nepodařilo připravit.".into()),
+                Some(None) => Akt::Chyba(
+                    jadro::t!(
+                        "Aktualizaci se nepodařilo připravit.",
+                        "Couldn’t prepare the update."
+                    )
+                    .into(),
+                ),
             },
             Akt::Pripravena(n, p) if self.restart && self.brani_restartu().is_none() => {
                 if !self.over_ulozeni(&Dalsi::Restart) {
@@ -948,6 +1026,7 @@ impl Aplikace {
             return;
         }
         self.pohled.snimek = i.min(n - 1);
+        self.sleduj_vyber_uprav();
         self.pohled.hraje = None;
         self.osa.ukaz(&mut self.pohled, n);
         self.ctx.request_repaint();
@@ -960,6 +1039,7 @@ impl Aplikace {
         if self.pohled.hraje.take().is_none() && self.n() > 1 {
             if self.pohled.snimek + 1 >= self.n() {
                 self.pohled.snimek = 0;
+                self.sleduj_vyber_uprav();
             }
             self.pohled.hraje = Some((cas, self.pohled.snimek));
             self.pohled.orez = None;
@@ -994,12 +1074,98 @@ impl Aplikace {
         }
     }
     pub fn zapis_upravy(&mut self, mut u: Upravy) {
+        self.sleduj_vyber_uprav();
         u.omez();
         let k = self.cilovy_klic();
         self.uprav(|p| {
             p.klice.insert(k, u);
         });
     }
+    /// Přenese celé hodnoty parametrů, které se od základu liší.
+    pub fn sluc_upravy(cil: &Upravy, zaklad: &Upravy, aktualni: &Upravy) -> Upravy {
+        let mut vysledek = cil.clone();
+        macro_rules! prenes {
+            ($($pole:ident),+ $(,)?) => {
+                $(if aktualni.$pole != zaklad.$pole {
+                    vysledek.$pole = aktualni.$pole;
+                })+
+            }
+        }
+        prenes!(
+            expozice, kontrast, svetla, stiny, bila, cerna, krivka, teplota, odstin, zivost,
+            sytost, hsl, zretelnost, opar, doostreni, sum, vinetace,
+        );
+        vysledek
+    }
+
+    pub(crate) fn sleduj_vyber_uprav(&mut self) {
+        let i = self.pohled.snimek;
+        if self
+            .pohled
+            .zaklad_uprav
+            .as_ref()
+            .is_none_or(|(snimek, _)| *snimek != i)
+        {
+            self.pohled.zaklad_uprav = self.projekt().map(|p| (i, p.upravy(i)));
+        }
+    }
+
+    fn zmeny_klicu(
+        p: &Projekt,
+        zaklad: &Upravy,
+        aktualni: &Upravy,
+    ) -> Option<Vec<(usize, Upravy)>> {
+        if zaklad == aktualni {
+            return None;
+        }
+        Some(
+            p.klice
+                .iter()
+                .filter_map(|(&k, u)| {
+                    let sloucene = Self::sluc_upravy(u, zaklad, aktualni);
+                    (*u != sloucene).then_some((k, sloucene))
+                })
+                .collect(),
+        )
+    }
+
+    pub fn pouzij_upravy_na_klice(&mut self) {
+        self.sleduj_vyber_uprav();
+        let Some(p) = self.projekt().filter(|p| p.klice.len() >= 2) else {
+            return;
+        };
+        let i = self.pohled.snimek;
+        let aktualni = p.upravy(i);
+        let Some((_, zaklad)) = &self.pohled.zaklad_uprav else {
+            return;
+        };
+        let Some(zmeny) = Self::zmeny_klicu(p, zaklad, &aktualni) else {
+            self.hlaska(jadro::t!(
+                "Od výběru klíče se nic nezměnilo.",
+                "Nothing changed since you selected this keyframe."
+            ));
+            return;
+        };
+        let n = zmeny.len();
+        if n > 0 {
+            self.uzavri_tah();
+            self.uprav(|p| p.klice.extend(zmeny));
+            self.uzavri_tah();
+        }
+        self.pohled.zaklad_uprav = self.projekt().map(|p| (i, p.upravy(i)));
+        self.hlaska(match n {
+            1 => jadro::t!("Změněn 1 klíč.", "Changed 1 keyframe.").to_owned(),
+            2..=4 => jadro::tf!("Změněny {n} klíče.", "Changed {n} keyframes."),
+            _ => jadro::tf!("Změněno {n} klíčů.", "Changed {n} keyframes."),
+        });
+    }
+
+    pub fn pouzij_vzhled(&mut self, u: Upravy) {
+        self.uzavri_tah();
+        self.zapis_upravy(u);
+        self.uzavri_tah();
+    }
+
     pub fn prepni_klic(&mut self) {
         let i = self.pohled.snimek;
         let Some(p) = self.projekt() else { return };
@@ -1029,7 +1195,7 @@ impl Aplikace {
             self.ctx.copy_text(s);
         }
         self.schranka = Some(u);
-        self.hlaska("Úpravy jsou zkopírované.");
+        self.hlaska(jadro::t!("Úpravy jsou zkopírované.", "Edits copied."));
     }
     pub fn vloz_upravy(&mut self, text: Option<&str>) {
         let u = text
@@ -1038,9 +1204,12 @@ impl Aplikace {
         match u {
             Some(u) => {
                 self.zapis_upravy(u);
-                self.hlaska("Úpravy jsou vložené.");
+                self.hlaska(jadro::t!("Úpravy jsou vložené.", "Edits pasted."));
             }
-            None => self.hlaska("Ve schránce nejsou žádné úpravy."),
+            None => self.hlaska(jadro::t!(
+                "Ve schránce nejsou žádné úpravy.",
+                "The clipboard contains no edits."
+            )),
         }
     }
     pub fn smaz_vybrane(&mut self) {
@@ -1198,6 +1367,7 @@ impl Aplikace {
         if zkratka(N, Key::Escape) {
             self.pohled.orez = None;
             self.pohled.oblast = None;
+            self.osa.zrus_vyber();
         }
     }
 
@@ -1254,7 +1424,7 @@ impl Aplikace {
             let nazev = if o.cesta.is_some() {
                 o.p.nazev.clone()
             } else {
-                format!("{} (neuloženo)", o.p.nazev)
+                jadro::tf!("{} (neuloženo)", "{} (unsaved)", o.p.nazev)
             };
             let c = Rect::from_min_max(pos2(vlevo, y - 14.), pos2(konec, y + 14.));
             let t = text_do(
@@ -1281,21 +1451,27 @@ impl Aplikace {
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
         u.spacing_mut().item_spacing.x = 4.;
-        if IkonaTl::nova(Ikona::Nastaveni, "Nastavení (⌘,)")
-            .ukaz(&mut u)
-            .clicked()
+        if IkonaTl::nova(
+            Ikona::Nastaveni,
+            jadro::t!("Nastavení (⌘,)", "Settings (⌘,)"),
+        )
+        .ukaz(&mut u)
+        .clicked()
         {
             self.dialog = Some(Dialog::Nastaveni);
         }
-        if IkonaTl::nova(Ikona::Ucty, "Účty Claude a ChatGPT")
-            .ukaz(&mut u)
-            .clicked()
+        if IkonaTl::nova(
+            Ikona::Ucty,
+            jadro::t!("Účty Claude a ChatGPT", "Claude and ChatGPT accounts"),
+        )
+        .ukaz(&mut u)
+        .clicked()
         {
             self.obnov_ucty();
             self.dialog = Some(Dialog::Ucty);
         }
         if self.otevreny.is_some() {
-            if IkonaTl::nova(Ikona::Ulozit, "Uložit (⌘S)")
+            if IkonaTl::nova(Ikona::Ulozit, jadro::t!("Uložit (⌘S)", "Save (⌘S)"))
                 .ukaz(&mut u)
                 .clicked()
             {
@@ -1304,14 +1480,14 @@ impl Aplikace {
             let (z, v) = self.otevreny.as_ref().map_or((false, false), |o| {
                 (o.historie.lze_zpet(), o.historie.lze_vpred())
             });
-            if IkonaTl::nova(Ikona::Vpred, "Vpřed (⇧⌘Z)")
+            if IkonaTl::nova(Ikona::Vpred, jadro::t!("Vpřed (⇧⌘Z)", "Redo (⇧⌘Z)"))
                 .povoleno(v)
                 .ukaz(&mut u)
                 .clicked()
             {
                 self.zpet(true);
             }
-            if IkonaTl::nova(Ikona::Zpet, "Zpět (⌘Z)")
+            if IkonaTl::nova(Ikona::Zpet, jadro::t!("Zpět (⌘Z)", "Undo (⌘Z)"))
                 .povoleno(z)
                 .ukaz(&mut u)
                 .clicked()
@@ -1383,11 +1559,16 @@ impl Aplikace {
             if ted { tucne(13.) } else { zaklad() },
             barva,
         );
-        let popis = format!(
+        let popis = jadro::tf!(
             "{}. krok: {}{}",
+            "Step {}: {}{}",
             i + 1,
             k.nazev(),
-            if hotovo { ", hotovo" } else { "" }
+            if hotovo {
+                jadro::t!(", hotovo", ", done")
+            } else {
+                ""
+            }
         );
         o.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::Tab, true, ted, &popis));
         if o.clicked() {
@@ -1420,9 +1601,9 @@ impl Aplikace {
         let prubeh = self.stroj.prubeh();
         for q in prubeh.iter().take(2) {
             let nazev = match q.uloha {
-                Uloha::Import => "Čtení fotografií",
-                Uloha::Nahledy => "Příprava náhledů",
-                Uloha::Deflicker => "Odstranění blikání",
+                Uloha::Import => jadro::t!("Čtení fotografií", "Reading photos"),
+                Uloha::Nahledy => jadro::t!("Příprava náhledů", "Generating previews"),
+                Uloha::Deflicker => jadro::t!("Odstranění blikání", "Removing flicker"),
                 Uloha::Export => "Export",
             };
             ukaz(&mut u, nazev, TEXT2);
@@ -1438,8 +1619,9 @@ impl Aplikace {
             );
             ukaz(
                 &mut u,
-                &format!(
+                &jadro::tf!(
                     "{} z {}",
+                    "{} of {}",
                     cislo(q.hotovo as f64, 0),
                     cislo(q.celkem as f64, 0)
                 ),
@@ -1450,9 +1632,12 @@ impl Aplikace {
         if prubeh.is_empty() {
             if let Some(o) = &self.otevreny {
                 let s = match (&o.cesta, o.ulozena_revize == o.revize) {
-                    (_, false) => "Ukládá se…",
-                    (Some(_), true) => "Všechny změny jsou uložené",
-                    (None, true) => "Rozpracovaný projekt, uložte ho klávesami ⌘S",
+                    (_, false) => jadro::t!("Ukládá se…", "Saving…"),
+                    (Some(_), true) => jadro::t!("Všechny změny jsou uložené", "All changes saved"),
+                    (None, true) => jadro::t!(
+                        "Rozpracovaný projekt, uložte ho klávesami ⌘S",
+                        "Unsaved project. Press ⌘S to save"
+                    ),
                 };
                 ukaz(&mut u, s, TEXT3);
             }
@@ -1466,13 +1651,16 @@ impl Aplikace {
         );
         ukaz(&mut v, &format!("TimeLapse {VERZE}"), TEXT3);
         let nova = match &self.akt {
-            Akt::Nova(n) => Some(format!("Nová verze {}", n.verze)),
-            Akt::Priprava { prubeh, .. } => Some(format!(
+            Akt::Nova(n) => Some(jadro::tf!("Nová verze {}", "New version {}", n.verze)),
+            Akt::Priprava { prubeh, .. } => Some(jadro::tf!(
                 "{} {}\u{a0}%",
+                "{} {}%",
                 prubeh.faze(),
                 (prubeh.podil() * 100.).round()
             )),
-            Akt::Pripravena(..) => Some("Aktualizace je připravená".into()),
+            Akt::Pripravena(..) => {
+                Some(jadro::t!("Aktualizace je připravená", "Update ready").into())
+            }
             _ => None,
         };
         if let Some(s) = nova {
@@ -1524,11 +1712,12 @@ impl Aplikace {
                         Vec2::splat(24.),
                     );
                     let mut c = ui.new_child(egui::UiBuilder::new().max_rect(z));
-                    let zavira = IkonaTl::nova(Ikona::Krizek, "Zavřít zprávu")
-                        .velikost(24.)
-                        .barva(TEXT2)
-                        .ukaz(&mut c)
-                        .clicked();
+                    let zavira =
+                        IkonaTl::nova(Ikona::Krizek, jadro::t!("Zavřít zprávu", "Dismiss message"))
+                            .velikost(24.)
+                            .barva(TEXT2)
+                            .ukaz(&mut c)
+                            .clicked();
                     ui.response().widget_info(|| {
                         egui::WidgetInfo::labeled(egui::accesskit::Role::Alert, true, &h.text)
                     });
@@ -1565,7 +1754,7 @@ impl Aplikace {
                 &p,
                 c.center(),
                 Align2::CENTER_CENTER,
-                "Pusťte fotografie nebo projekt",
+                jadro::t!("Pusťte fotografie nebo projekt", "Drop photos or a project"),
                 tucne(20.),
                 TEXT,
             );
@@ -1638,6 +1827,7 @@ impl eframe::App for Aplikace {
         self.aktualizuj();
         self.zavirani();
         self.hraj();
+        self.sleduj_vyber_uprav();
         let cas = self.cas();
         if !matches!(self.dialog, Some(Dialog::ChybaUlozeni(..)))
             && let Some(o) = &self.otevreny
@@ -1760,4 +1950,35 @@ impl eframe::App for Aplikace {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         POZADI.to_normalized_gamma_f32()
     }
+}
+
+#[test]
+fn pouziti_beze_zmen_neprepise_klice() {
+    let mut p = Projekt::novy("test", vec![]);
+    let zaklad = Upravy {
+        expozice: 2.,
+        kontrast: 10.,
+        ..Default::default()
+    };
+    let druhy = Upravy {
+        kontrast: -10.,
+        ..Default::default()
+    };
+    p.klice = [(0, zaklad.clone()), (8, druhy.clone())].into();
+    assert!(Aplikace::zmeny_klicu(&p, &zaklad, &zaklad).is_none());
+    let aktualni = Upravy {
+        expozice: 1.,
+        ..zaklad.clone()
+    };
+    p.klice.insert(0, aktualni.clone());
+    p.klice
+        .extend(Aplikace::zmeny_klicu(&p, &zaklad, &aktualni).unwrap());
+    assert_eq!(
+        p.klice[&8],
+        Upravy {
+            expozice: 1.,
+            ..druhy
+        }
+    );
+    assert!(Aplikace::zmeny_klicu(&p, &aktualni, &aktualni).is_none());
 }

@@ -1,4 +1,5 @@
 use super::*;
+pub(super) use jadro::serad;
 use rayon::prelude::*;
 use std::collections::HashSet;
 impl Prace {
@@ -7,7 +8,7 @@ impl Prace {
             &self.s.0.bazen,
             cesty,
             || self.over(),
-            |i, n| self.postup(i, n, "Čtení metadat"),
+            |i, n| self.postup(i, n, jadro::t!("Čtení metadat", "Reading metadata")),
         )
         .map(Udalost::Importovano)
     }
@@ -64,23 +65,38 @@ pub(super) fn nacti_import(
         };
         varuj(
             |a, b| (a.meta.sirka, a.meta.vyska) != (b.meta.sirka, b.meta.vyska),
-            "Fotografie mají různé rozměry.",
+            jadro::t!(
+                "Fotografie mají různé rozměry.",
+                "The photos have different dimensions."
+            ),
         );
         varuj(
             |a, b| a.meta.fotoaparat != b.meta.fotoaparat,
-            "Fotografie pocházejí z různých fotoaparátů.",
+            jadro::t!(
+                "Fotografie pocházejí z různých fotoaparátů.",
+                "The photos were taken with different cameras."
+            ),
         );
         varuj(
             |_, b| b.meta.cas.is_none() || b.meta.ev().is_none(),
-            "Některým fotografiím chybí údaje EXIF.",
+            jadro::t!(
+                "Některým fotografiím chybí údaje EXIF.",
+                "Some photos are missing EXIF data."
+            ),
         );
         varuj(
             |a, b| je_raw(&a.cesta) != je_raw(&b.cesta),
-            "Sekvence kombinuje RAW a JPG nebo jiné formáty.",
+            jadro::t!(
+                "Sekvence kombinuje RAW a JPG nebo jiné formáty.",
+                "The sequence mixes RAW with JPG or other formats."
+            ),
         );
         varuj(
             |a, b| a.cesta.parent() != b.cesta.parent(),
-            "Fotografie jsou z více složek.",
+            jadro::t!(
+                "Fotografie jsou z více složek.",
+                "The photos come from multiple folders."
+            ),
         );
         if let Some((_, g)) = fotky
             .iter()
@@ -95,7 +111,7 @@ pub(super) fn nacti_import(
         .first()
         .and_then(|f| f.cesta.parent()?.file_name())
         .map(|x| x.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "Časosběr".into());
+        .unwrap_or_else(|| jadro::t!("Časosběr", "Timelapse").into());
     let serie = najdi_serie(&fotky.iter().map(|f| f.meta.clone()).collect::<Vec<_>>());
     Ok(Import {
         nazev,
@@ -106,30 +122,13 @@ pub(super) fn nacti_import(
         upozorneni,
     })
 }
-pub(super) fn serad(f: &mut [Fotka]) {
-    f.sort_by(|a, b| {
-        prirozene(
-            &a.cesta.file_name().unwrap_or_default().to_string_lossy(),
-            &b.cesta.file_name().unwrap_or_default().to_string_lossy(),
-        )
-        .then(a.cesta.cmp(&b.cesta))
-    });
-    if f.iter().all(|a| a.meta.cas.is_some_and(f64::is_finite)) {
-        f.sort_by(|a, b| {
-            a.meta
-                .cas
-                .partial_cmp(&b.meta.cas)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-    }
-}
 #[cfg(test)]
 pub(super) fn nacti(p: &Projekt, i: usize, max: Option<u32>) -> Vysledek<Obraz> {
     let s = p
         .snimky
         .get(i)
         .filter(|s| s.reference < s.fotky.len())
-        .ok_or("Chybí fotografie.")?;
+        .ok_or(jadro::t!("Chybí fotografie.", "No photos found."))?;
     let cti = |f: &Fotka| apple::nacti(&f.cesta, max, p.raw.as_ref());
     if !s.je_hdr() {
         return cti(s.hlavni());
@@ -140,10 +139,12 @@ pub(super) fn nacti(p: &Projekt, i: usize, max: Option<u32>) -> Vysledek<Obraz> 
 
 pub(super) fn sluc(s: &Snimek, mut fotky: Vec<Obraz>) -> Vysledek<Obraz> {
     if s.reference >= s.fotky.len() {
-        return Err("Chybí fotografie.".into());
+        return Err(jadro::t!("Chybí fotografie.", "No photos found.").into());
     }
     if !s.je_hdr() {
-        return fotky.pop().ok_or_else(|| "Chybí fotografie.".into());
+        return fotky
+            .pop()
+            .ok_or_else(|| jadro::t!("Chybí fotografie.", "No photos found.").into());
     }
     obraz::sluc_hdr(
         &fotky,

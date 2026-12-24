@@ -20,12 +20,22 @@ const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 impl Motor {
     pub fn samostatny() -> Vysledek<Self> {
         let a = pollster::block_on(Instance::default().request_adapter(&Default::default()))
-            .map_err(|e| format!("Grafický adaptér není dostupný: {e}"))?;
+            .map_err(|e| {
+                jadro::tf!(
+                    "Grafický adaptér není dostupný: {e}",
+                    "No graphics adapter is available: {e}"
+                )
+            })?;
         let (d, q) = pollster::block_on(a.request_device(&DeviceDescriptor {
             required_limits: a.limits(),
             ..Default::default()
         }))
-        .map_err(|e| format!("Grafické zařízení nelze otevřít: {e}"))?;
+        .map_err(|e| {
+            jadro::tf!(
+                "Grafické zařízení nelze otevřít: {e}",
+                "Couldn’t open the graphics device: {e}"
+            )
+        })?;
         Ok(Self::ze_zarizeni(d, q))
     }
     pub fn ze_zarizeni(device: Device, queue: Queue) -> Self {
@@ -114,11 +124,16 @@ impl Motor {
     }
     fn kresli(&self, z: &Zdroj, p: &Parametry, cil: usize) -> Vysledek<Texture> {
         let j = &self.0;
-        let (d, t) =
-            z.0.as_ref()
-                .ok_or("Neplatná fotografie nebo rozměry přesahují možnosti grafické karty.")?;
+        let (d, t) = z.0.as_ref().ok_or(jadro::t!(
+            "Neplatná fotografie nebo rozměry přesahují možnosti grafické karty.",
+            "The photo is invalid or its dimensions exceed GPU limits."
+        ))?;
         if d != &j.d {
-            return Err("Zdroj patří jinému grafickému zařízení.".into());
+            return Err(jadro::t!(
+                "Zdroj patří jinému grafickému zařízení.",
+                "The source belongs to a different graphics device."
+            )
+            .into());
         }
         let vstup = [t.width(), t.height()];
         let (velikost, blok) = p.blok(vstup[0], vstup[1])?;
@@ -128,7 +143,11 @@ impl Motor {
                 .into_iter()
                 .any(|x| x.div_ceil(8) > l.max_compute_workgroups_per_dimension)
         {
-            return Err("Výpočet přesahuje limity grafické karty.".into());
+            return Err(jadro::t!(
+                "Výpočet přesahuje limity grafické karty.",
+                "The computation exceeds GPU limits."
+            )
+            .into());
         }
         let hodnoty = d.create_buffer_init(&util::BufferInitDescriptor {
             label: None,
@@ -223,7 +242,11 @@ impl Motor {
         let krok = (t.width() * 8).next_multiple_of(COPY_BYTES_PER_ROW_ALIGNMENT);
         let size = u64::from(krok) * u64::from(t.height());
         if size > j.d.limits().max_buffer_size {
-            return Err("Výstup je příliš velký pro paměť grafické karty.".into());
+            return Err(jadro::t!(
+                "Výstup je příliš velký pro paměť grafické karty.",
+                "The output is too large for GPU memory."
+            )
+            .into());
         }
         let b = j.d.create_buffer(&BufferDescriptor {
             label: None,
@@ -248,16 +271,20 @@ impl Motor {
         b.slice(..).map_async(MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        j.d.poll(PollType::wait_indefinitely())
-            .map_err(|e| format!("Čekání na grafickou kartu selhalo: {e}"))?;
+        j.d.poll(PollType::wait_indefinitely()).map_err(|e| {
+            jadro::tf!(
+                "Čekání na grafickou kartu selhalo: {e}",
+                "Failed while waiting for the GPU: {e}"
+            )
+        })?;
         rx.recv()
-            .map_err(|_| "Čtení přerušeno.")?
-            .map_err(|e| format!("Čtení obrazu selhalo: {e}"))?;
+            .map_err(|_| jadro::t!("Čtení přerušeno.", "Reading was interrupted."))?
+            .map_err(|e| jadro::tf!("Čtení obrazu selhalo: {e}", "Couldn’t read the image: {e}"))?;
         let mut data = Vec::with_capacity(t.width() as usize * t.height() as usize);
         for radek in b
             .slice(..)
             .get_mapped_range()
-            .map_err(|_| "Nelze číst paměť obrazu.")?
+            .map_err(|_| jadro::t!("Nelze číst paměť obrazu.", "Couldn’t read image memory."))?
             .chunks_exact(krok as usize)
         {
             data.extend_from_slice(bytemuck::cast_slice(&radek[..t.width() as usize * 8]));

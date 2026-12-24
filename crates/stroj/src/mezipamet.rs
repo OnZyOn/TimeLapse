@@ -7,7 +7,32 @@ use std::{
     io::{Read, Write},
 };
 const LIMIT: u64 = 30_000_000_000;
+const REZERVA: u64 = 5_000_000_000;
+struct Misto {
+    cas: Instant,
+    volno: u64,
+    limit: u64,
+}
+impl Misto {
+    fn nove(velikost: u64, volno: u64) -> Self {
+        Self {
+            cas: Instant::now(),
+            volno,
+            limit: LIMIT.min(velikost.saturating_add(volno / 4)),
+        }
+    }
+}
+fn volne_misto(cesta: &Path) -> Option<u64> {
+    let c = std::ffi::CString::new(cesta.as_os_str().as_encoded_bytes()).ok()?;
+    let mut udaje = std::mem::MaybeUninit::uninit();
+    if unsafe { libc::statvfs(c.as_ptr(), udaje.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    let v = unsafe { udaje.assume_init() };
+    Some(u64::from(v.f_bavail).saturating_mul(v.f_frsize))
+}
 pub(super) struct Disk {
+    misto: Mutex<Option<Misto>>,
     cesta: PathBuf,
     pub bajty: AtomicU64,
     rozpracovane: Mutex<HashSet<PathBuf>>,
@@ -15,6 +40,7 @@ pub(super) struct Disk {
 impl Disk {
     pub fn novy(cesta: PathBuf) -> Self {
         Self {
+            misto: Mutex::default(),
             cesta: cesta.join("stroj-v3"),
             bajty: AtomicU64::new(0),
             rozpracovane: Mutex::default(),
@@ -80,10 +106,27 @@ impl Disk {
         fs::create_dir_all(&self.cesta)?;
         // Průchod při spuštění nesmí započítat rozpracovaný zápis podruhé.
         let mut zapisy = zam(&self.rozpracovane);
+        let mut stav = zam(&self.misto);
+        if stav
+            .as_ref()
+            .is_none_or(|m| m.cas.elapsed() >= Duration::from_secs(3))
+        {
+            *stav = Some(Misto::nove(
+                self.bajty.load(Relaxed),
+                volne_misto(&self.cesta).unwrap_or(0),
+            ));
+        }
+        let m = stav.as_mut().unwrap();
+        let velikost = b.len() as u64 + 40;
+        if m.volno.saturating_sub(velikost) < REZERVA {
+            return Ok(());
+        }
         let mut f = tempfile::Builder::new()
             .prefix(".stroj-")
             .rand_bytes(6)
             .tempfile_in(&self.cesta)?;
+        m.volno -= velikost;
+        drop(stav);
         zapisy.insert(f.path().to_owned());
         drop(zapisy);
         let a = [w.to_le_bytes(), h.to_le_bytes()].concat();
@@ -98,10 +141,13 @@ impl Disk {
         f.persist(k).map_err(|e| e.error)?;
         let n = self.bajty.load(Relaxed).saturating_sub(pred) + 40 + b.len() as u64;
         self.bajty.store(n, Relaxed);
-        if n > LIMIT {
+        if n > self.limit() {
             self.projdi(false, false, &zapisy)
         }
         Ok(())
+    }
+    fn limit(&self) -> u64 {
+        zam(&self.misto).as_ref().map_or(LIMIT, |m| m.limit)
     }
     fn projdi(&self, vse: bool, start: bool, zapisy: &HashSet<PathBuf>) {
         let mut soubory = vec![];
@@ -130,10 +176,11 @@ impl Disk {
                 n += m.len();
             }
         }
-        if vse || n > LIMIT {
+        let limit = self.limit();
+        if vse || n > limit {
             soubory.sort_unstable();
             for (_, vel, c) in soubory {
-                if !vse && n <= LIMIT * 98 / 100 {
+                if !vse && n <= limit * 98 / 100 {
                     break;
                 }
                 if fs::remove_file(c).is_ok() {
@@ -233,4 +280,21 @@ fn uklid_po_padu() {
     assert!(d.cesta.join(".tmpABC124").is_symlink());
     assert!(d.cesta.join(".tmpcizi").exists() && d.cesta.join(".stroj-abc123.bak").exists());
     assert_eq!(d.bajty.load(Relaxed), 4);
+}
+
+#[test]
+fn misto_na_diskove_nahledy() {
+    assert_eq!(Misto::nove(100, 800).limit, 300);
+    assert_eq!(Misto::nove(LIMIT, 800).limit, LIMIT);
+    let c = tempfile::tempdir().unwrap();
+    let d = Disk::novy(c.path().into());
+    let k = d.cesta.join("test.tl");
+    *zam(&d.misto) = Some(Misto::nove(0, REZERVA - 1));
+    d.zapis(&k, 1, 1, &[0; 4]).unwrap();
+    assert!(!k.exists());
+    *zam(&d.misto) = Some(Misto::nove(0, REZERVA + 44));
+    d.zapis(&k, 1, 1, &[0; 4]).unwrap();
+    assert!(k.exists());
+    d.zapis(&d.cesta.join("dalsi.tl"), 1, 1, &[0; 4]).unwrap();
+    assert_eq!(d.bajty.load(Relaxed), 44);
 }

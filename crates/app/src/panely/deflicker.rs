@@ -75,14 +75,22 @@ impl Aplikace {
         ui.add_space(4.);
         pruh(ui, q.podil());
         ui.add_space(8.);
-        let zbyva = q.zbyva().map_or("Odhaduje se zbývající čas…".into(), |d| {
-            format!("Zbývá asi {}", trvani(d.as_secs_f64().max(1.).round()))
-        });
+        let zbyva = q.zbyva().map_or(
+            jadro::t!("Odhaduje se zbývající čas…", "Estimating time remaining…").into(),
+            |d| {
+                jadro::tf!(
+                    "Zbývá asi {}",
+                    "About {} left",
+                    trvani(d.as_secs_f64().max(1.).round())
+                )
+            },
+        );
         udaj(
             ui,
             &zbyva,
-            &format!(
+            &jadro::tf!(
                 "{} z {}",
+                "{} of {}",
                 cislo(q.hotovo as f64, 0),
                 cislo(q.celkem as f64, 0)
             ),
@@ -103,20 +111,27 @@ impl Aplikace {
     pub(super) fn panel_deflicker(&mut self, ui: &mut Ui) {
         let plati = self.deflicker_plati();
         let w = ui.available_width();
-        if !self.prubeh_ui(ui, Uloha::Deflicker, "Zrušit odstranění blikání") {
+        if !self.prubeh_ui(
+            ui,
+            Uloha::Deflicker,
+            jadro::t!("Zrušit odstranění blikání", "Cancel flicker removal"),
+        ) {
             if plati == Some(false) {
                 zprava(
                     ui,
                     Ikona::Varovani,
                     VAROVANI,
-                    "Úpravy se změnily, spusťte znovu. Dosavadní výsledek nemusí sedět.",
+                    jadro::t!(
+                        "Úpravy se změnily, spusťte znovu. Dosavadní výsledek nemusí sedět.",
+                        "Edits have changed. Remove flicker again to update the result."
+                    ),
                 );
                 ui.add_space(8.);
             }
             let popis = if plati == Some(true) {
-                "Odstranit blikání znovu"
+                jadro::t!("Odstranit blikání znovu", "Remove flicker again")
             } else {
-                "Odstranit blikání"
+                jadro::t!("Odstranit blikání", "Remove flicker")
             };
             let t = if plati == Some(true) {
                 Tl::nove(popis)
@@ -136,7 +151,10 @@ impl Aplikace {
                 ui.add_space(8.);
                 odstavec(
                     ui,
-                    "Změří jas po všech úpravách, vyrovná skoky expozice a vyhladí blikání. Fotografie se nemění a krok jde vrátit.",
+                    jadro::t!(
+                        "Změří jas po všech úpravách, vyrovná skoky expozice a vyhladí blikání. Fotografie se nemění a krok jde vrátit.",
+                        "Measures brightness after edits, evens out exposure jumps, and smooths flicker. You can undo this without altering the photos."
+                    ),
                 );
             }
         }
@@ -151,16 +169,24 @@ impl Aplikace {
             if let (Some(a), Some(b)) = (bok.rms_pred, bok.rms_po) {
                 vysledek(ui, a, b);
                 ui.add_space(8.);
-                udaj(ui, "Provedených průchodů", &bok.pruchody.to_string());
+                udaj(
+                    ui,
+                    jadro::t!("Provedených průchodů", "Passes completed"),
+                    &bok.pruchody.to_string(),
+                );
             }
             if !krivky.skoky.is_empty() && d.skoky {
                 udaj(
                     ui,
-                    "Vyrovnaných skoků expozice",
+                    jadro::t!("Vyrovnaných skoků expozice", "Exposure jumps corrected"),
                     &krivky.skoky.len().to_string(),
                 );
             }
-            vypinac(ui, "Používat korekci", &mut d.zapnuto);
+            vypinac(
+                ui,
+                jadro::t!("Používat korekci", "Apply correction"),
+                &mut d.zapnuto,
+            );
         }
         let prepaly: Vec<f32> = krivky
             .prepaly
@@ -175,8 +201,9 @@ impl Aplikace {
                 ui,
                 Ikona::Varovani,
                 VAROVANI,
-                &format!(
+                &jadro::tf!(
                     "V měřené části je {} % přepalů, takže měření blikání tam není spolehlivé. Snižte expozici nebo zvolte jinou oblast.",
+                    "Clipped highlights cover {}% of the metering area, making flicker measurements unreliable. Lower exposure or choose another area.",
                     cislo(podil as f64 * 100., 0)
                 ),
             );
@@ -191,10 +218,11 @@ impl Aplikace {
                 zaklad_.limit,
                 zaklad_.pruchody,
             );
-        if sekce(ui, "Vyhlazení", true, zm, |ui| {
-            posuvnik(
+        if sekce(ui, jadro::t!("Vyhlazení", "Smoothing"), true, zm, |ui| {
+            posuvnik_id(
                 ui,
                 "Hladkost",
+                jadro::t!("Hladkost", "Smoothness"),
                 &mut d.perioda,
                 Rozsah {
                     od: 5.,
@@ -202,35 +230,44 @@ impl Aplikace {
                     vychozi: 30.,
                     krok: 1.,
                     znamenko: false,
-                    jednotka: "\u{a0}sn.",
+                    jednotka: jadro::t!("\u{a0}sn.", "\u{a0}f"),
                     logaritmicky: true,
                     ..Rozsah::STO
                 },
+                None,
             );
             odstavec(
                 ui,
-                format!(
+                jadro::tf!(
                     "Změny jasu kratší než asi {} se vyhladí, pomalejší zůstanou. Vyšší hodnota znamená klidnější obraz.",
-                    pocet(d.perioda as usize, "snímek", "snímky", "snímků")
+                    "Smooths brightness changes shorter than about {}. Higher values smooth more.",
+                    pocet(
+                        d.perioda as usize,
+                        ["snímek", "snímky", "snímků"],
+                        ["frame", "frames"]
+                    )
                 ),
             );
             ui.add_space(6.);
             let mut sila = d.sila * 100.;
-            if posuvnik(
+            if posuvnik_id(
                 ui,
                 "Síla",
+                jadro::t!("Síla", "Strength"),
                 &mut sila,
                 Rozsah {
                     vychozi: 100.,
-                    jednotka: "\u{a0}%",
+                    jednotka: jadro::t!("\u{a0}%", "%"),
                     ..Rozsah::KLADNY
                 },
+                None,
             ) {
                 d.sila = sila / 100.;
             }
-            posuvnik(
+            posuvnik_id(
                 ui,
                 "Limit korekce",
+                jadro::t!("Limit korekce", "Limit"),
                 &mut d.limit,
                 Rozsah {
                     od: 0.1,
@@ -242,11 +279,13 @@ impl Aplikace {
                     jednotka: "\u{a0}EV",
                     ..Rozsah::STO
                 },
+                None,
             );
             let mut pr = d.pruchody as f32;
-            if posuvnik(
+            if posuvnik_id(
                 ui,
                 "Max. průchodů",
+                jadro::t!("Max. průchodů", "Max passes"),
                 &mut pr,
                 Rozsah {
                     od: 1.,
@@ -255,6 +294,7 @@ impl Aplikace {
                     znamenko: false,
                     ..Rozsah::STO
                 },
+                None,
             ) {
                 d.pruchody = pr as u8;
             }
@@ -267,63 +307,84 @@ impl Aplikace {
             );
         }
 
-        if sekce(ui, "Měřené oblasti", true, !d.oblasti.is_empty(), |ui| {
-            if d.oblasti.is_empty() {
-                odstavec(
-                    ui,
-                    "Měří se celý snímek. Pro přesnější výsledek tažením přes náhled vyznačte klidnou část, třeba oblohu.",
-                );
-            }
-            let mut smazat = None;
-            for (k, a) in d.oblasti.iter().enumerate() {
-                let plocha = (a[2] - a[0]) * (a[3] - a[1]) * 100.;
-                let s = format!(
-                    "Oblast {} · {}\u{a0}% snímku",
-                    k + 1,
-                    cislo(plocha as f64, 0)
-                );
-                let vybrana = self.pohled.oblast == Some(k);
-                let (klep, smaz) = polozka_seznamu(
-                    ui,
-                    ("oblast", k),
-                    Ikona::Oblast,
-                    if vybrana { MODRA_SVETLA } else { TEXT2 },
-                    &s,
-                    Some("Smazat oblast"),
-                    vybrana,
-                );
-                if klep {
-                    self.pohled.oblast = Some(k);
+        if sekce(
+            ui,
+            jadro::t!("Měřené oblasti", "Metering areas"),
+            true,
+            !d.oblasti.is_empty(),
+            |ui| {
+                if d.oblasti.is_empty() {
+                    odstavec(
+                        ui,
+                        jadro::t!(
+                            "Měří se celý snímek. Pro přesnější výsledek tažením přes náhled vyznačte klidnou část, třeba oblohu.",
+                            "Measures the whole frame. For better results, drag in the preview to select a steady area, such as the sky."
+                        ),
+                    );
                 }
-                if smaz {
-                    smazat = Some(k);
+                let mut smazat = None;
+                for (k, a) in d.oblasti.iter().enumerate() {
+                    let plocha = (a[2] - a[0]) * (a[3] - a[1]) * 100.;
+                    let s = jadro::tf!(
+                        "Oblast {} · {}\u{a0}% snímku",
+                        "Area {} · {}% of frame",
+                        k + 1,
+                        cislo(plocha as f64, 0)
+                    );
+                    let vybrana = self.pohled.oblast == Some(k);
+                    let (klep, smaz) = polozka_seznamu(
+                        ui,
+                        ("oblast", k),
+                        Ikona::Oblast,
+                        if vybrana { MODRA_SVETLA } else { TEXT2 },
+                        &s,
+                        Some(jadro::t!("Smazat oblast", "Delete area")),
+                        vybrana,
+                    );
+                    if klep {
+                        self.pohled.oblast = Some(k);
+                    }
+                    if smaz {
+                        smazat = Some(k);
+                    }
                 }
-            }
-            if let Some(k) = smazat {
-                d.oblasti.remove(k);
-                self.pohled.oblast = None;
-            }
-        }) {
+                if let Some(k) = smazat {
+                    d.oblasti.remove(k);
+                    self.pohled.oblast = None;
+                }
+            },
+        ) {
             d.oblasti.clear();
             self.pohled.oblast = None;
         }
 
         if sekce(
             ui,
-            "Skoky a barvy",
+            jadro::t!("Skoky a barvy", "Exposure and color"),
             true,
             !d.skoky || d.barva || !d.dlouhodoba.is_empty(),
             |ui| {
-                vypinac(ui, "Vyrovnat skoky expozice", &mut d.skoky).on_hover_text(
+                vypinac(
+                    ui,
+                    jadro::t!("Vyrovnat skoky expozice", "Even out exposure jumps"),
+                    &mut d.skoky,
+                )
+                .on_hover_text(jadro::t!(
                     "Plynule rozloží změny času, clony a ISO, které jste během focení udělali.",
+                    "Smooths changes in shutter speed, aperture, and ISO made during capture."
+                ));
+                vypinac(
+                    ui,
+                    jadro::t!("Vyhladit teplotu a odstín", "Smooth temperature and tint"),
+                    &mut d.barva,
                 );
-                vypinac(ui, "Vyhladit teplotu a odstín", &mut d.barva);
                 let mut e = bod_krivky(&d.dlouhodoba, i);
                 if ui
                     .add_enabled_ui(d.skoky, |ui| {
-                        posuvnik(
+                        posuvnik_id(
                             ui,
                             "Jas zde",
+                            jadro::t!("Jas zde", "Brightness"),
                             &mut e,
                             Rozsah {
                                 od: -3.,
@@ -333,6 +394,7 @@ impl Aplikace {
                                 jednotka: "\u{a0}EV",
                                 ..Rozsah::STO
                             },
+                            None,
                         )
                     })
                     .inner
@@ -341,19 +403,27 @@ impl Aplikace {
                 }
                 odstavec(
                     ui,
-                    "Přidá bod dlouhodobé křivky jasu na současný snímek. Mezi body se jas mění plynule.",
+                    jadro::t!(
+                        "Přidá bod dlouhodobé křivky jasu na současný snímek. Mezi body se jas mění plynule.",
+                        "Adds a point to the long-term brightness curve at this frame. Brightness changes smoothly between points."
+                    ),
                 );
                 ui.add_space(6.);
                 let mut smazat = None;
                 for (&k, e) in &d.dlouhodoba {
-                    let s = format!("Snímek {} · {}\u{a0}EV", k + 1, se_znamenkem(*e as f64, 2));
+                    let s = jadro::tf!(
+                        "Snímek {} · {}\u{a0}EV",
+                        "Frame {} · {}\u{a0}EV",
+                        k + 1,
+                        se_znamenkem(*e as f64, 2)
+                    );
                     let (klep, smaz) = polozka_seznamu(
                         ui,
                         ("dlouhodoba", k),
                         Ikona::KlicPlny,
                         TEXT2,
                         &s,
-                        Some("Smazat bod jasu"),
+                        Some(jadro::t!("Smazat bod jasu", "Delete brightness point")),
                         k == i,
                     );
                     if klep {
@@ -374,162 +444,228 @@ impl Aplikace {
         }
 
         let zm = !d.chranene.is_empty() || !d.strihy.is_empty() || !d.rucni_skoky.is_empty();
-        if sekce(ui, "Úseky a střihy", false, zm, |ui| {
-            odstavec(
-                ui,
-                "V chráněném úseku se nic nevyhlazuje. Hodí se pro blesky, ohňostroj nebo mrak přes slunce.",
-            );
-            ui.add_space(8.);
-            let w = ui.available_width();
-            match self.panel.usek_od {
-                None => {
-                    if Tl::nove("Chránit od tohoto snímku")
+        if sekce(
+            ui,
+            jadro::t!("Úseky a střihy", "Segments and cuts"),
+            false,
+            zm,
+            |ui| {
+                odstavec(
+                    ui,
+                    jadro::t!(
+                        "V chráněném úseku se nic nevyhlazuje. Hodí se pro blesky, ohňostroj nebo mrak přes slunce.",
+                        "Protected segments keep natural changes such as lightning, fireworks, or clouds crossing the sun."
+                    ),
+                );
+                ui.add_space(8.);
+                let w = ui.available_width();
+                match self.panel.usek_od {
+                    None => {
+                        if Tl::nove(jadro::t!(
+                            "Chránit od tohoto snímku",
+                            "Protect from this frame"
+                        ))
                         .ikona(Ikona::Ochrana)
                         .sirka(w)
                         .ukaz(ui)
                         .clicked()
-                    {
-                        self.panel.usek_od = Some(i);
+                        {
+                            self.panel.usek_od = Some(i);
+                        }
+                    }
+                    Some(od) => {
+                        zprava(
+                            ui,
+                            Ikona::Ochrana,
+                            HOTOVO,
+                            &jadro::tf!(
+                                "Úsek začíná na snímku {}. Přejděte na poslední snímek úseku.",
+                                "Segment starts at frame {}. Go to the last frame of the segment.",
+                                od + 1
+                            ),
+                        );
+                        ui.add_space(8.);
+                        ui.horizontal(|ui| {
+                            let w = (w - 8.) / 2.;
+                            if Tl::nove(jadro::t!("Zrušit", "Cancel"))
+                                .sirka(w)
+                                .ukaz(ui)
+                                .clicked()
+                            {
+                                self.panel.usek_od = None;
+                            }
+                            if Tl::hlavni(jadro::t!("Ukončit zde", "End here"))
+                                .sirka(w)
+                                .ukaz(ui)
+                                .clicked()
+                            {
+                                d.chranene.push(meze_useku(od, i, n));
+                                slouc(&mut d.chranene);
+                                self.panel.usek_od = None;
+                            }
+                        });
                     }
                 }
-                Some(od) => {
-                    zprava(
-                        ui,
-                        Ikona::Ochrana,
-                        HOTOVO,
-                        &format!(
-                            "Úsek začíná na snímku {}. Přejděte na poslední snímek úseku.",
-                            od + 1
-                        ),
-                    );
-                    ui.add_space(8.);
-                    ui.horizontal(|ui| {
-                        let w = (w - 8.) / 2.;
-                        if Tl::nove("Zrušit").sirka(w).ukaz(ui).clicked() {
-                            self.panel.usek_od = None;
-                        }
-                        if Tl::hlavni("Ukončit zde").sirka(w).ukaz(ui).clicked() {
-                            d.chranene.push(meze_useku(od, i, n));
-                            slouc(&mut d.chranene);
-                            self.panel.usek_od = None;
-                        }
-                    });
-                }
-            }
-            ui.add_space(8.);
-            let mut strih = d.strihy.contains(&i);
-            let mut skok = d.rucni_skoky.contains(&i);
-            ui.add_enabled_ui(i > 0, |ui| {
-                if vypinac(ui, "Od tohoto snímku nový záběr", &mut strih).changed() {
+                ui.add_space(8.);
+                let mut strih = d.strihy.contains(&i);
+                let mut skok = d.rucni_skoky.contains(&i);
+                ui.add_enabled_ui(i > 0, |ui| {
+                if vypinac(ui, jadro::t!("Od tohoto snímku nový záběr", "Start new shot here"), &mut strih).changed() {
                     prepni(&mut d.strihy, i);
                 }
-                if vypinac(ui, "Tady se změnila expozice", &mut skok)
+                if vypinac(ui, jadro::t!("Tady se změnila expozice", "Exposure changed here"), &mut skok)
                     .on_hover_text(
-                        "Pro fotografie bez údajů o expozici, kde skok nejde najít automaticky.",
+                        jadro::t!("Pro fotografie bez údajů o expozici, kde skok nejde najít automaticky.", "Use for photos without exposure metadata, where jumps can’t be detected automatically."),
                     )
                     .changed()
                 {
                     prepni(&mut d.rucni_skoky, i);
                 }
             });
-            ui.add_space(4.);
-            let mut jdi = None;
-            let mut smaz_usek = None;
-            for (k, [a, b]) in d.chranene.iter().enumerate() {
-                let s = format!("Chráněno {} až {}", a + 1, b + 1);
-                let (klep, smaz) = polozka_seznamu(
-                    ui,
-                    ("usek", k),
-                    Ikona::Ochrana,
-                    HOTOVO,
-                    &s,
-                    Some("Zrušit ochranu"),
-                    false,
-                );
-                if klep {
-                    jdi = Some(*a);
-                }
-                if smaz {
-                    smaz_usek = Some(k);
-                }
-            }
-            if let Some(k) = smaz_usek {
-                d.chranene.remove(k);
-            }
-            for (seznam, ikona, s, zrus) in [
-                (
-                    &mut d.strihy,
-                    Ikona::Strih,
-                    "Nový záběr od snímku",
-                    "Zrušit střih",
-                ),
-                (
-                    &mut d.rucni_skoky,
-                    Ikona::Skok,
-                    "Změna expozice na snímku",
-                    "Zrušit skok",
-                ),
-            ] {
-                let mut pryc = None;
-                for &k in seznam.iter() {
+                ui.add_space(4.);
+                let mut jdi = None;
+                let mut smaz_usek = None;
+                for (k, [a, b]) in d.chranene.iter().enumerate() {
+                    let s = jadro::tf!(
+                        "Chráněno {} až {}",
+                        "Protected frames {} to {}",
+                        a + 1,
+                        b + 1
+                    );
                     let (klep, smaz) = polozka_seznamu(
                         ui,
-                        (s, k),
-                        ikona,
-                        TEXT2,
-                        &format!("{s} {}", k + 1),
-                        Some(zrus),
-                        k == i,
+                        ("usek", k),
+                        Ikona::Ochrana,
+                        HOTOVO,
+                        &s,
+                        Some(jadro::t!("Zrušit ochranu", "Remove protection")),
+                        false,
                     );
                     if klep {
-                        jdi = Some(k);
+                        jdi = Some(*a);
                     }
                     if smaz {
-                        pryc = Some(k);
+                        smaz_usek = Some(k);
                     }
                 }
-                if let Some(k) = pryc {
-                    seznam.retain(|x| *x != k);
+                if let Some(k) = smaz_usek {
+                    d.chranene.remove(k);
                 }
-            }
-            if let Some(k) = jdi {
-                self.jdi(k);
-            }
-        }) {
+                for (seznam, ikona, klic, s, zrus) in [
+                    (
+                        &mut d.strihy,
+                        Ikona::Strih,
+                        "Nový záběr od snímku",
+                        jadro::t!("Nový záběr od snímku", "New shot at frame"),
+                        jadro::t!("Zrušit střih", "Remove cut"),
+                    ),
+                    (
+                        &mut d.rucni_skoky,
+                        Ikona::Skok,
+                        "Změna expozice na snímku",
+                        jadro::t!("Změna expozice na snímku", "Exposure jump at frame"),
+                        jadro::t!("Zrušit skok", "Remove exposure jump"),
+                    ),
+                ] {
+                    let mut pryc = None;
+                    for &k in seznam.iter() {
+                        let (klep, smaz) = polozka_seznamu(
+                            ui,
+                            (klic, k),
+                            ikona,
+                            TEXT2,
+                            &format!("{s} {}", k + 1),
+                            Some(zrus),
+                            k == i,
+                        );
+                        if klep {
+                            jdi = Some(k);
+                        }
+                        if smaz {
+                            pryc = Some(k);
+                        }
+                    }
+                    if let Some(k) = pryc {
+                        seznam.retain(|x| *x != k);
+                    }
+                }
+                if let Some(k) = jdi {
+                    self.jdi(k);
+                }
+            },
+        ) {
             d.chranene.clear();
             d.strihy.clear();
             d.rucni_skoky.clear();
         }
 
-        if !krivky.nejiste.is_empty() {
+        if !krivky.nejiste.is_empty()
+            && let Some(projekt) = self.projekt()
+        {
+            let mut vynechej = None;
+            let zbyva = projekt.snimky.iter().filter(|s| !s.vynechan).count();
             let mut jdi = None;
-            sekce(ui, "Nejisté snímky", false, false, |ui| {
-                odstavec(
-                    ui,
-                    "Tady se obraz mezi snímky změnil tak, že měření nemusí být přesné. Zkontrolujte je, případně je vynechte.",
-                );
-                ui.add_space(4.);
-                for &k in krivky.nejiste.iter().filter(|k| **k < n).take(100) {
-                    if polozka_seznamu(
+            sekce(
+                ui,
+                jadro::t!("Nejisté snímky", "Flagged frames"),
+                false,
+                false,
+                |ui| {
+                    odstavec(
                         ui,
-                        ("nejisty", k),
-                        Ikona::Varovani,
-                        VAROVANI,
-                        &format!("Snímek {}", k + 1),
-                        None,
-                        k == i,
-                    )
-                    .0
-                    {
-                        jdi = Some(k);
+                        jadro::t!(
+                            "Tady se obraz mezi snímky změnil tak, že měření nemusí být přesné. Zkontrolujte je, případně je vynechte.",
+                            "Changes between these frames may affect measurement accuracy. Review them and skip any as needed."
+                        ),
+                    );
+                    ui.add_space(4.);
+                    for &k in krivky.nejiste.iter().filter(|k| **k < n).take(100) {
+                        ui.horizontal(|ui| {
+                            let tl = Tl::nove(jadro::t!("Vynechat", "Skip"))
+                                .sirka(82.)
+                                .povoleno(zbyva > 1 && !projekt.snimky[k].vynechan);
+                            let sirka =
+                                (ui.available_width() - 82. - ui.spacing().item_spacing.x).max(0.);
+                            ui.allocate_ui_with_layout(
+                                vec2(sirka, 32.),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    if polozka_seznamu(
+                                        ui,
+                                        ("nejisty", k),
+                                        Ikona::Varovani,
+                                        VAROVANI,
+                                        &jadro::tf!("Snímek {}", "Frame {}", k + 1),
+                                        None,
+                                        k == i,
+                                    )
+                                    .0
+                                    {
+                                        jdi = Some(k);
+                                    }
+                                },
+                            );
+                            if ui
+                                .push_id(("vynechat", k), |ui| tl.ukaz(ui).clicked())
+                                .inner
+                            {
+                                vynechej = Some(k);
+                            }
+                        });
                     }
-                }
-                if krivky.nejiste.len() > 100 {
-                    odstavec(ui, format!("A dalších {}.", krivky.nejiste.len() - 100));
-                }
-            });
+                    if krivky.nejiste.len() > 100 {
+                        odstavec(
+                            ui,
+                            jadro::tf!("A dalších {}.", "And {} more.", krivky.nejiste.len() - 100),
+                        );
+                    }
+                },
+            );
             if let Some(k) = jdi {
                 self.jdi(k);
+            }
+            if let Some(k) = vynechej {
+                self.nastav_vynechani(k..k + 1, true);
             }
         }
         if d != pred {
@@ -545,8 +681,13 @@ fn vysledek(ui: &mut Ui, pred: f64, po: f64) {
     p.rect_filled(r, RADIUS as f32, PRVEK.gamma_multiply(0.55));
     let x = [r.left() + 14., r.center().x + 14.];
     for (x, s, v, b) in [
-        (x[0], "Blikání před", pred, TEXT2),
-        (x[1], "Blikání po", po, HOTOVO),
+        (
+            x[0],
+            jadro::t!("Blikání před", "Flicker before"),
+            pred,
+            TEXT2,
+        ),
+        (x[1], jadro::t!("Blikání po", "Flicker after"), po, HOTOVO),
     ] {
         text(
             p,
@@ -583,10 +724,15 @@ fn vysledek(ui: &mut Ui, pred: f64, po: f64) {
         WidgetInfo::labeled(
             Role::Label,
             true,
-            format!("Blikání před {} EV, po {} EV", cislo(pred, 3), cislo(po, 3)),
+            jadro::tf!(
+                "Blikání před {} EV, po {} EV",
+                "Flicker before {}\u{a0}EV, after {}\u{a0}EV",
+                cislo(pred, 3),
+                cislo(po, 3)
+            ),
         )
     });
-    o.on_hover_text("Průměrná odchylka jasu od plynulé křivky (RMS). Pod 0,01 EV ji oko nepozná.");
+    o.on_hover_text(jadro::t!("Průměrná odchylka jasu od plynulé křivky (RMS). Pod 0,01 EV ji oko nepozná.", "Root mean square (RMS) brightness deviation from the smooth curve. Below 0.01\u{a0}EV, it’s imperceptible."));
 }
 fn prepni(v: &mut Vec<usize>, i: usize) {
     match v.binary_search(&i) {
