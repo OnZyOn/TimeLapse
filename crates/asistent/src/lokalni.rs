@@ -65,10 +65,17 @@ struct Spojeni<'a> {
     proud: TcpStream,
     stop: &'a AtomicBool,
     do_kdy: Instant,
+    necinnost: Option<Duration>,
 }
 impl Read for Spojeni<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        opakuj(self.stop, self.do_kdy, || self.proud.read(buf))
+        let n = opakuj(self.stop, self.do_kdy, || self.proud.read(buf))?;
+        if n > 0
+            && let Some(interval) = self.necinnost
+        {
+            self.do_kdy = Instant::now() + interval;
+        }
+        Ok(n)
     }
 }
 impl Write for Spojeni<'_> {
@@ -96,6 +103,7 @@ fn http(
     data: Option<&Value>,
     stop: &AtomicBool,
     do_kdy: Instant,
+    necinnost: Option<Duration>,
     prijmi: &mut dyn FnMut(&[u8]) -> Vysledek<()>,
 ) -> Vysledek<u16> {
     let mut proved = || -> Vysledek<u16> {
@@ -112,6 +120,7 @@ fn http(
             proud,
             stop,
             do_kdy,
+            necinnost,
         };
         let telo = data.map(Value::to_string).unwrap_or_default();
         let metoda = if data.is_some() { "POST" } else { "GET" };
@@ -150,36 +159,32 @@ fn http(
                 }
             }
         }
-        let mut celkem = 0;
         let mut buf = [0; 8192];
         loop {
             let mut zbyva = if bloky {
                 let s = radek(&mut r, 8192)?;
-                usize::from_str_radix(s.split(';').next().unwrap_or_default(), 16)
-                    .map_err(|_| chyba())?
+                Some(
+                    usize::from_str_radix(s.split(';').next().unwrap_or_default(), 16)
+                        .map_err(|_| chyba())?,
+                )
             } else {
-                delka.unwrap_or(LIMIT + 1)
+                delka
             };
-            if (bloky || delka.is_some()) && zbyva > LIMIT - celkem {
-                return Err(chyba());
-            }
-            if zbyva == 0 {
+            if zbyva == Some(0) {
                 break;
             }
-            while zbyva > 0 {
-                let max = zbyva.min(buf.len());
+            while zbyva != Some(0) {
+                let max = zbyva.unwrap_or(buf.len()).min(buf.len());
                 let n = r.read(&mut buf[..max])?;
                 if n == 0 {
-                    return if bloky || delka.is_some() {
+                    return if zbyva.is_some() {
                         Err(chyba())
                     } else {
                         Ok(stav)
                     };
                 }
-                zbyva -= n;
-                celkem += n;
-                if celkem > LIMIT {
-                    return Err(chyba());
+                if let Some(zbyva) = &mut zbyva {
+                    *zbyva -= n;
                 }
                 prijmi(&buf[..n])?;
             }
@@ -207,34 +212,68 @@ fn json_http(
     do_kdy: Instant,
 ) -> Vysledek<(u16, Value)> {
     let mut telo = Vec::new();
-    let stav = http(ADRESA, cesta, data, stop, do_kdy, &mut |b| {
+    let stav = http(ADRESA, cesta, data, stop, do_kdy, None, &mut |b| {
+        if telo.len() + b.len() > LIMIT {
+            return Err(chyba());
+        }
         telo.extend_from_slice(b);
         Ok(())
     })?;
     Ok((stav, serde_json::from_slice(&telo).map_err(|_| chyba())?))
 }
 
+fn cloudove_jmeno(jmeno: &str) -> bool {
+    let jmeno = jmeno.to_ascii_lowercase();
+    jmeno.ends_with("-cloud") || jmeno.ends_with(":cloud")
+}
+
+fn vzdaleny(model: &Value) -> bool {
+    ["remote_host", "remote_model"]
+        .iter()
+        .any(|k| !model[*k].is_null() && model[*k] != "")
+        || ["name", "model"]
+            .iter()
+            .any(|k| model[*k].as_str().is_some_and(cloudove_jmeno))
+}
+
 fn katalog(stop: &AtomicBool, do_kdy: Instant) -> Vysledek<Vec<(String, bool)>> {
-    let (200, tagy) = json_http("/api/tags", None, stop, do_kdy)? else {
+    katalog_v(stop, do_kdy, |cesta, data| {
+        json_http(cesta, data, stop, do_kdy)
+    })
+}
+
+fn katalog_v(
+    stop: &AtomicBool,
+    do_kdy: Instant,
+    mut dotaz: impl FnMut(&str, Option<&Value>) -> Vysledek<(u16, Value)>,
+) -> Vysledek<Vec<(String, bool)>> {
+    let (200, tagy) = dotaz("/api/tags", None)? else {
         return Err(chyba());
     };
     let mut seznam = Vec::new();
     for m in tagy["models"].as_array().ok_or_else(chyba)? {
-        let Some(jmeno) = m["name"].as_str().or_else(|| m["model"].as_str()) else {
-            continue;
-        };
-        if let Ok((200, v)) = json_http("/api/show", Some(&json!({"model":jmeno})), stop, do_kdy)
-            && let Some(s) = v["capabilities"].as_array()
-            && s.iter().any(|v| v == "completion")
-        {
-            seznam.push((jmeno.into(), s.iter().any(|v| v == "vision")));
-        }
         if stop.load(Relaxed) {
             return Err(Chyba::Zruseno);
         }
         if Instant::now() >= do_kdy {
             break;
         }
+        let Some(jmeno) = m["name"].as_str().or_else(|| m["model"].as_str()) else {
+            continue;
+        };
+        if vzdaleny(m) {
+            continue;
+        }
+        if let Ok((200, v)) = dotaz("/api/show", Some(&json!({"model":jmeno})))
+            && !vzdaleny(&v)
+            && let Some(s) = v["capabilities"].as_array()
+            && s.iter().any(|v| v == "completion")
+        {
+            seznam.push((jmeno.into(), s.iter().any(|v| v == "vision")));
+        }
+    }
+    if stop.load(Relaxed) {
+        return Err(Chyba::Zruseno);
     }
     Ok(seznam)
 }
@@ -282,8 +321,10 @@ pub(crate) fn modely() -> Vec<Model> {
 }
 
 fn model_v<'a>(s: &'a [(String, bool)], model: Option<&str>) -> Option<&'a (String, bool)> {
-    if let Some(m) = model.filter(|m| !m.is_empty()) {
-        return s.iter().find(|(id, _)| id == m);
+    if let Some(m) = model
+        && let Some(nalezeny) = s.iter().find(|(id, _)| id == m)
+    {
+        return Some(nalezeny);
     }
     s.iter()
         .find(|(id, _)| id == DOPORUCENY)
@@ -291,8 +332,12 @@ fn model_v<'a>(s: &'a [(String, bool)], model: Option<&str>) -> Option<&'a (Stri
         .or_else(|| s.first())
 }
 
-pub fn lokalni_vidi(model: Option<&str>) -> bool {
-    model_v(&MODELY.lock().unwrap(), model).is_some_and(|(_, v)| *v)
+pub fn lokalni_vidi(model: Option<&str>) -> Option<bool> {
+    schopnost_videt(&MODELY.lock().unwrap(), model)
+}
+
+fn schopnost_videt(seznam: &[(String, bool)], model: Option<&str>) -> Option<bool> {
+    model_v(seznam, model).map(|(_, v)| *v)
 }
 
 pub fn spust_lokalni(stop: &AtomicBool) -> Vysledek<()> {
@@ -308,11 +353,12 @@ pub fn spust_lokalni(stop: &AtomicBool) -> Vysledek<()> {
             Ok((200, _))
         )
     };
-    if bezi() {
-        return Ok(());
-    }
+    let uz_bezi = bezi();
     if stop.load(Relaxed) {
         return Err(Chyba::Zruseno);
+    }
+    if uz_bezi {
+        return Ok(());
     }
     let mut c = if Path::new(APLIKACE).is_dir() {
         let mut c = Command::new("/usr/bin/open");
@@ -321,6 +367,9 @@ pub fn spust_lokalni(stop: &AtomicBool) -> Vysledek<()> {
     } else {
         let mut c = proces::prikaz(Sluzba::Lokalni, &proces::cesty()).ok_or_else(chyba)?;
         c.arg("serve");
+        if let Some(v) = std::env::var_os("OLLAMA_MODELS") {
+            c.env("OLLAMA_MODELS", v);
+        }
         c
     };
     let mut dite = c
@@ -329,26 +378,62 @@ pub fn spust_lokalni(stop: &AtomicBool) -> Vysledek<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
+    docekej_startu(&mut dite, stop, do_kdy, bezi)?;
     thread::spawn(move || {
         let _ = dite.wait();
     });
-    while Instant::now() < do_kdy {
-        if stop.load(Relaxed) {
-            return Err(Chyba::Zruseno);
-        }
-        if bezi() {
+    Ok(())
+}
+
+fn docekej_startu(
+    dite: &mut std::process::Child,
+    stop: &AtomicBool,
+    do_kdy: Instant,
+    bezi: impl Fn() -> bool,
+) -> Vysledek<()> {
+    while !stop.load(Relaxed) && Instant::now() < do_kdy {
+        if bezi() && !stop.load(Relaxed) && Instant::now() < do_kdy {
             return Ok(());
         }
-        thread::sleep(KROK);
+        if !stop.load(Relaxed) {
+            thread::sleep(KROK.min(do_kdy.saturating_duration_since(Instant::now())));
+        }
     }
-    Err(chyba())
+    let _ = dite.kill();
+    let _ = dite.wait();
+    if stop.load(Relaxed) {
+        Err(Chyba::Zruseno)
+    } else {
+        Err(chyba())
+    }
+}
+
+fn radky_ndjson(
+    radek: &mut Vec<u8>,
+    data: &[u8],
+    zpracuj: &mut impl FnMut(&[u8]) -> Vysledek<()>,
+) -> Vysledek<()> {
+    for cast in data.split_inclusive(|&b| b == b'\n') {
+        let ukoncen = cast.ends_with(b"\n");
+        let text = cast.strip_suffix(b"\n").unwrap_or(cast);
+        if radek.len() + text.len() > 64 * 1024 {
+            return Err(chyba());
+        }
+        radek.extend_from_slice(text);
+        if ukoncen {
+            zpracuj(radek)?;
+            radek.clear();
+        }
+    }
+    Ok(())
 }
 
 fn ndjson(
+    adresa: SocketAddr,
     cesta: &str,
     data: &Value,
     stop: &AtomicBool,
-    do_kdy: Instant,
+    necinnost: Duration,
     mut prijmi: impl FnMut(Value) -> Vysledek<()>,
 ) -> Vysledek<()> {
     let mut radek = Vec::new();
@@ -358,16 +443,15 @@ fn ndjson(
         }
         prijmi(serde_json::from_slice(r).map_err(|_| chyba())?)
     };
-    let stav = http(ADRESA, cesta, Some(data), stop, do_kdy, &mut |b| {
-        for cast in b.split_inclusive(|&b| b == b'\n') {
-            radek.extend_from_slice(cast);
-            if cast.ends_with(b"\n") {
-                zpracuj(&radek)?;
-                radek.clear();
-            }
-        }
-        Ok(())
-    })?;
+    let stav = http(
+        adresa,
+        cesta,
+        Some(data),
+        stop,
+        Instant::now() + necinnost,
+        Some(necinnost),
+        &mut |b| radky_ndjson(&mut radek, b, &mut zpracuj),
+    )?;
     zpracuj(&radek)?;
     if stav != 200 {
         return Err(chyba());
@@ -376,14 +460,18 @@ fn ndjson(
 }
 
 pub fn stahni_model(model: &str, stop: &AtomicBool, postup: &dyn Fn(f32)) -> Vysledek<()> {
+    if cloudove_jmeno(model) {
+        return Err(chyba());
+    }
     let mut vrstvy = BTreeMap::new();
     let mut posledni = 0_f32;
     let mut hotovo = false;
     ndjson(
+        ADRESA,
         "/api/pull",
         &json!({"model":model,"stream":true}),
         stop,
-        Instant::now() + Duration::from_secs(3600),
+        Duration::from_secs(120),
         |v| {
             if let Some(e) = v["error"].as_str() {
                 return Err(e.into());
@@ -498,17 +586,14 @@ fn preved(v: &Value, cile: &[usize], d: &Dotaz) -> Vysledek<Navrh> {
     Navrh {
         vysvetleni: v["explanation"].as_str().ok_or_else(chyba)?.into(),
         klice: (!klice.is_empty()).then_some(klice),
-        jen_klice: !d.oznacene.is_empty(),
+        jen_klice: true,
         ..Default::default()
     }
     .over(d.prehled.snimku)
 }
 
-pub(crate) fn zeptej(model: Option<&str>, d: &Dotaz, stop: &AtomicBool) -> Vysledek<Navrh> {
-    let do_kdy = Instant::now() + Duration::from_secs(300);
-    let seznam = katalog(stop, Instant::now() + Duration::from_secs(5))?;
-    let (model, vidi) = model_v(&seznam, model).ok_or_else(chyba)?;
-    let cile: Vec<_> = if !d.oznacene.is_empty() {
+fn cile_dotazu(d: &Dotaz) -> Vec<usize> {
+    if !d.oznacene.is_empty() {
         d.oznacene
             .iter()
             .copied()
@@ -525,7 +610,14 @@ pub(crate) fn zeptej(model: Option<&str>, d: &Dotaz, stop: &AtomicBool) -> Vysle
             .then_some(d.prehled.klice.first().copied().unwrap_or(0))
             .into_iter()
             .collect()
-    };
+    }
+}
+
+pub(crate) fn zeptej(model: Option<&str>, d: &Dotaz, stop: &AtomicBool) -> Vysledek<Navrh> {
+    let do_kdy = Instant::now() + Duration::from_secs(300);
+    let seznam = katalog(stop, Instant::now() + Duration::from_secs(5))?;
+    let (model, vidi) = model_v(&seznam, model).ok_or_else(chyba)?;
+    let cile = cile_dotazu(d);
     if cile.is_empty() {
         return Err(jadro::t!("Chybí snímky k úpravě.", "No frames to edit.").into());
     }
@@ -626,6 +718,7 @@ mod tests {
                     None,
                     &AtomicBool::new(false),
                     Instant::now() + Duration::from_secs(2),
+                    None,
                     &mut |b| {
                         telo.extend_from_slice(b);
                         Ok(())
@@ -662,11 +755,170 @@ mod tests {
                     None,
                     &stop,
                     Instant::now() + Duration::from_secs(2),
+                    None,
                     &mut |_| Ok(())
                 ),
                 Err(Chyba::Zruseno)
             ));
         });
+    }
+
+    #[test]
+    fn katalog_nepousti_cloud_a_neoverene_modely() {
+        let seznam = katalog_v(
+            &AtomicBool::new(false),
+            Instant::now() + Duration::from_secs(2),
+            |cesta, data| {
+                if cesta == "/api/tags" {
+                    return Ok((
+                        200,
+                        json!({"models":[
+                            {"name":"qwen:120b-CLOUD"},
+                            {"name":"qwen:cloud"},
+                            {"name":"qwen-cloud"},
+                            {"name":"alias", "model":"qwen:cloud"},
+                            {"name":"host", "remote_host":"https://ollama.com"},
+                            {"name":"jmeno", "remote_model":"qwen"},
+                            {"name":"skryty-host"},
+                            {"name":"skryte-jmeno"},
+                            {"name":"nedostupny"},
+                            {"name":"mistni", "remote_model":""}
+                        ]}),
+                    ));
+                }
+                let mut model = json!({"capabilities":["completion","vision"]});
+                match data.unwrap()["model"].as_str().unwrap() {
+                    "skryty-host" => model["remote_host"] = json!("https://ollama.com"),
+                    "skryte-jmeno" => model["remote_model"] = json!("qwen"),
+                    "nedostupny" => return Err(chyba()),
+                    "mistni" => (),
+                    jmeno => panic!("Nečekaný požadavek /api/show pro {jmeno}"),
+                }
+                Ok((200, model))
+            },
+        )
+        .unwrap();
+        assert_eq!(seznam, [("mistni".into(), true)]);
+        assert_eq!(model_v(&seznam, Some("skryty-host")).unwrap().0, "mistni");
+    }
+
+    #[test]
+    fn schopnost_videt_muze_byt_neznama() {
+        assert_eq!(schopnost_videt(&[], None), None);
+        let seznam = [("text".into(), false), ("vision".into(), true)];
+        assert_eq!(schopnost_videt(&seznam, Some("text")), Some(false));
+        assert_eq!(schopnost_videt(&seznam, Some("vision")), Some(true));
+    }
+
+    #[test]
+    fn start_ukonci_dite_pri_zruseni_i_vyprseni() {
+        for zruseno in [true, false] {
+            let mut dite = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+            let vysledek =
+                docekej_startu(&mut dite, &AtomicBool::new(zruseno), Instant::now(), || {
+                    false
+                });
+            assert!(vysledek.is_err());
+            assert_eq!(matches!(vysledek, Err(Chyba::Zruseno)), zruseno);
+            assert!(dite.try_wait().unwrap().is_some());
+        }
+    }
+
+    #[test]
+    fn ndjson_omezi_i_radek_rozdeleny_mezi_cteni() {
+        let mut radek = Vec::new();
+        let data = vec![b' '; 32 * 1024];
+        let mut zpracuj = |_: &[u8]| Ok(());
+        radky_ndjson(&mut radek, &data, &mut zpracuj).unwrap();
+        radky_ndjson(&mut radek, &data, &mut zpracuj).unwrap();
+        assert!(radky_ndjson(&mut radek, b" ", &mut zpracuj).is_err());
+        radky_ndjson(&mut radek, b"\n", &mut zpracuj).unwrap();
+        assert!(radek.is_empty());
+    }
+
+    #[test]
+    fn data_obnovuji_cas_necinnosti() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let adresa = server.local_addr().unwrap();
+        let stop = AtomicBool::new(false);
+        thread::scope(|t| {
+            t.spawn(|| {
+                let (mut socket, _) = server.accept().unwrap();
+                let mut r = BufReader::new(&mut socket);
+                while !radek(&mut r, 1024).unwrap().is_empty() {}
+                socket.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+                for _ in 0..5 {
+                    thread::sleep(Duration::from_millis(100));
+                    socket.write_all(b"x").unwrap();
+                }
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+            });
+            let pauza = Duration::from_millis(350);
+            let mut dat = 0;
+            let v = http(
+                adresa,
+                "/api/pull",
+                None,
+                &stop,
+                Instant::now() + pauza,
+                Some(pauza),
+                &mut |b| {
+                    dat += b.len();
+                    Ok(())
+                },
+            );
+            assert_eq!(dat, 5);
+            assert!(v.is_err());
+        });
+    }
+
+    #[test]
+    fn stahovani_omezuje_radek_misto_proudu() {
+        for dlouhy in [false, true] {
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            let adresa = server.local_addr().unwrap();
+            let telo = if dlouhy {
+                " ".repeat(64 * 1024 + 1) + "\n"
+            } else {
+                "{}\n".repeat(LIMIT / 3 + 1)
+            };
+            thread::scope(|t| {
+                t.spawn(|| {
+                    let (mut socket, _) = server.accept().unwrap();
+                    let mut r = BufReader::new(&mut socket);
+                    while !radek(&mut r, 1024).unwrap().is_empty() {}
+                    r.read_exact(&mut [0; 2]).unwrap();
+                    write!(
+                        socket,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                        telo.len()
+                    )
+                    .unwrap();
+                    let _ = socket.write_all(telo.as_bytes());
+                });
+                let mut n = 0;
+                let v = ndjson(
+                    adresa,
+                    "/api/pull",
+                    &json!({}),
+                    &AtomicBool::new(false),
+                    Duration::from_secs(2),
+                    |_| {
+                        n += 1;
+                        Ok(())
+                    },
+                );
+                if dlouhy {
+                    assert!(v.is_err());
+                } else {
+                    v.unwrap();
+                    assert_eq!(n, LIMIT / 3 + 1);
+                }
+            });
+        }
     }
 
     #[test]
@@ -676,6 +928,50 @@ mod tests {
         seznam.push((DOPORUCENY.into(), true));
         assert_eq!(model_v(&seznam, None).unwrap().0, DOPORUCENY);
         assert!(!model_v(&seznam, Some("text")).unwrap().1);
+        assert_eq!(model_v(&seznam, Some("odebrany")).unwrap().0, DOPORUCENY);
+    }
+
+    #[test]
+    fn mistni_navrh_zachova_klice_a_jediny_upravi_na_miste() {
+        let v = |i| {
+            json!({"explanation":"Zesvětlení","frames":[
+                {"frame":i,"changes":[{"slider":"shadows","value":20}]}
+            ]})
+        };
+        for klice in [vec![], vec![2], vec![0, 2, 4]] {
+            let mut p = Projekt::novy("Test", vec![]);
+            p.klice = klice.iter().map(|&i| (i, Upravy::default())).collect();
+            let d = Dotaz {
+                zadani: String::new(),
+                prehled: Prehled {
+                    snimku: 5,
+                    klice: klice.clone(),
+                    ..Default::default()
+                },
+                nahledy: vec![],
+                oznacene: vec![],
+            };
+            let i = klice.first().copied().unwrap_or(0);
+            let cile = cile_dotazu(&d);
+            assert_eq!(
+                cile,
+                if klice.is_empty() {
+                    vec![0]
+                } else {
+                    klice.clone()
+                }
+            );
+            let n = preved(&v(i), &cile, &d).unwrap();
+            assert!(n.jen_klice);
+            n.pouzij(&mut p);
+            assert_eq!(p.klice.len(), klice.len().max(1));
+            assert_eq!(p.klice[&i].stiny, 20.);
+            if klice.len() <= 1 {
+                assert!((0..5).all(|i| p.upravy(i).stiny == 20.));
+            } else {
+                assert_eq!(p.klice[&4].stiny, 0.);
+            }
+        }
     }
 
     #[test]
@@ -694,11 +990,12 @@ mod tests {
                 ..Default::default()
             },
             nahledy: vec![],
-            oznacene: vec![1],
+            oznacene: vec![],
         };
-        let v = json!({"vysvetleni":"Zesvětlení","upravy":[
-            {"snimek":0,"stiny":98},{"snimek":1,"stiny":20,"teplejsi":20},
-            {"snimek":1,"stiny":-100}
+        let v = json!({"explanation":"Zesvětlení","frames":[
+            {"frame":0,"changes":[{"slider":"shadows","value":98}]},
+            {"frame":1,"changes":[{"slider":"shadows","value":20},{"slider":"warmth","value":20}]},
+            {"frame":1,"changes":[{"slider":"shadows","value":-100}]}
         ]});
         let navrh = preved(&v, &[1], &d).unwrap();
         assert!(navrh.jen_klice);
