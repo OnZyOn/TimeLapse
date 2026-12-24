@@ -558,6 +558,11 @@ mod tests {
         let mut input = BufReader::new(File::open(path)?);
         let mut tmp = tempfile::tempfile()?;
         if fast_start(&mut input, || Ok(BufWriter::new(&mut tmp)), || Ok(()))? {
+            // MP4_VEN uloží výsledek k přehrání.
+            if let Some(ven) = std::env::var_os("MP4_VEN") {
+                tmp.rewind()?;
+                io::copy(&mut tmp, &mut File::create_new(ven)?)?;
+            }
             assert!(!fast_start::<_, Vec<u8>>(
                 &mut BufReader::new(tmp),
                 || panic!("output opened"),
