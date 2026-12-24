@@ -92,7 +92,8 @@ fn vydani(data: &[u8], stavajici: &str) -> Vysledek<Option<Nova>> {
         .ok_or("Vydání nemá platný odkaz.")?;
     Ok(Some(Nova {
         verze: nova.to_string(),
-        poznamky: v["body"].as_str().unwrap_or_default().into(),
+        // Okno ukazuje prostý text, značky tučného písma z GitHubu do něj nepatří.
+        poznamky: v["body"].as_str().unwrap_or_default().replace("**", ""),
         stranka: stranka.into(),
         soubor,
     }))
