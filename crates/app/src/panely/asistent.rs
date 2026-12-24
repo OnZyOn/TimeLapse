@@ -11,6 +11,8 @@ use asistent::{Dotaz, Navrh, Sluzba, Stav};
 use eframe::egui::{self, Response, Stroke, Ui, WidgetInfo, accesskit::Role};
 use jadro::*;
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{
     Arc,
     atomic::{AtomicU32, Ordering::Relaxed},
@@ -29,9 +31,17 @@ struct KontextDotazu {
     sluzba: Sluzba,
 }
 
+#[derive(PartialEq)]
+struct RozsahAsistenta {
+    projekt: PathBuf,
+    vyber: Vec<usize>,
+    oznaceny: bool,
+}
+
 struct CekajiciDotaz {
     od: Instant,
     kontext: KontextDotazu,
+    upravy: BTreeMap<usize, Upravy>,
     prace: Prace<Result<Navrh, String>>,
 }
 
@@ -46,11 +56,20 @@ pub struct Asist {
     dotaz: Option<CekajiciDotaz>,
     lokalni_prace: Option<PraceLokalni>,
     cela_sekvence: bool,
+    rozsah: Option<RozsahAsistenta>,
+    upravy_pred_dotazem: BTreeMap<usize, Upravy>,
     pub navrh: Option<Navrh>,
     pub ukaz_navrh: bool,
     pub chyba: Option<String>,
 }
 impl Asist {
+    fn obnov_rozsah(&mut self, rozsah: Option<RozsahAsistenta>) {
+        if self.rozsah != rozsah {
+            self.rozsah = rozsah;
+            self.cela_sekvence = false;
+        }
+    }
+
     pub fn bezi(&self) -> bool {
         self.dotaz.is_some()
     }
@@ -78,6 +97,32 @@ impl Asist {
     pub fn prihlasuje(&self) -> Option<Sluzba> {
         self.prihlaseni.as_ref().map(|p| p.0)
     }
+}
+
+fn pocet_cilu(n: usize, sluzba: Sluzba) -> usize {
+    if n <= 50 {
+        n
+    } else if sluzba == Sluzba::Lokalni {
+        12
+    } else {
+        24
+    }
+}
+
+fn vzorek_oznacenych(oznacene: &[usize], sluzba: Sluzba) -> Vec<usize> {
+    let n = oznacene.len();
+    let m = pocet_cilu(n, sluzba);
+    if m == n {
+        return oznacene.to_vec();
+    }
+    (0..m).map(|i| oznacene[i * (n - 1) / (m - 1)]).collect()
+}
+
+fn zmenene_cile(p: &Projekt, n: &Navrh, pred: &BTreeMap<usize, Upravy>) -> bool {
+    n.klice.as_ref().is_some_and(|klice| {
+        pred.iter()
+            .any(|(&i, u)| (klice.contains_key(&i) || !n.jen_klice) && p.upravy(i) != *u)
+    })
 }
 
 fn napady(oznacene: bool) -> [&'static str; 4] {
@@ -174,6 +219,7 @@ impl Aplikace {
     }
 
     pub(crate) fn zrus_dotaz(&mut self) {
+        self.asist.cela_sekvence = false;
         if self.asist.dotaz.take().is_some() {
             self.hlaska(jadro::t!(
                 "Dotaz byl zrušen kvůli změně projektu nebo služby.",
@@ -193,6 +239,12 @@ impl Aplikace {
     }
 
     pub fn asistent_logika(&mut self) {
+        let rozsah = self.otevreny.as_ref().map(|o| RozsahAsistenta {
+            projekt: o.rozpracovana.clone(),
+            vyber: self.vzorove_pro_ai(),
+            oznaceny: !self.oznacene().is_empty(),
+        });
+        self.asist.obnov_rozsah(rozsah);
         if let Some(v) = self.asist.kontrola.as_ref().and_then(Prace::hotovo) {
             self.asist.kontrola = None;
             if let Some([a, b, l]) = v {
@@ -235,9 +287,12 @@ impl Aplikace {
             self.zrus_dotaz();
         }
         if let Some(v) = self.asist.dotaz.as_ref().and_then(|d| d.prace.hotovo()) {
-            self.asist.dotaz = None;
+            let d = self.asist.dotaz.take().unwrap();
             match v {
-                Some(Ok(n)) => self.prijmi_navrh(n),
+                Some(Ok(n)) => {
+                    self.prijmi_navrh(n);
+                    self.asist.upravy_pred_dotazem = d.upravy;
+                }
                 Some(Err(e)) => self.asist.chyba = Some(e),
                 None => {
                     self.asist.chyba = Some(
@@ -253,6 +308,7 @@ impl Aplikace {
     }
     /// Zobrazí návrh. Do projektu se nic nezapíše, dokud ho uživatel nepřijme.
     pub fn prijmi_navrh(&mut self, n: Navrh) {
+        self.asist.upravy_pred_dotazem.clear();
         match n.over(self.n()) {
             Ok(n) => {
                 self.asist.navrh = Some(n);
@@ -267,6 +323,7 @@ impl Aplikace {
         let Some(n) = self.asist.navrh.take() else {
             return;
         };
+        self.asist.upravy_pred_dotazem.clear();
         self.uprav(|p| n.pouzij(p));
         self.hlaska(jadro::t!(
             "Návrh je použitý. Jedním krokem Zpět ho vrátíte.",
@@ -281,6 +338,7 @@ impl Aplikace {
         }
     }
     pub fn zahod_navrh(&mut self) {
+        self.asist.upravy_pred_dotazem.clear();
         self.asist.navrh = None;
         self.asist.ukaz_navrh = false;
     }
@@ -291,6 +349,13 @@ impl Aplikace {
         let Some(kontext) = self.kontext_dotazu(oznacene.clone()) else {
             return;
         };
+        let Some(p) = self.projekt() else { return };
+        let upravy = if oznacene.is_empty() {
+            (0..p.snimky.len()).map(|i| (i, p.upravy(i))).collect()
+        } else {
+            oznacene.iter().map(|&i| (i, p.upravy(i))).collect()
+        };
+        let oznacene = vzorek_oznacenych(&oznacene, self.nastaveni.sluzba);
         self.asist.chyba = None;
         self.asist.ukaz_navrh = false;
         self.synchronizuj();
@@ -309,6 +374,7 @@ impl Aplikace {
         self.asist.dotaz = Some(CekajiciDotaz {
             od: Instant::now(),
             kontext,
+            upravy,
             prace: Prace::spust(&ctx, move |stop| {
                 let (prehled, nahledy) = stroj
                     .podklady(souhlas, &oznacene)
@@ -545,7 +611,7 @@ impl Aplikace {
         let volby: Vec<_> = modely.iter().map(|m| (jmeno(&m.nazev), None)).collect();
         let vidi = sluzba != Sluzba::Lokalni
             || self.prostredi.offline
-            || asistent::lokalni_vidi(model.as_deref());
+            || asistent::lokalni_vidi(model.as_deref()) != Some(false);
         if !volby.is_empty()
             && let Some(k) = radek_vyber(ui, "Model", &ted, &volby)
         {
@@ -558,38 +624,54 @@ impl Aplikace {
             ui,
             jadro::t!("Co má asistent připravit", "What should the assistant do?"),
         );
-        let mut oznacene = if let Some(d) = &self.asist.dotaz {
+        let vyber = self.vzorove_pro_ai();
+        if !vyber.is_empty() {
+            let oznacene = jadro::tf!("Označené ({})", "Selected ({})", vyber.len());
+            let bezi = self.asist.bezi();
+            ui.add_enabled_ui(!bezi, |ui| {
+                prepinac_s_id(
+                    ui,
+                    "cela_sekvence",
+                    jadro::t!("Rozsah úprav", "Edit scope"),
+                    &mut self.asist.cela_sekvence,
+                    &[
+                        (false, &oznacene),
+                        (true, jadro::t!("Celá sekvence", "Entire sequence")),
+                    ],
+                    w,
+                );
+            });
+        }
+        let oznacene = if let Some(d) = &self.asist.dotaz {
             d.kontext.oznacene.clone()
         } else if self.asist.cela_sekvence {
             vec![]
         } else {
-            self.vzorove_pro_ai()
+            vyber
         };
-        if !oznacene.is_empty() {
+        let celkem = oznacene.len();
+        let upravi = pocet_cilu(celkem, sluzba);
+        if upravi < celkem {
+            odstavec(
+                ui,
+                jadro::tf!(
+                    "AI upraví {upravi} z {celkem} označených fotek, zbytek se dopočítá.",
+                    "AI will edit {upravi} of {celkem} selected photos; the rest will be calculated."
+                ),
+            );
+        } else if celkem > 0 {
             odstavec(
                 ui,
                 jadro::tf!(
                     "AI upraví {}, zbytek se dopočítá.",
                     "AI will edit {}; the rest will be calculated.",
                     pocet(
-                        oznacene.len(),
+                        celkem,
                         ["označenou fotku", "označené fotky", "označených fotek"],
                         ["selected photo", "selected photos"]
                     )
                 ),
             );
-            if !self.asist.bezi()
-                && ui
-                    .push_id("cela_sekvence", |ui| {
-                        Tl::nove(jadro::t!("Celá sekvence", "Entire sequence"))
-                            .ukaz(ui)
-                            .clicked()
-                    })
-                    .inner
-            {
-                self.asist.cela_sekvence = true;
-                oznacene.clear();
-            }
         }
         let mut zadani = std::mem::take(&mut self.asist.zadani);
         pole_s_id(
@@ -721,7 +803,6 @@ impl Aplikace {
                 )
             });
             if o.clicked() {
-                self.asist.cela_sekvence = false;
                 self.zeptej_se(oznacene);
             }
         }
@@ -756,6 +837,17 @@ impl Aplikace {
         );
         ui.add_space(12.);
         let Some(p) = self.projekt() else { return };
+        if zmenene_cile(p, n, &self.asist.upravy_pred_dotazem) {
+            zprava(
+                ui,
+                Ikona::Varovani,
+                TEXT2,
+                jadro::t!(
+                    "Od dotazu jste fotky upravili, návrh změny přepíše.",
+                    "You edited these photos after asking. The suggestion will replace those edits."
+                ),
+            );
+        }
         let zmeny = popis_zmen(p, n);
         if n.jen_klice {
             odstavec(
@@ -1338,6 +1430,68 @@ fn pole_s_id(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rozsah_se_vrati_k_vyberu_pri_zmene() {
+        let rozsah = |projekt: &str, vyber, oznaceny| {
+            Some(RozsahAsistenta {
+                projekt: projekt.into(),
+                vyber,
+                oznaceny,
+            })
+        };
+        let mut asist = Asist::default();
+        asist.obnov_rozsah(rozsah("prvni", vec![1, 2, 3], true));
+        asist.cela_sekvence = true;
+        asist.obnov_rozsah(rozsah("prvni", vec![1, 2, 3], true));
+        assert!(asist.cela_sekvence);
+        asist.obnov_rozsah(rozsah("prvni", vec![1], true));
+        assert!(!asist.cela_sekvence);
+        asist.cela_sekvence = true;
+        asist.obnov_rozsah(rozsah("prvni", vec![1], false));
+        assert!(!asist.cela_sekvence);
+        asist.cela_sekvence = true;
+        asist.obnov_rozsah(rozsah("druhy", vec![1], false));
+        assert!(!asist.cela_sekvence);
+    }
+
+    #[test]
+    fn velky_vyber_se_rovnomerne_zmensi() {
+        let oznacene: Vec<_> = (0..1600).step_by(2).collect();
+        for (sluzba, n) in [
+            (Sluzba::Lokalni, 12),
+            (Sluzba::Claude, 24),
+            (Sluzba::ChatGpt, 24),
+        ] {
+            let vzorek = vzorek_oznacenych(&oznacene, sluzba);
+            assert_eq!(vzorek.len(), n);
+            assert_eq!(vzorek.first(), oznacene.first());
+            assert_eq!(vzorek.last(), oznacene.last());
+            assert!(vzorek.windows(2).all(|w| {
+                let krok = (oznacene.len() - 1) / (n - 1);
+                (krok..=krok + 1).contains(&((w[1] - w[0]) / 2))
+            }));
+            assert_eq!(vzorek_oznacenych(&oznacene[..50], sluzba), oznacene[..50]);
+        }
+    }
+
+    #[test]
+    fn karta_varuje_pri_zmene_cile_od_dotazu() {
+        let mut p = Projekt::novy("Test", vec![]);
+        p.klice = BTreeMap::from([(0, Upravy::default()), (1, Upravy::default())]);
+        let pred = BTreeMap::from([(0, p.upravy(0)), (1, p.upravy(1))]);
+        let n = Navrh {
+            jen_klice: true,
+            klice: Some(BTreeMap::from([(0, Upravy::default())])),
+            ..Default::default()
+        };
+        assert!(!zmenene_cile(&p, &n, &pred));
+        p.klice.get_mut(&1).unwrap().stiny = 15.;
+        assert!(!zmenene_cile(&p, &n, &pred));
+        p.klice.get_mut(&0).unwrap().stiny = 25.;
+        assert!(zmenene_cile(&p, &n, &pred));
+    }
+
     use std::collections::BTreeMap;
     #[test]
     fn popis_oznacenych_porovnava_upravy_na_stejnych_snimcich() {
