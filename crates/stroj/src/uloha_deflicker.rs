@@ -215,6 +215,7 @@ impl Stroj {
     pub(super) fn prehled(
         &self,
         s_nahledy: bool,
+        oznacene: &[usize],
     ) -> Vysledek<(asistent::Prehled, Vec<(usize, Vec<u8>)>)> {
         let v = self
             .verze()
@@ -222,7 +223,21 @@ impl Stroj {
         let p = &v.p;
         let n = p.snimky.len();
         let k = zam(&v.data.ram).krivky.clone();
+        let klice: Vec<_> = p.klice.keys().copied().collect();
+        let cile = if !oznacene.is_empty() {
+            oznacene.to_vec()
+        } else if klice.is_empty() && n > 0 {
+            vec![0]
+        } else {
+            klice.clone()
+        };
         let mut a = asistent::Prehled {
+            klice,
+            upravy_oznacenych: cile
+                .into_iter()
+                .filter(|&i| i < n)
+                .map(|i| (i, p.upravy(i)))
+                .collect(),
             snimku: n,
             raw: p
                 .snimky
@@ -233,7 +248,13 @@ impl Stroj {
             fps: p.export.fps,
             skoky: k.skoky.clone(),
             krivka: rozloz(n, 200)
-                .filter_map(|i| k.puvodni[i].is_finite().then_some((i, k.puvodni[i])))
+                .filter_map(|i| {
+                    k.puvodni
+                        .get(i)
+                        .copied()
+                        .filter(|v| v.is_finite())
+                        .map(|v| (i, v))
+                })
                 .collect(),
             statistiky: vec![],
             upravy: p.upravy(n / 2),
@@ -241,9 +262,7 @@ impl Stroj {
             export: p.export.clone(),
         };
         let mut fotky = vec![];
-        let vyber: Vec<_> = (0..n).filter(|&i| !p.snimky[i].vynechan).collect();
-        for j in rozloz(vyber.len(), 6) {
-            let i = vyber[j];
+        for i in vyber_podkladu(p, oznacene) {
             let Ok(z) = v.zdroj(self, i) else { continue };
             let q = v.param(self, i, Rezim::Po, Some(768));
             let o = self.0.motor.vykresli_linearne(&z, &q)?;
@@ -275,6 +294,44 @@ impl Stroj {
         Ok((a, fotky))
     }
 }
+fn vyber_podkladu(p: &Projekt, oznacene: &[usize]) -> Vec<usize> {
+    let (vyber, max) = if oznacene.is_empty() {
+        (
+            p.snimky
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| (!s.vynechan).then_some(i))
+                .collect::<Vec<_>>(),
+            6,
+        )
+    } else {
+        (
+            oznacene
+                .iter()
+                .copied()
+                .filter(|&i| i < p.snimky.len())
+                .collect(),
+            8,
+        )
+    };
+    rozloz(vyber.len(), max).map(|j| vyber[j]).collect()
+}
+
+#[test]
+fn vyber_oznacenych_podkladu() {
+    let snimek = Snimek {
+        fotky: vec![],
+        reference: 0,
+        vynechan: false,
+        jen_reference: false,
+    };
+    let p = Projekt::novy("Test", vec![snimek; 32]);
+    let oznacene: Vec<_> = (1..32).step_by(2).collect();
+    let vyber = vyber_podkladu(&p, &oznacene);
+    assert_eq!(vyber, [1, 5, 9, 13, 17, 21, 25, 31]);
+    assert_eq!(vyber_podkladu(&p, &[4, 6, 32]), [4, 6]);
+}
+
 fn rozloz(n: usize, max: usize) -> impl Iterator<Item = usize> {
     let m = n.min(max);
     (0..m).map(move |i| i * (n - 1) / m.saturating_sub(1).max(1))

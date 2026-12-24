@@ -16,7 +16,7 @@ use std::{
 const LIMIT: usize = 2 * 1024 * 1024;
 const CEKANI: Duration = Duration::from_secs(300);
 
-fn cesty() -> Vec<PathBuf> {
+pub(super) fn cesty() -> Vec<PathBuf> {
     let mut cesty: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect();
     if let Some(domov) = env::var_os("HOME").map(PathBuf::from) {
         cesty.extend([domov.join(".local/bin"), domov.join(".npm-global/bin")]);
@@ -26,7 +26,7 @@ fn cesty() -> Vec<PathBuf> {
     cesty
 }
 
-fn prikaz(s: Sluzba, cesty: &[PathBuf]) -> Option<Command> {
+pub(super) fn prikaz(s: Sluzba, cesty: &[PathBuf]) -> Option<Command> {
     let jmeno = match s {
         Sluzba::Claude => "claude",
         Sluzba::ChatGpt => "codex",
@@ -96,6 +96,16 @@ struct Vystup {
 }
 
 fn spust(c: &mut Command, vstup: &[u8], stop: &AtomicBool, cas: Duration) -> Vysledek<Vystup> {
+    spust_v(c, vstup, stop, cas, false)
+}
+
+fn spust_v(
+    c: &mut Command,
+    vstup: &[u8],
+    stop: &AtomicBool,
+    cas: Duration,
+    prihlasovani: bool,
+) -> Vysledek<Vystup> {
     if stop.load(Relaxed) {
         return Err(Chyba::Zruseno);
     }
@@ -154,6 +164,12 @@ fn spust(c: &mut Command, vstup: &[u8], stop: &AtomicBool, cas: Duration) -> Vys
             let konec = cti(&mut ven, &mut data, zbyva)?;
             let zbyva = LIMIT - data.len() - err.len();
             let konec_err = cti(&mut chyby, &mut err, zbyva)?;
+            if prihlasovani && ODKAZ.lock().unwrap().is_none() {
+                let novy = odkaz_z(&data, konec).or_else(|| odkaz_z(&err, konec_err));
+                if novy.is_some() {
+                    *ODKAZ.lock().unwrap() = novy;
+                }
+            }
             if konec
                 && konec_err
                 && let Some(stav) = proces.try_wait()?
@@ -194,6 +210,9 @@ fn prihlasen(s: Sluzba, v: &Vystup) -> bool {
 }
 
 fn stav_v(s: Sluzba, cesty: &[PathBuf], stop: &AtomicBool) -> Vysledek<Stav> {
+    if s == Sluzba::Lokalni {
+        return Ok(lokalni::stav(stop));
+    }
     let Some(mut c) = prikaz(s, cesty) else {
         return Ok(Stav::Chybi);
     };
@@ -276,7 +295,63 @@ fn neprihlasen(s: Sluzba) -> Chyba {
     .into()
 }
 
+static ODKAZ: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static PRIHLASOVANI: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn odkaz_prihlaseni() -> Option<String> {
+    ODKAZ.lock().unwrap().clone()
+}
+
+struct UklidOdkazu;
+impl Drop for UklidOdkazu {
+    fn drop(&mut self) {
+        *ODKAZ.lock().unwrap() = None;
+    }
+}
+
+fn odkaz_z(data: &[u8], konec: bool) -> Option<String> {
+    let text = String::from_utf8_lossy(data);
+    for (_, cast) in text.match_indices("https://").map(|(i, s)| (s, &text[i..])) {
+        let hranice = cast.find(|c: char| {
+            c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '"' | '\'')
+        });
+        if hranice.is_none() && !konec {
+            continue;
+        }
+        let url = cast[..hranice.unwrap_or(cast.len())].trim_end_matches([')', ']', '.', ',']);
+        let host = url["https://".len()..]
+            .split(['/', '?', '#'])
+            .next()?
+            .to_ascii_lowercase();
+        if !url.contains('\\')
+            && host
+                .split('.')
+                .all(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+            && [
+                "claude.ai",
+                "claude.com",
+                "platform.claude.com",
+                "console.anthropic.com",
+                "auth.openai.com",
+                "chatgpt.com",
+            ]
+            .iter()
+            .any(|h| host == *h || host.strip_suffix(h).is_some_and(|p| p.ends_with('.')))
+        {
+            return Some(url.into());
+        }
+    }
+    None
+}
+
 pub fn prihlas(s: Sluzba, stop: &AtomicBool) -> Vysledek<()> {
+    if s == Sluzba::Lokalni {
+        return spust_lokalni(stop);
+    }
+    let _soubeh = PRIHLASOVANI
+        .try_lock()
+        .map_err(|_| jadro::t!("Přihlášení už probíhá.", "Sign-in is already in progress."))?;
+    let _uklid = UklidOdkazu;
     let cesty = cesty();
     let mut c = prikaz(s, &cesty).ok_or_else(|| chybi(s))?;
     let d = docasna()?;
@@ -286,7 +361,9 @@ pub fn prihlas(s: Sluzba, stop: &AtomicBool) -> Vysledek<()> {
         Sluzba::ChatGpt => c.arg("login"),
         Sluzba::Lokalni => return Ok(()),
     };
-    if spust(&mut c, b"", stop, CEKANI)?.stav.success()
+    if spust_v(&mut c, b"", stop, Duration::from_secs(600), true)?
+        .stav
+        .success()
         && matches!(stav_v(s, &cesty, stop)?, Stav::Prihlasen(_))
     {
         Ok(())
@@ -295,7 +372,7 @@ pub fn prihlas(s: Sluzba, stop: &AtomicBool) -> Vysledek<()> {
     }
 }
 
-fn base64(data: &[u8]) -> String {
+pub(super) fn base64(data: &[u8]) -> String {
     const ABECEDA: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut ven = String::with_capacity(data.len().div_ceil(3) * 4);
     for b in data.chunks(3) {
@@ -318,7 +395,7 @@ fn base64(data: &[u8]) -> String {
     ven
 }
 
-fn priprav_nahledy(d: &Dotaz) -> Vysledek<Vec<Vec<u8>>> {
+pub(super) fn priprav_nahledy(d: &Dotaz) -> Vysledek<Vec<Vec<u8>>> {
     use image::{ImageFormat, ImageReader, Limits, codecs::jpeg::JpegEncoder};
     if d.nahledy.len() > 8 {
         return Err(jadro::t!(
@@ -367,6 +444,9 @@ fn zeptej_v(
     cesty: &[PathBuf],
     cas: Duration,
 ) -> Vysledek<Navrh> {
+    if s == Sluzba::Lokalni {
+        return lokalni::zeptej(model, d, stop);
+    }
     match stav_v(s, cesty, stop)? {
         Stav::Chybi => return Err(chybi(s)),
         Stav::Neprihlasen | Stav::Nebezi | Stav::BezModelu => return Err(neprihlasen(s)),
@@ -387,8 +467,16 @@ fn zeptej_v(
             .collect();
     }
     let jazyk = jadro::t!("Vysvětlení piš česky.", "Write the explanation in English.");
+    let rozsah = if d.oznacene.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "Uprav pouze označené snímky {:?}. Klíče smí obsahovat jen tyto indexy nebo jejich podmnožinu. Zbytek dopočítá aplikace. Ostatní sekce nastav na null.",
+            d.oznacene
+        )
+    };
     let prompt = format!(
-        "{POPIS}\n{jazyk}\nSchéma: {schema}\nZadání: {}\nPřehled: {}\nIndexy náhledů v pořadí: {}",
+        "{POPIS}\n{jazyk}\n{rozsah}\nSchéma: {schema}\nZadání: {}\nPřehled: {}\nIndexy náhledů v pořadí: {}",
         d.zadani,
         serde_json::to_string(&prehled)?,
         json!(d.nahledy.iter().map(|(i, _)| i).collect::<Vec<_>>())
@@ -476,7 +564,7 @@ fn zeptej_v(
             }
             prompt
         }
-        Sluzba::Lokalni => unreachable!(),
+        Sluzba::Lokalni => return lokalni::zeptej(model, d, stop),
     };
     if let Some(m) = model.filter(|v| !v.is_empty()) {
         c.arg(format!("--model={m}"));
@@ -495,7 +583,7 @@ fn zeptej_v(
             && v.stav.success()
             && o["is_error"] != true
         {
-            return odpoved(o["structured_output"].take(), d.prehled.snimku);
+            return odpoved(o["structured_output"].take(), d);
         }
     } else if v.stav.success() {
         return odpoved(
@@ -505,7 +593,7 @@ fn zeptej_v(
                     "The assistant returned an invalid response."
                 )
             })?,
-            d.prehled.snimku,
+            d,
         );
     }
     Err(chyba_odpovedi(s, &v))
@@ -586,7 +674,7 @@ mod tests {
                     printf '%s\n' "$@" | /usr/bin/grep -Fxq -- "$flag" || exit 6
                 done"#,
             ),
-            Sluzba::Lokalni => unreachable!(),
+            Sluzba::Lokalni => ("ollama", "", ""),
         };
         soubor(
             &d.path().join(jmeno),
@@ -626,7 +714,7 @@ mod tests {
                     r#"for arg in "$@"; do case "$arg" in *.jpg) [ -s "$arg" ] || exit 9; obraz=ano;; esac; done
                     [ "$obraz" = ano ] || exit 10"#
                 }
-                Sluzba::Lokalni => unreachable!(),
+                Sluzba::Lokalni => "",
             };
             let cesty = nastroj(&d, s, &format!("{obraz}\nprintf '%s\\n' '{text}'"));
             assert_eq!(
@@ -712,4 +800,21 @@ mod tests {
             }
         }
     }
+}
+
+#[test]
+fn prihlasovaci_url() {
+    assert_eq!(
+        odkaz_z(b"Open https://auth.openai.com/oauth?x=1\n", false).as_deref(),
+        Some("https://auth.openai.com/oauth?x=1")
+    );
+    for url in [
+        "https://claude.ai.evil.test/",
+        "https://claude.ai@evil.test/",
+        "https://evil.test\\@claude.ai/",
+        "http://claude.ai/",
+    ] {
+        assert_eq!(odkaz_z(url.as_bytes(), true), None);
+    }
+    assert_eq!(odkaz_z(b"https://claude.ai/unfinished", false), None);
 }

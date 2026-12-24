@@ -330,14 +330,15 @@ impl Stroj {
     pub fn rozmery_exportu(&self, n: &NastaveniExportu) -> Option<(u32, u32)> {
         export::rozmery(&self.verze()?.p, n)
     }
-    /// Podklady pro asistenta: přehled a nejvýš šest zmenšených JPG bez metadat. Smí běžet na pozadí,
+    /// Podklady pro asistenta: přehled a nejvýš osm zmenšených JPG bez metadat. Smí běžet na pozadí,
     /// proto se volá z pracovního vlákna.
     #[allow(clippy::type_complexity)]
     pub fn podklady(
         &self,
         s_nahledy: bool,
+        oznacene: &[usize],
     ) -> Vysledek<(asistent::Prehled, Vec<(usize, Vec<u8>)>)> {
-        self.prehled(s_nahledy)
+        self.prehled(s_nahledy, oznacene)
     }
     /// Navrhne nejvýš `pocet` klíčů podle změn jasu, vždy s prvním a posledním snímkem.
     pub fn navrhni_klice(&self, pocet: usize) -> Vec<usize> {

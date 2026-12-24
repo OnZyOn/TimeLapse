@@ -273,7 +273,7 @@ impl Aplikace {
             od: Instant::now(),
             kontext,
             prace: Prace::spust(&ctx, move |stop| {
-                let (prehled, nahledy) = stroj.podklady(souhlas).map_err(|e| e.to_string())?;
+                let (prehled, nahledy) = stroj.podklady(souhlas, &[]).map_err(|e| e.to_string())?;
                 if stop.load(std::sync::atomic::Ordering::Relaxed) {
                     return Err(jadro::t!("Dotaz byl zrušen.", "Request canceled.").into());
                 }
