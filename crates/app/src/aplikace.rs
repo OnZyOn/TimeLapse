@@ -2251,6 +2251,7 @@ impl eframe::App for Aplikace {
         }
         self.udalosti();
         self.uloz_zmereny_pohyb();
+        self.ceka_export();
         self.obnov_plan_dronu();
         if self.meri_pohyb.is_none()
             && matches!(self.stroj.stav_dokresleni(), stroj::StavDokresleni::Chybi)

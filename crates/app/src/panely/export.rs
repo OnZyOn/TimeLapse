@@ -18,6 +18,8 @@ pub struct Stav {
     hotovo: Option<PathBuf>,
     nahrady: Vec<usize>,
     jen_usek: bool,
+    /// Export čeká na zjištění schopností kodéru.
+    ceka: bool,
 }
 impl Stav {
     pub fn hotovo(&mut self, c: PathBuf, nahrady: Vec<usize>) {
@@ -502,6 +504,11 @@ impl Aplikace {
             pripona(p.export.format_cile()),
         ))
     }
+    pub(crate) fn ceka_export(&mut self) {
+        if std::mem::take(&mut self.panel.export.ceka) {
+            self.exportuj();
+        }
+    }
     pub fn exportuj(&mut self) {
         let Some(c) = self.cil_exportu() else { return };
         self.asist.ukaz_navrh = false;
@@ -509,8 +516,12 @@ impl Aplikace {
         let windows = if cfg!(windows) {
             let Some(p) = self.projekt() else { return };
             let (e, podpora) = self.ucinne_nastaveni(&p.export);
-            if podpora != Some(true) {
-                return;
+            // Dokud není jasné, co kodér umí, export počká a spustí ho `ceka_export`.
+            self.panel.export.ceka = podpora.is_none();
+            match podpora {
+                Some(true) => {}
+                Some(false) => return self.nastav_krok(crate::panely::Krok::Export),
+                None => return,
             }
             Some(e)
         } else {

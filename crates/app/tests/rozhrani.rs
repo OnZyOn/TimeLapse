@@ -485,6 +485,15 @@ fn pri_exportu_nelze_ulozit_jediny_snimek() {
     std::fs::create_dir(d.path().join("výstup")).unwrap();
     a.nastav_krok(Krok::Upravy);
     a.exportuj();
+    // Ve Windows se nejdřív zjišťuje, co kodér umí.
+    for _ in 0..500 {
+        if h.state().uloha(stroj::Uloha::Export).is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        h.run_steps(1);
+    }
+    let a = h.state_mut();
     let zacatek = a.uloha(stroj::Uloha::Export).unwrap().zacatek;
     a.prikaz(Prikaz::Snimek);
     assert_eq!(a.pohled.krok, Krok::Upravy);
