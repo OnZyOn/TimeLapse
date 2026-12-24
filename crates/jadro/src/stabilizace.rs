@@ -557,6 +557,22 @@ impl Projekt {
             .collect();
         s.plan_snimku(&snimky, &self.geometrie, &self.deflicker.strihy)
     }
+    /// Pozná letící dron: záběr nejde zamknout na místě, nebo by ho to stálo
+    /// znatelně víc z obrazu než vyhlazení dráhy.
+    pub fn dron_leti(&self) -> bool {
+        let plan = |rezim| {
+            let mut p = self.clone();
+            p.stabilizace.as_mut()?.rezim = rezim;
+            p.plan_stabilizace()
+        };
+        let sila = self.stabilizace.as_ref().map_or(0., |s| s.sila);
+        plan(RezimStabilizace::Zamknout)
+            .zip(plan(RezimStabilizace::Plynule))
+            .is_some_and(|(visi, leti)| {
+                let ztrata = visi.priblizeni - 1.;
+                sila - visi.sila > 1. || (ztrata > 0.08 && ztrata > 2. * (leti.priblizeni - 1.))
+            })
+    }
 }
 
 #[cfg(test)]
@@ -799,6 +815,28 @@ mod testy {
                 assert_eq!(plan.zobrazeni[0].na_fotku([0., 0.]), [0., 0.]);
             }
         }
+    }
+
+    #[test]
+    fn pozna_visici_a_letici_dron() {
+        // Změna za celý záběr: posun do strany a měřítko.
+        for (posun, meritko, leti) in [
+            (0., 0., false),
+            (0.03, 0.02, false),
+            (0., -0.37, true),
+            (0.3, 0., true),
+            (3., 0., true),
+        ] {
+            let mut pozy = trepani(300);
+            for (i, p) in pozy.iter_mut().enumerate() {
+                let t = i as f64 / 299.;
+                p.x += posun * t;
+                p.meritko += meritko * t;
+            }
+            let p = projekt(stab(pozy, 0.), &[[4000, 3000]; 300]);
+            assert_eq!(p.dron_leti(), leti, "posun {posun}, měřítko {meritko}");
+        }
+        assert!(!projekt(Stabilizace::default(), &[[4000, 3000]; 3]).dron_leti());
     }
 
     #[test]

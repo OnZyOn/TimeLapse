@@ -922,11 +922,10 @@ impl Aplikace {
         }
         s.mereni = Some(m);
         let Some(p) = self.projekt() else { return };
-        // Kameru, která se posouvá dál, než dovolí přiblížení, nejde zamknout na místě.
         if p.stabilizace.is_none() {
             let mut p = p.clone();
             p.stabilizace = Some(s.clone());
-            if p.plan_stabilizace().is_some_and(|x| s.sila - x.sila > 1.) {
+            if p.dron_leti() {
                 s.rezim = jadro::RezimStabilizace::Plynule;
             }
         }

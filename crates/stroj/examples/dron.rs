@@ -212,8 +212,7 @@ fn main() {
         mereni: Some(m),
         ..Default::default()
     });
-    // Stejné pravidlo jako v aplikaci: co nejde zamknout na místě, letí.
-    if sam && p.plan_stabilizace().is_some_and(|x| x.sila < 99.) {
+    if sam && p.dron_leti() {
         p.stabilizace.as_mut().unwrap().rezim = jadro::RezimStabilizace::Plynule;
     }
     println!("Režim {:?}", p.stabilizace.as_ref().unwrap().rezim);
