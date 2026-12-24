@@ -5,6 +5,7 @@ pub mod export;
 mod hdr;
 mod import;
 mod masky;
+mod tonovani;
 mod upravy;
 mod vzorove;
 pub(crate) use hdr::stejne_skupiny;
