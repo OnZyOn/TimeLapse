@@ -398,7 +398,7 @@ fn nove_casti() {
     cekej(&mut h);
     uloz(&mut h, "dron-pred");
     h.state_mut().uprav(|p| {
-        let pozy = (0..p.snimky.len())
+        let pozy: Vec<_> = (0..p.snimky.len())
             .map(|i| {
                 let t = i as f64;
                 let mut q = jadro::Poza::ze_slozek([
@@ -411,11 +411,22 @@ fn nove_casti() {
                 q
             })
             .collect();
+        // Pro malé pohyby stačí rozdíl složek, jeden krok se liší a ukáže cuknutí.
+        let kroky = (0..pozy.len())
+            .map(|i| {
+                let (a, b) = (pozy.get(i.checked_sub(1)?)?.slozky(), pozy[i].slozky());
+                let navic = if i == 7 { 0.01 } else { 0. };
+                Some(jadro::Poza::ze_slozek(std::array::from_fn(|k| {
+                    b[k] - a[k] + navic
+                })))
+            })
+            .collect();
         p.skvrny.clear();
         p.stabilizace = Some(jadro::Stabilizace {
             rezim: jadro::RezimStabilizace::Plynule,
             mereni: Some(jadro::MereniPohybu {
                 pozy,
+                kroky,
                 ..Default::default()
             }),
             ..Default::default()
