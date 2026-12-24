@@ -1,6 +1,6 @@
 use crate::{
     Zadani,
-    parovani::{Par, Shoda},
+    parovani::{Par, Shoda, odchylka},
 };
 use jadro::{Vysledek, stabilizace::*};
 use rayon::prelude::*;
@@ -329,28 +329,31 @@ fn pcg(
 }
 pub fn vyres(
     pary: &mut Vec<Par>,
-    n: usize,
+    mistni: &mut [Par],
     meze: &mut Vec<usize>,
     g: f64,
     k: f64,
     over: &(impl Fn() -> Vysledek<()> + Sync),
-) -> Vysledek<Vec<Poza>> {
-    pary.par_iter_mut().try_for_each(|p| {
-        over()?;
-        for b in &mut p.body {
-            *b = b.oprav(k)
-        }
-        p.poza = dolad(p.poza, g, &p.body, 1.5 * p.pixel);
-        let mat = p.poza.matice(g);
-        let mez = p.mez().powi(2);
-        if !crate::parovani::podpora(&p.body, &mat, mez) {
-            p.body.clear();
-            return Ok(());
-        }
-        p.body.retain(|b| b.chyba(&mat) <= mez);
-        p.body = vyber(&p.body, 50).copied().collect();
-        Ok::<_, jadro::Chyba>(())
-    })?;
+) -> Vysledek<(Vec<Poza>, Vec<Option<Poza>>)> {
+    let n = *meze.last().unwrap();
+    pary.par_iter_mut()
+        .chain(mistni.par_iter_mut())
+        .try_for_each(|p| {
+            over()?;
+            for b in &mut p.body {
+                *b = b.oprav(k)
+            }
+            p.poza = dolad(p.poza, g, &p.body, 1.5 * p.pixel);
+            let mat = p.poza.matice(g);
+            let mez = p.mez().powi(2);
+            if !crate::parovani::podpora(&p.body, &mat, mez) {
+                p.body.clear();
+                return Ok(());
+            }
+            p.body.retain(|b| b.chyba(&mat) <= mez);
+            p.body = vyber(&p.body, 50).copied().collect();
+            Ok::<_, jadro::Chyba>(())
+        })?;
     pary.retain(|p| !p.body.is_empty());
     crate::parovani::over_dlouhe(pary, n, g, over)?;
     // Po kalibraci mohou některé hrany odpadnout.
@@ -384,6 +387,91 @@ pub fn vyres(
     meze.extend(nove);
     meze.sort_unstable();
     meze.dedup();
+    let kontrola = kratke_kroky(pary, mistni, &skupina, meze, g, over)?;
+    let pozy = oprav(pary, meze, g, &kontrola, over)?;
+    let mut kroky = vec![None; n];
+    for k in kontrola {
+        kroky[k.i] = Some(k.poza);
+    }
+    Ok((pozy, kroky))
+}
+
+struct Krok {
+    i: usize,
+    j: usize,
+    sirka: f64,
+    poza: Poza,
+    potvrzen: bool,
+}
+
+fn kratke_kroky(
+    pary: &[Par],
+    mistni: &[Par],
+    skupina: &[Option<usize>],
+    meze: &[usize],
+    g: f64,
+    over: &impl Fn() -> Vysledek<()>,
+) -> Vysledek<Vec<Krok>> {
+    let n = skupina.len();
+    let mut kratke = vec![[None; 3]; n];
+    for p in pary
+        .iter()
+        .filter(|p| p.i - p.j <= 3 && p.druha.is_none())
+        .chain(mistni.iter().filter(|p| !p.body.is_empty()))
+    {
+        kratke[p.i][p.i - p.j - 1] = Some((p.poza, p.sirka));
+    }
+    let mut kontrola = Vec::new();
+    for m in meze.windows(2) {
+        let rada: Vec<_> = (m[0]..m[1]).filter(|&i| skupina[i].is_some()).collect();
+        for (t, &i) in rada.iter().enumerate().skip(1) {
+            over()?;
+            let j = rada[t - 1];
+            let par = |a: usize, b: usize| *kratke[a].get(a - b - 1)?;
+            let levy = t.checked_sub(2).and_then(|l| {
+                let (a, w) = par(i, rada[l])?;
+                let (b, _) = par(j, rada[l])?;
+                Some((krat(&inverze(&b.matice(g)), &a.matice(g)), w))
+            });
+            let pravy = rada.get(t + 1).and_then(|&l| {
+                let (a, w) = par(l, j)?;
+                let (b, _) = par(l, i)?;
+                Some((krat(&a.matice(g), &inverze(&b.matice(g))), w))
+            });
+            // Jediný chybný pár nesmí sám vyřadit všechny kotvy.
+            let (poza, w, potvrzen) = match (par(i, j), levy, pravy) {
+                (Some((p, w)), Some((a, _)), Some((b, _))) => (medoid(p, a, b, g, w), w, true),
+                (Some((p, w)), a, b) => {
+                    let shoda = a
+                        .or(b)
+                        .is_some_and(|(m, _)| odchylka(&p.matice(g), &m, w) <= 1.5 * w / 1024.);
+                    (p, w, shoda)
+                }
+                (None, Some((a, w)), Some((b, _))) => {
+                    (rozloz(a, g), w, odchylka(&a, &b, w) <= 1.5 * w / 1024.)
+                }
+                (None, Some((a, w)), None) | (None, None, Some((a, w))) => (rozloz(a, g), w, false),
+                _ => continue,
+            };
+            kontrola.push(Krok {
+                i,
+                j,
+                sirka: w,
+                poza,
+                potvrzen,
+            });
+        }
+    }
+    Ok(kontrola)
+}
+
+pub(super) fn spocitej(
+    pary: &[Par],
+    meze: &[usize],
+    g: f64,
+    over: &(impl Fn() -> Vysledek<()> + Sync),
+) -> Vysledek<Vec<Poza>> {
+    let n = *meze.last().unwrap();
     let mut pozy = vec![Poza::default(); n];
     let mut pevne = vec![true; n];
     let mut sousedi = vec![Vec::new(); n];
@@ -476,4 +564,144 @@ pub fn vyres(
         }
     }
     Ok(pozy)
+}
+
+fn rozloz(m: Matice, g: f64) -> Poza {
+    if g == 0. {
+        return Poza::ze_slozek([
+            m[0][2],
+            m[1][2],
+            m[1][0].atan2(m[0][0]),
+            m[0][0].hypot(m[1][0]).ln(),
+        ]);
+    }
+    let cy = (g * m[0][2]).hypot(m[2][2]);
+    let p = Poza::ze_slozek([
+        (g * m[0][2]).atan2(m[2][2]) / g,
+        (g * m[1][2]).atan2(cy) / g,
+        m[1][0].atan2(m[1][1]),
+        (m[1][0].hypot(m[1][1]) / cy).ln(),
+    ]);
+    // Při změně ohniska mezi rotacemi už součin nemusí mít přesně čtyři parametry.
+    if odchylka(&p.matice(g), &m, 1.6) < 1e-12 {
+        return p;
+    }
+    let body = [[0., 0.], [-0.5, -0.4], [0.5, 0.4], [-0.5, 0.4], [0.5, -0.4]].map(|a| Shoda {
+        a,
+        b: zobraz(&m, a),
+        bunka: 0,
+        vaha: 1.,
+    });
+    dolad(p, g, &body, 0.1)
+}
+
+// Ze tří možností má nejmenší součet vzdáleností ta naproti nejdelší straně.
+pub(super) fn medoid(p: Poza, a: Matice, b: Matice, g: f64, w: f64) -> Poza {
+    let m = p.matice(g);
+    let da = odchylka(&m, &a, w);
+    let db = odchylka(&m, &b, w);
+    if da.min(db) <= 0.5 * w / 1024. || da.max(db) <= odchylka(&a, &b, w) {
+        p
+    } else {
+        rozloz(if da < db { a } else { b }, g)
+    }
+}
+
+fn oprav(
+    pary: &mut Vec<Par>,
+    meze: &[usize],
+    g: f64,
+    kontrola: &[Krok],
+    over: &(impl Fn() -> Vysledek<()> + Sync),
+) -> Vysledek<Vec<Poza>> {
+    let n = *meze.last().unwrap();
+    let mut nej = Vec::new();
+    let mut dosud = (f64::INFINITY, f64::INFINITY);
+    const KOL: usize = 8;
+    // Body snímku širokého 1024, pod tím je jen šum měření.
+    const SUM: f64 = 0.75;
+    for kolo in 0..=KOL {
+        let pozy = spocitej(pary, meze, g, over)?;
+        let mut chyby = Vec::with_capacity(kontrola.len());
+        for k in kontrola {
+            over()?;
+            let m = krat(&inverze(&pozy[k.j].matice(g)), &pozy[k.i].matice(g));
+            chyby.push(odchylka(&m, &k.poza.matice(g), k.sirka) * 1024. / k.sirka);
+        }
+        let max = chyby.iter().copied().fold(0., f64::max);
+        let suma = chyby.iter().sum::<f64>();
+        if kolo == 0 || (max <= dosud.0 && suma <= dosud.1 && (max, suma) < dosud) {
+            dosud = (max, suma);
+            nej = pozy;
+        }
+        if kolo == KOL || max <= SUM {
+            break;
+        }
+        let mut serazene = chyby.clone();
+        let (_, median, _) = serazene.select_nth_unstable_by(chyby.len() / 2, f64::total_cmp);
+        let mez = (2. * *median).max(SUM);
+        let trhliny: Vec<_> = kontrola
+            .iter()
+            .zip(chyby)
+            .filter(|(k, d)| k.potvrzen && *d > mez)
+            .map(|(k, _)| k.i)
+            .collect();
+        if trhliny.is_empty() {
+            break;
+        }
+        // Součin od začátku nepřerušené řady krátkých kroků.
+        let mut cesta: Vec<_> = (0..n).map(|i| (i, JEDNOTKOVA)).collect();
+        for k in kontrola {
+            let (zac, m) = cesta[k.j];
+            cesta[k.i] = (zac, krat(&m, &k.poza.matice(g)));
+        }
+        let pres = |p: &Par| {
+            p.i - p.j > 5
+                && trhliny
+                    .get(trhliny.partition_point(|&i| i <= p.j))
+                    .is_some_and(|&i| i <= p.i)
+        };
+        let mut spatne = Vec::new();
+        for p in pary.iter().filter(|p| pres(p)) {
+            over()?;
+            let (zac, m) = cesta[p.i];
+            if zac == cesta[p.j].0 {
+                let kratce = krat(&inverze(&cesta[p.j].1), &m);
+                if odchylka(&kratce, &p.poza.matice(g), p.sirka) * 1024. / p.sirka > mez {
+                    spatne.push((p.i, p.j));
+                }
+            }
+        }
+        let puvodni = pary.len();
+        let vyrad = |p: &Par| {
+            if spatne.is_empty() {
+                pres(p)
+            } else {
+                spatne.binary_search(&(p.i, p.j)).is_ok()
+            }
+        };
+        // Nejdřív spojíme ponechané hrany, pak zachováme i nezbytné mosty.
+        let mut rodic: Vec<_> = (0..n).collect();
+        let mut spoj = |p: &Par| {
+            let mut koren = |mut i: usize| {
+                while rodic[i] != i {
+                    rodic[i] = rodic[rodic[i]];
+                    i = rodic[i];
+                }
+                i
+            };
+            let (a, b) = (koren(p.i), koren(p.j));
+            rodic[a] = b;
+            a != b
+        };
+        for p in pary.iter().filter(|p| !vyrad(p)) {
+            over()?;
+            spoj(p);
+        }
+        pary.retain(|p| !vyrad(p) || spoj(p));
+        if pary.len() == puvodni {
+            break;
+        }
+    }
+    Ok(nej)
 }

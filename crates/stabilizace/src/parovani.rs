@@ -23,12 +23,13 @@ impl Shoda {
         (x - self.b[0]).powi(2) + (y - self.b[1]).powi(2)
     }
 }
+#[derive(Clone)]
 pub struct Par {
     pub i: usize,
     pub j: usize,
     pub body: Vec<Shoda>,
     pub poza: Poza,
-    druha: Option<Poza>,
+    pub(super) druha: Option<Poza>,
     pub sirka: f64,
     pub pixel: f64,
 }
@@ -376,6 +377,23 @@ fn cesta(
     None
 }
 
+// Body za horizontem se nepočítají.
+pub fn odchylka(u: &Matice, v: &Matice, sirka: f64) -> f64 {
+    let x = 0.35 * sirka;
+    let y = 0.35 * (4. - sirka * sirka).sqrt();
+    let mut suma = 0.;
+    let mut n = 0;
+    for r in [[-x, -y], [x, -y], [-x, y], [x, y], [0., 0.]] {
+        let [s, t] = [zobraz(u, r), zobraz(v, r)];
+        let d = (s[0] - t[0]).hypot(s[1] - t[1]);
+        if d.is_finite() {
+            suma += d;
+            n += 1;
+        }
+    }
+    suma / n as f64
+}
+
 // Dlouhá hrana se může chytit jiné vrstvy scény než sousední snímky.
 // Vyřadí se, když jí shodně odporují dvě cesty bez společné hrany.
 pub fn over_dlouhe(
@@ -396,20 +414,7 @@ pub fn over_dlouhe(
             && cesta(&hrany, (p.i, p.j), true, &mut pouzite)
                 .zip(cesta(&hrany, (p.i, p.j), false, &mut pouzite))
                 .is_some_and(|(a, b)| {
-                    let x = 0.35 * p.sirka;
-                    let y = 0.35 * (4. - p.sirka * p.sirka).sqrt();
-                    // Body za horizontem se nepočítají.
-                    let rozdil = |u: &Matice, v: &Matice| {
-                        let d: Vec<_> = [[-x, -y], [x, -y], [-x, y], [x, y], [0., 0.]]
-                            .map(|r| {
-                                let [s, t] = [zobraz(u, r), zobraz(v, r)];
-                                (s[0] - t[0]).hypot(s[1] - t[1])
-                            })
-                            .into_iter()
-                            .filter(|d| d.is_finite())
-                            .collect();
-                        d.iter().sum::<f64>() / d.len() as f64
-                    };
+                    let rozdil = |u, v| odchylka(u, v, p.sirka);
                     let chyba = rozdil(&m, &a).min(rozdil(&m, &b));
                     // Na delší cestě se nasčítá i víc nepřesností.
                     let mez = p.mez() * (0.5 + delka as f64 / 120.);

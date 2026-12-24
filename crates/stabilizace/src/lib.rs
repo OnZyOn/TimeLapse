@@ -77,6 +77,12 @@ pub fn zmer(
             "The photos share too little detail. Try a different selection."
         ))
     };
+    // U dvojznačných párů si pro kontrolu ponecháme místní volbu před hlasováním kotev.
+    let mut mistni: Vec<_> = pary
+        .iter()
+        .filter(|p| p.i - p.j <= 3 && p.druha.is_some())
+        .cloned()
+        .collect();
     for m in meze.windows(2) {
         let rozsah = pary.partition_point(|p| p.i < m[0])..pary.partition_point(|p| p.i < m[1]);
         parovani::vyber_pohyb(&mut pary[rozsah], k, &over)?;
@@ -87,13 +93,21 @@ pub fn zmer(
     postup(n + 1, celkem);
     let (g, zkresleni) = vypocet::kalibrace(&pary, z, &over)?;
     postup(n + 2, celkem);
-    let pozy = vypocet::vyres(&mut pary, n, &mut meze, g, koeficient(zkresleni), &over)?;
+    let (pozy, kroky) = vypocet::vyres(
+        &mut pary,
+        &mut mistni,
+        &mut meze,
+        g,
+        koeficient(zkresleni),
+        &over,
+    )?;
     if indexy.len() < 2 || pozy.iter().filter(|p| !p.odhad).count() * 2 < indexy.len() {
         return Err(chyba());
     }
     postup(celkem, celkem);
     Ok(MereniPohybu {
         pozy,
+        kroky,
         perspektiva: g,
         zkresleni,
         strihy: meze

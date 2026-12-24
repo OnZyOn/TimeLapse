@@ -59,6 +59,9 @@ pub struct MereniPohybu {
     pub pozy: Vec<Poza>,
     /// Začátky částí s vlastním počátkem: střihy při měření a místa bez společných bodů.
     pub strihy: Vec<usize>,
+    /// Přímo změřený pohyb snímku do předchozího změřeného snímku, bez vlivu
+    /// vzdálených snímků. Slouží jen ke kontrole výsledku. Na začátku části chybí.
+    pub kroky: Vec<Option<Poza>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
@@ -204,6 +207,25 @@ pub struct Plan {
     pub priblizeni: f32,
     /// Skutečně použitá síla 0 až 100. Nižší než nastavená, když nestačí povolené přiblížení.
     pub sila: f32,
+}
+
+/// Nezávislá kontrola hotového vyrovnání podle pohybu sousedních snímků.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Kontrola {
+    /// Neklid obrazu v bodech videa širokého 1920 bodů, před vyrovnáním a po něm.
+    pub pred: f32,
+    pub po: f32,
+    /// Snímky, u kterých obraz po vyrovnání pořád cukne.
+    pub mista: Vec<usize>,
+}
+impl Kontrola {
+    /// Vyrovnání by záběr spíš pokazilo.
+    pub fn zhorsuje(&self) -> bool {
+        self.po > self.pred + 0.1
+    }
+    pub fn v_poradku(&self) -> bool {
+        !self.zhorsuje() && self.mista.is_empty()
+    }
 }
 
 /// Vyhlazení druhé diference, konstantní rychlost zůstane beze změny.
@@ -557,6 +579,132 @@ impl Projekt {
             .collect();
         s.plan_snimku(&snimky, &self.geometrie, &self.deflicker.strihy)
     }
+    /// Změří, o kolik se vyrovnáním zmenšily nerovnoměrné posuny mezi snímky.
+    pub fn kontrola_stabilizace(&self, plan: &Plan) -> Option<Kontrola> {
+        let m = self.stabilizace.as_ref()?.mereni.as_ref()?;
+        let n = self.snimky.len();
+        if [m.pozy.len(), m.kroky.len(), plan.zobrazeni.len()] != [n; 3] {
+            return None;
+        }
+        // Trojice po sobě jdoucích snímků a pohyb prostředního do obou sousedů.
+        let mut rada: Vec<(usize, Option<Matice>)> = Vec::new();
+        let mut krok = None;
+        for i in 0..n {
+            if m.pozy[i].odhad {
+                continue;
+            }
+            let strih = m.strihy.contains(&i) || self.deflicker.strihy.contains(&i);
+            let novy = m.kroky[i].filter(|_| !strih && !rada.is_empty());
+            krok = match (novy, krok) {
+                (Some(p), Some(k)) => Some(krat(&k, &p.matice(m.perspektiva))),
+                _ => None,
+            };
+            if !self.snimky[i].vynechan {
+                rada.push((i, krok));
+                krok = Some(JEDNOTKOVA);
+            }
+        }
+        let mut body = Vec::new();
+        for w in rada.windows(3) {
+            let (Some(a), Some(b)) = (w[1].1, w[2].1) else {
+                continue;
+            };
+            let [i, j, l] = [w[0].0, w[1].0, w[2].0];
+            let foto = &self.snimky[j].hlavni().meta;
+            let (sirka, vyska) = (f64::from(foto.sirka), f64::from(foto.vyska));
+            let r = sirka.hypot(vyska) / 2.;
+            if r.is_nan() || r <= 0. {
+                continue;
+            }
+            let (x, y) = (0.35 * sirka / r, 0.35 * vyska / r);
+            let neklid = |z: [&Matice; 3]| {
+                let zpet = krat(&inverze(z[0]), &krat(&a, z[1]));
+                let dal = krat(&inverze(z[2]), &krat(&inverze(&b), z[1]));
+                let d = [[-x, -y], [x, -y], [x, y], [-x, y], [0., 0.]].map(|q| {
+                    let (u, v) = (zobraz(&zpet, q), zobraz(&dal, q));
+                    (u[0] - 2. * q[0] + v[0]).powi(2) + (u[1] - 2. * q[1] + v[1]).powi(2)
+                });
+                (d.iter().sum::<f64>() / 5.).sqrt() * r * 1920. / sirka
+            };
+            let z = [i, j, l].map(|i| &plan.zobrazeni[i].matice);
+            let (pred, po) = (neklid([&JEDNOTKOVA; 3]), neklid(z));
+            if pred.is_finite() && po.is_finite() {
+                body.push((j, pred, po));
+            }
+        }
+        if body.is_empty() {
+            return None;
+        }
+        let rms = |f: fn(&(usize, f64, f64)) -> f64| {
+            (body.iter().map(|b| f(b).powi(2)).sum::<f64>() / body.len() as f64).sqrt() as f32
+        };
+        let mut serazene: Vec<_> = body.iter().map(|b| b.2).collect();
+        serazene.sort_unstable_by(f64::total_cmp);
+        let mez = (4. * serazene[serazene.len() / 2]).max(2.5);
+        // Jedno cuknutí zasáhne i sousední snímky, stačí ukázat to největší.
+        let mut mista: Vec<(usize, f64)> = Vec::new();
+        for &(i, _, po) in body.iter().filter(|b| b.2 > mez) {
+            match mista.last_mut() {
+                Some(m) if i - m.0 <= 3 => {
+                    if po > m.1 {
+                        *m = (i, po);
+                    }
+                }
+                _ => mista.push((i, po)),
+            }
+        }
+        Some(Kontrola {
+            pred: rms(|b| b.1),
+            po: rms(|b| b.2),
+            mista: mista.into_iter().map(|m| m.0).collect(),
+        })
+    }
+    /// Po měření sám zvolí režim a plynulost podle kontroly. Vyrovnání, které by
+    /// záběr zhoršilo, vypne.
+    pub fn nastav_stabilizaci(&mut self) -> Option<Kontrola> {
+        let leti = self.dron_leti();
+        let puvodni = self.stabilizace.clone()?;
+        let mut nej: Option<(Stabilizace, Kontrola)> = None;
+        let mut moznosti = vec![puvodni.plynulost];
+        if leti {
+            moznosti.extend(
+                [20., 80., 10.]
+                    .into_iter()
+                    .filter(|&x| x != puvodni.plynulost),
+            );
+        }
+        for plynulost in moznosti {
+            let s = self.stabilizace.as_mut()?;
+            s.plynulost = plynulost;
+            s.rezim = if leti {
+                RezimStabilizace::Plynule
+            } else {
+                RezimStabilizace::Zamknout
+            };
+            let s = s.clone();
+            let k = self
+                .plan_stabilizace()
+                .and_then(|p| self.kontrola_stabilizace(&p));
+            let Some(k) = k else {
+                nej.get_or_insert((s, Kontrola::default()));
+                continue;
+            };
+            let hotovo = k.v_poradku();
+            let klic = |k: &Kontrola| (k.zhorsuje(), k.mista.len());
+            if nej.as_ref().is_none_or(|(_, n)| {
+                klic(&k) < klic(n) || (klic(&k) == klic(n) && k.po + 0.1 < n.po)
+            }) {
+                nej = Some((s, k));
+            }
+            if hotovo {
+                break;
+            }
+        }
+        let (mut s, k) = nej?;
+        s.zapnuto = !k.zhorsuje();
+        self.stabilizace = Some(s);
+        Some(k).filter(|k| *k != Kontrola::default())
+    }
     /// Pozná letící dron: záběr nejde zamknout na místě, nebo by ho to stálo
     /// znatelně víc z obrazu než vyhlazení dráhy.
     pub fn dron_leti(&self) -> bool {
@@ -837,6 +985,73 @@ mod testy {
             assert_eq!(p.dron_leti(), leti, "posun {posun}, měřítko {meritko}");
         }
         assert!(!projekt(Stabilizace::default(), &[[4000, 3000]; 3]).dron_leti());
+    }
+
+    // Přímé kroky odpovídající zadané skutečné dráze.
+    fn s_kroky(mut p: Projekt, skutecne: &[Poza]) -> Projekt {
+        let m = p.stabilizace.as_mut().unwrap().mereni.as_mut().unwrap();
+        m.kroky = (0..skutecne.len())
+            .map(|i| {
+                let j = i.checked_sub(1)?;
+                let k = krat(&inverze(&skutecne[j].matice(0.)), &skutecne[i].matice(0.));
+                Some(Poza::ze_slozek([
+                    k[0][2],
+                    k[1][2],
+                    k[1][0].atan2(k[0][0]),
+                    k[0][0].hypot(k[1][0]).ln(),
+                ]))
+            })
+            .collect();
+        p
+    }
+
+    #[test]
+    fn kontrola_najde_skok_ktery_v_zaberu_neni() {
+        let skutecne = trepani(60);
+        let p = s_kroky(
+            projekt(stab(skutecne.clone(), 0.), &[[4000, 3000]; 60]),
+            &skutecne,
+        );
+        let k = p
+            .kontrola_stabilizace(&p.plan_stabilizace().unwrap())
+            .unwrap();
+        assert!(k.pred > 20. && k.po < 0.01 && k.v_poradku(), "{k:?}");
+
+        // Chyba měření posune zbytek záběru, sousední snímky to prozradí.
+        let mut spatne = skutecne.clone();
+        for q in &mut spatne[30..] {
+            q.meritko += 0.02;
+        }
+        let mut p = s_kroky(projekt(stab(spatne, 0.), &[[4000, 3000]; 60]), &skutecne);
+        let k = p
+            .kontrola_stabilizace(&p.plan_stabilizace().unwrap())
+            .unwrap();
+        assert_eq!(k.mista.len(), 1);
+        assert!((29..=30).contains(&k.mista[0]), "{k:?}");
+
+        // Vynechané snímky se přeskočí, střih návaznost přeruší.
+        p.snimky[10].vynechan = true;
+        p.deflicker.strihy = vec![30];
+        let k = p
+            .kontrola_stabilizace(&p.plan_stabilizace().unwrap())
+            .unwrap();
+        assert!(k.v_poradku(), "{k:?}");
+    }
+
+    #[test]
+    fn nastaveni_zhorsujici_zaber_se_vypne() {
+        let klid = vec![Poza::default(); 60];
+        let mut p = s_kroky(projekt(stab(trepani(60), 0.), &[[4000, 3000]; 60]), &klid);
+        assert!(p.nastav_stabilizaci().unwrap().zhorsuje());
+        assert!(!p.stabilizace.as_ref().unwrap().zapnuto);
+
+        let mut p = s_kroky(
+            projekt(stab(trepani(60), 0.), &[[4000, 3000]; 60]),
+            &trepani(60),
+        );
+        assert!(p.nastav_stabilizaci().unwrap().v_poradku());
+        let s = p.stabilizace.unwrap();
+        assert!(s.zapnuto && s.rezim == RezimStabilizace::Zamknout);
     }
 
     #[test]

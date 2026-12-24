@@ -212,8 +212,8 @@ fn main() {
         mereni: Some(m),
         ..Default::default()
     });
-    if sam && p.dron_leti() {
-        p.stabilizace.as_mut().unwrap().rezim = jadro::RezimStabilizace::Plynule;
+    if sam {
+        println!("Kontrola {:?}", p.nastav_stabilizaci());
     }
     println!("Režim {:?}", p.stabilizace.as_ref().unwrap().rezim);
     if let Some(v) = std::env::var("PLYNULOST").ok().and_then(|v| v.parse().ok()) {

@@ -189,7 +189,9 @@ struct PlanDronu {
     geometrie: jadro::Geometrie,
     strihy: Vec<usize>,
     snimky: (usize, Option<(u32, u32)>),
+    vynechane: Vec<usize>,
     plan: Option<jadro::Plan>,
+    kontrola: Option<jadro::stabilizace::Kontrola>,
 }
 
 pub struct Aplikace {
@@ -845,6 +847,10 @@ impl Aplikace {
         self.plan_dronu.plan.as_ref()
     }
 
+    pub(crate) fn kontrola_dronu(&self) -> Option<&jadro::stabilizace::Kontrola> {
+        self.plan_dronu.kontrola.as_ref()
+    }
+
     fn obnov_plan_dronu(&mut self) {
         let Some(o) = &self.otevreny else { return };
         let p = &o.p;
@@ -860,13 +866,22 @@ impl Aplikace {
             || k.geometrie != p.geometrie
             || k.strihy != p.deflicker.strihy
             || k.snimky != snimky
+            || p.snimky
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| s.vynechan.then_some(i))
+                .ne(k.vynechane.iter().copied())
         {
+            let plan = p.plan_stabilizace();
+            let kontrola = plan.as_ref().and_then(|plan| p.kontrola_stabilizace(plan));
             *k = PlanDronu {
                 stabilizace: p.stabilizace.clone(),
                 geometrie: p.geometrie.clone(),
                 strihy: p.deflicker.strihy.clone(),
                 snimky,
-                plan: p.plan_stabilizace(),
+                vynechane: Bok::vynechane(p),
+                plan,
+                kontrola,
             };
         }
     }
@@ -922,20 +937,29 @@ impl Aplikace {
         }
         s.mereni = Some(m);
         let Some(p) = self.projekt() else { return };
-        if p.stabilizace.is_none() {
+        let prvni = p.stabilizace.is_none();
+        if prvni {
             let mut p = p.clone();
-            p.stabilizace = Some(s.clone());
-            if p.dron_leti() {
-                s.rezim = jadro::RezimStabilizace::Plynule;
-            }
+            p.stabilizace = Some(s);
+            p.nastav_stabilizaci();
+            let Some(nastaveni) = p.stabilizace else {
+                return;
+            };
+            s = nastaveni;
         }
-        let (rezim, sila) = (s.rezim, s.sila);
+        let (rezim, sila, zapnuto) = (s.rezim, s.sila, s.zapnuto);
         self.uzavri_tah();
         self.uprav(|p| p.stabilizace = Some(s));
         self.uzavri_tah();
         self.obnov_plan_dronu();
         let castecne = self.plan_dronu().is_some_and(|plan| sila - plan.sila > 1.);
-        self.hlaska(zprava_o_vyrovnani(rezim, castecne));
+        self.hlaska(zprava_o_vyrovnani(
+            rezim,
+            castecne,
+            prvni,
+            zapnuto,
+            self.kontrola_dronu(),
+        ));
     }
 
     fn udalosti(&mut self) {
@@ -2035,7 +2059,40 @@ impl Aplikace {
     }
 }
 
-fn zprava_o_vyrovnani(rezim: jadro::RezimStabilizace, castecne: bool) -> &'static str {
+pub(crate) fn neklid_obrazu(k: &jadro::stabilizace::Kontrola) -> String {
+    let cislo = |x: f32| {
+        let cislo = format!("{x:.1}");
+        jadro::t!(cislo.replace('.', ","), cislo)
+    };
+    let (pred, po) = (cislo(k.pred), cislo(k.po));
+    jadro::tf!(
+        "Neklid obrazu klesl z {pred} na {po} bodu.",
+        "Image shake dropped from {pred} to {po} pixels."
+    )
+}
+
+fn zprava_o_vyrovnani(
+    rezim: jadro::RezimStabilizace,
+    castecne: bool,
+    prvni: bool,
+    zapnuto: bool,
+    kontrola: Option<&jadro::stabilizace::Kontrola>,
+) -> String {
+    if !zapnuto {
+        return jadro::t!(
+            if prvni {
+                "Záběr je dost klidný, vyrovnání by ho zhoršilo. Zůstalo proto vypnuté."
+            } else {
+                "Pohyb je změřený. Vyrovnání zůstalo vypnuté."
+            },
+            if prvni {
+                "The footage is already steady and stabilization would make it worse, so it was left off."
+            } else {
+                "Motion measured. Stabilization remains off."
+            },
+        )
+        .into();
+    }
     match (rezim, castecne) {
         (jadro::RezimStabilizace::Zamknout, true) => jadro::t!(
             "Záběr je vyrovnaný jen zčásti, kamera se hodně posouvá. Zkuste Dron letí.",
@@ -2045,8 +2102,29 @@ fn zprava_o_vyrovnani(rezim: jadro::RezimStabilizace, castecne: bool) -> &'stati
             "Záběr je vyrovnaný jen zčásti. Pomůže vyšší přiblížení.",
             "The footage is only partly stabilized. A higher maximum zoom will help."
         ),
-        (_, false) => jadro::t!("Záběr z dronu je vyrovnaný.", "Drone footage stabilized."),
+        (_, false) => {
+            if let Some(k) = kontrola.filter(|k| k.po < k.pred) {
+                let neklid = neklid_obrazu(k);
+                return jadro::tf!(
+                    "Záběr z dronu je vyrovnaný. {neklid}",
+                    "Drone footage stabilized. {neklid}"
+                );
+            }
+            jadro::t!("Záběr z dronu je vyrovnaný.", "Drone footage stabilized.")
+        }
     }
+    .into()
+}
+
+#[test]
+fn dron_hlasi_automaticke_vypnuti() {
+    assert_eq!(
+        zprava_o_vyrovnani(jadro::RezimStabilizace::Zamknout, false, true, false, None),
+        jadro::t!(
+            "Záběr je dost klidný, vyrovnání by ho zhoršilo. Zůstalo proto vypnuté.",
+            "The footage is already steady and stabilization would make it worse, so it was left off."
+        )
+    );
 }
 
 /// Velikost blikání před korekcí: odchylka vyrovnané křivky od cíle v EV.

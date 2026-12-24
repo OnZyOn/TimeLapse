@@ -133,6 +133,10 @@ fn mezery() {
     let c = Some(rysy(&Obraz::z_funkce(640, 480, |_, _| [0.; 3])));
     let s = [a.clone(), None, b.clone(), a, c, b];
     let m = zmer(&s, Zadani { strihy: &[3], ..Z }, || Ok(()), |_, _| {}).unwrap();
+    assert_eq!(
+        m.kroky.iter().map(Option::is_some).collect::<Vec<_>>(),
+        [false, false, true, false, false, true]
+    );
     for p in m.pozy.chunks(3) {
         assert!(p[1].odhad && p[0] == Poza::default() && p[1].x == p[2].x * 0.5)
     }
@@ -496,4 +500,115 @@ fn chybny_soused_neshodi_kotvy() {
         .fold(0., f64::max);
     eprintln!("max={max:.4} px");
     assert!(max < 1., "max={max:.4} px");
+}
+
+const PX: f64 = 1.6 / 1024.;
+fn vazba(i: usize, j: usize, x: f64) -> parovani::Par {
+    let poza = Poza::ze_slozek([x * PX, 0., 0., 0.]);
+    let body = (0..40)
+        .map(|k| {
+            let a = [sum(k, 1), sum(k, 2)];
+            parovani::Shoda {
+                a,
+                b: zobraz(&poza.matice(0.), a),
+                bunka: k as usize,
+                vaha: 1.,
+            }
+        })
+        .collect();
+    parovani::Par {
+        i,
+        j,
+        poza,
+        body,
+        druha: None,
+        sirka: 1.6,
+        pixel: PX,
+    }
+}
+
+#[test]
+fn kroky_se_sumem() {
+    let mut pary = Vec::new();
+    for i in 1..10usize {
+        for j in i.saturating_sub(2)..i {
+            let chyba = if (i, j) == (5, 4) {
+                8.
+            } else {
+                0.1 * sum(i as i32, j as i32)
+            };
+            pary.push(vazba(i, j, 2. * (i - j) as f64 + chyba));
+        }
+    }
+    let (_, kroky) =
+        vypocet::vyres(&mut pary, &mut [], &mut vec![0, 10], 0., 0., &|| Ok(())).unwrap();
+    assert_eq!(kroky[0], None);
+    for p in &kroky[1..] {
+        assert!((p.unwrap().x / PX - 2.).abs() < 0.11);
+    }
+    for g in [0., 0.8] {
+        let p = trepani(3);
+        let m = p.matice(g);
+        let q = vypocet::medoid(Poza::default(), m, m, g, 1.6);
+        assert!(parovani::odchylka(&m, &q.matice(g), 1.6) < 1e-12);
+    }
+}
+
+fn kotvy(chyba: f64) -> (Vec<Poza>, Vec<Poza>) {
+    let mut pary = Vec::new();
+    for i in 1..=30usize {
+        for j in i.saturating_sub(2)..i {
+            pary.push(vazba(i, j, 2. * (i - j) as f64));
+        }
+    }
+    for j in 0..15 {
+        pary.push(vazba(29, j, 2. * (29 - j) as f64));
+        pary.push(vazba(30, j, 2. * (30 - j) as f64 + chyba));
+    }
+    pary.push(vazba(30, 15, 30.));
+    let over = || Ok(());
+    let pocet = pary.len();
+    parovani::over_dlouhe(&mut pary, 31, 0., &over).unwrap();
+    assert_eq!(pary.len(), pocet);
+    let pred = vypocet::spocitej(&pary, &[0, 31], 0., &over).unwrap();
+    let (po, _) = vypocet::vyres(&mut pary, &mut [], &mut vec![0, 31], 0., 0., &over).unwrap();
+    assert!(pary.iter().any(|p| (p.i, p.j) == (30, 15)));
+    (pred, po)
+}
+
+#[test]
+fn opravi_skok_pod_mezi() {
+    let (pred, po) = kotvy(2.45);
+    let chyba = |p: &[Poza]| ((p[30].x - p[29].x) / PX - 2.).abs();
+    eprintln!("skok {:.4} → {:.4} px", chyba(&pred), chyba(&po));
+    assert!(chyba(&pred) > 1.5 && chyba(&po) < 0.01);
+}
+
+#[test]
+fn bez_skoku_beze_zmeny() {
+    let (pred, po) = kotvy(0.3);
+    assert_eq!(pred, po);
+    for (a, b) in pred.iter().zip(po) {
+        assert_eq!(a.slozky().map(f64::to_bits), b.slozky().map(f64::to_bits));
+    }
+}
+
+#[test]
+fn dlouhe_viseni() {
+    let n = 1500;
+    let mut pary = Vec::new();
+    for i in 1..n {
+        pary.push(vazba(i, i - 1, 0.01));
+        if i > 1 {
+            pary.push(vazba(i, i - 2, 0.02));
+        }
+        if i % 15 == 0 {
+            pary.push(vazba(i, 0, 0.));
+        }
+    }
+    let (pozy, _) =
+        vypocet::vyres(&mut pary, &mut [], &mut vec![0, n], 0., 0., &|| Ok(())).unwrap();
+    let max = pozy.iter().map(|p| p.x.abs() / PX).fold(0., f64::max);
+    eprintln!("visení {max:.4} px");
+    assert!(max < 0.3);
 }

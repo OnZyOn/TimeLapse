@@ -226,6 +226,77 @@ fn dron_sekce_rezim_varovani_a_reset() {
 }
 
 #[test]
+fn dron_kontrola_ukazuje_neklid() {
+    let _c = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = s_projektem(d.path(), vec2(1512., 2250.), 1., 6);
+    h.state_mut().uprav(|p| {
+        zmereno(p, 0, 1.25);
+        let s = p.stabilizace.as_mut().unwrap();
+        s.sila = 100. * 5. / 6.;
+        let m = s.mereni.as_mut().unwrap();
+        let meta = &p.snimky[0].hlavni().meta;
+        let polomer = f64::from(meta.sirka).hypot(f64::from(meta.vyska)) / 2.;
+        let posun = 2.4 * f64::from(meta.sirka) / (1920. * polomer * 2.);
+        for (i, poza) in m.pozy.iter_mut().enumerate() {
+            poza.x = if i % 2 == 0 { 0. } else { posun };
+        }
+        m.kroky = kroky_z_posunu(&m.pozy);
+    });
+    h.run_steps(2);
+    klepni(&mut h, "Dron");
+    h.get_by_label("Neklid obrazu klesl z 2,4 na 0,4 bodu.");
+}
+
+fn kroky_z_posunu(pozy: &[Poza]) -> Vec<Option<Poza>> {
+    std::iter::once(None)
+        .chain(pozy.windows(2).map(|w| {
+            Some(Poza {
+                x: w[1].x - w[0].x,
+                ..Default::default()
+            })
+        }))
+        .collect()
+}
+
+#[test]
+fn dron_kontrola_mista_a_vynechani_snimku() {
+    let _c = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = s_projektem(d.path(), vec2(1512., 2250.), 1., 15);
+    h.state_mut().uprav(|p| {
+        zmereno(p, 0, 1.25);
+        let s = p.stabilizace.as_mut().unwrap();
+        let m = s.mereni.as_mut().unwrap();
+        m.pozy.fill(Poza::default());
+        m.pozy[3].x = 0.04;
+        m.pozy[10].x = 0.04;
+        m.kroky = kroky_z_posunu(&[Poza::default(); 15]);
+    });
+    h.run_steps(2);
+    klepni(&mut h, "Dron");
+    h.get_by_label("S tímto nastavením je obraz neklidnější než původní záběr. Zkuste nižší sílu nebo vyšší plynulost.");
+    h.get_by_label("Obraz ještě cukne na 2 místech.");
+    for i in [3, 10, 3] {
+        klepni(&mut h, "Ukázat další místo");
+        assert_eq!(h.state().pohled.snimek, i);
+    }
+
+    h.state_mut().uprav(|p| p.snimky[3].vynechan = true);
+    h.run_steps(2);
+    h.get_by_label("Obraz ještě cukne na 1 místě.");
+    klepni(&mut h, "Ukázat další místo");
+    assert_eq!(h.state().pohled.snimek, 10);
+
+    h.state_mut().uprav(|p| {
+        assert!(p.nastav_stabilizaci().unwrap().zhorsuje());
+        assert!(!p.stabilizace.as_ref().unwrap().zapnuto);
+    });
+    h.run_steps(2);
+    assert!(h.query_by_label("Ukázat další místo").is_none());
+}
+
+#[test]
 fn dron_skvrna_pouziva_souradnice_fotografie() {
     let _c = cip();
     let d = tempfile::tempdir().unwrap();
@@ -337,6 +408,14 @@ fn dron_prvni_mereni_a_omezena_sila() {
         p(&h).stabilizace.as_ref().unwrap().rezim,
         RezimStabilizace::Zamknout
     );
+    let projekt = p(&h);
+    let k = projekt
+        .kontrola_stabilizace(&projekt.plan_stabilizace().unwrap())
+        .unwrap();
+    assert!(k.po < k.pred, "{k:?}");
+    let cisla = format!("{:.1} na {:.1}", k.pred, k.po).replace('.', ",");
+    let zprava = format!("Záběr z dronu je vyrovnaný. Neklid obrazu klesl z {cisla} bodu.");
+    assert!(h.state().hlasky.iter().any(|z| z.text == zprava));
     h.state_mut().zpet(false);
     assert!(p(&h).stabilizace.is_none());
     h.state_mut().zpet(true);

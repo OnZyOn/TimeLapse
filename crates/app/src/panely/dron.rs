@@ -1,5 +1,5 @@
 use super::upravy::{posuvnik_s_popisem, prepinac_s_id, sekce_se_stavem};
-use crate::aplikace::Aplikace;
+use crate::aplikace::{Aplikace, neklid_obrazu};
 use crate::prvky::*;
 use crate::vzhled::pocet;
 use eframe::egui::Ui;
@@ -78,6 +78,7 @@ impl Aplikace {
             );
         }
 
+        let mut dalsi_misto = None;
         if let Some(m) = s.mereni.as_ref().filter(|_| zmereno) {
             let procenta = Rozsah {
                 jednotka: " %",
@@ -148,6 +149,52 @@ impl Aplikace {
                         "The image is zoomed to {zoom}%."
                     ),
                 );
+                if s.zapnuto
+                    && let Some(k) = self.kontrola_dronu()
+                {
+                    if k.zhorsuje() {
+                        odstavec(
+                            ui,
+                            t!(
+                                "S tímto nastavením je obraz neklidnější než původní záběr. Zkuste nižší sílu nebo vyšší plynulost.",
+                                "With these settings, the image is shakier than the original footage. Try lower strength or higher smoothness."
+                            ),
+                        );
+                    } else if k.po < k.pred {
+                        odstavec(ui, neklid_obrazu(k));
+                    }
+                    if let Some(&prvni) = k.mista.first() {
+                        let n = k.mista.len();
+                        odstavec(
+                            ui,
+                            if n == 1 {
+                                t!(
+                                    "Obraz ještě cukne na 1 místě.",
+                                    "The image still jerks in 1 spot."
+                                )
+                                .into()
+                            } else {
+                                tf!(
+                                    "Obraz ještě cukne na {n} místech.",
+                                    "The image still jerks in {n} spots."
+                                )
+                            },
+                        );
+                        if Tl::nove(t!("Ukázat další místo", "Show next spot"))
+                            .sirka(w)
+                            .ukaz(ui)
+                            .clicked()
+                        {
+                            dalsi_misto = Some(
+                                k.mista
+                                    .iter()
+                                    .copied()
+                                    .find(|&i| i > self.pohled.snimek)
+                                    .unwrap_or(prvni),
+                            );
+                        }
+                    }
+                }
                 if s.sila - plan.sila > 1. {
                     let sila = plan.sila.round() as u32;
                     odstavec(
@@ -212,6 +259,9 @@ impl Aplikace {
             .clicked();
         if puvodni.is_some_and(|p| *p != s) {
             self.uprav(|p| p.stabilizace = Some(s));
+        }
+        if let Some(i) = dalsi_misto {
+            self.jdi(i);
         }
         if spustit {
             self.zmer_pohyb();
