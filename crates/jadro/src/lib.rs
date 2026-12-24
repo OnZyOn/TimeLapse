@@ -1,12 +1,14 @@
 //! Společné datové typy. Nezávisí na macOS ani na rozhraní.
 pub mod jazyk;
 mod obraz;
+pub mod pokrocile;
 pub mod projekt;
 pub mod sekvence;
 pub mod upravy;
 
 pub use jazyk::{Jazyk, anglicky, jazyk, nastav_jazyk};
 pub use obraz::{JAS, Obraz};
+pub use pokrocile::*;
 pub use projekt::*;
 pub use sekvence::*;
 pub use upravy::*;

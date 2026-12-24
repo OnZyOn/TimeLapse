@@ -30,6 +30,7 @@ fn prikaz(s: Sluzba, cesty: &[PathBuf]) -> Option<Command> {
     let jmeno = match s {
         Sluzba::Claude => "claude",
         Sluzba::ChatGpt => "codex",
+        Sluzba::Lokalni => "ollama",
     };
     let cesta = cesty.iter().map(|p| p.join(jmeno)).find(|p| {
         fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
@@ -188,6 +189,7 @@ fn prihlasen(s: Sluzba, v: &Vystup) -> bool {
                 .lines()
                 .any(|l| l.trim() == "Logged in using ChatGPT")
         }),
+        Sluzba::Lokalni => false,
     }
 }
 
@@ -200,6 +202,7 @@ fn stav_v(s: Sluzba, cesty: &[PathBuf], stop: &AtomicBool) -> Vysledek<Stav> {
     match s {
         Sluzba::Claude => c.args(["--safe-mode", "auth", "status", "--json"]),
         Sluzba::ChatGpt => c.args(["login", "status"]),
+        Sluzba::Lokalni => return Ok(Stav::Nebezi),
     };
     let v = spust(&mut c, b"", stop, Duration::from_secs(10))?;
     Ok(if prihlasen(s, &v) {
@@ -281,6 +284,7 @@ pub fn prihlas(s: Sluzba, stop: &AtomicBool) -> Vysledek<()> {
     match s {
         Sluzba::Claude => c.args(["--safe-mode", "auth", "login", "--claudeai"]),
         Sluzba::ChatGpt => c.arg("login"),
+        Sluzba::Lokalni => return Ok(()),
     };
     if spust(&mut c, b"", stop, CEKANI)?.stav.success()
         && matches!(stav_v(s, &cesty, stop)?, Stav::Prihlasen(_))
@@ -365,7 +369,7 @@ fn zeptej_v(
 ) -> Vysledek<Navrh> {
     match stav_v(s, cesty, stop)? {
         Stav::Chybi => return Err(chybi(s)),
-        Stav::Neprihlasen => return Err(neprihlasen(s)),
+        Stav::Neprihlasen | Stav::Nebezi | Stav::BezModelu => return Err(neprihlasen(s)),
         Stav::Prihlasen(_) => (),
     }
     let mut c = prikaz(s, cesty).ok_or_else(|| chybi(s))?;
@@ -472,6 +476,7 @@ fn zeptej_v(
             }
             prompt
         }
+        Sluzba::Lokalni => unreachable!(),
     };
     if let Some(m) = model.filter(|v| !v.is_empty()) {
         c.arg(format!("--model={m}"));
@@ -560,6 +565,7 @@ mod tests {
             zadani: "SOUKROMYZAZNAM".into(),
             prehled: Prehled::default(),
             nahledy: vec![],
+            oznacene: vec![],
         }
     }
     fn nastroj(d: &tempfile::TempDir, s: Sluzba, telo: &str) -> Vec<PathBuf> {
@@ -580,6 +586,7 @@ mod tests {
                     printf '%s\n' "$@" | /usr/bin/grep -Fxq -- "$flag" || exit 6
                 done"#,
             ),
+            Sluzba::Lokalni => unreachable!(),
         };
         soubor(
             &d.path().join(jmeno),
@@ -619,6 +626,7 @@ mod tests {
                     r#"for arg in "$@"; do case "$arg" in *.jpg) [ -s "$arg" ] || exit 9; obraz=ano;; esac; done
                     [ "$obraz" = ano ] || exit 10"#
                 }
+                Sluzba::Lokalni => unreachable!(),
             };
             let cesty = nastroj(&d, s, &format!("{obraz}\nprintf '%s\\n' '{text}'"));
             assert_eq!(

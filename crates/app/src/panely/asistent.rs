@@ -31,6 +31,7 @@ pub struct Asist {
     pub zadani: String,
     pub claude: Option<Stav>,
     pub chatgpt: Option<Stav>,
+    pub lokalni: Option<Stav>,
     kontrola: Option<Prace<[Stav; 2]>>,
     prihlaseni: Option<(Sluzba, Prace<Result<(), String>>)>,
     dotaz: Option<CekajiciDotaz>,
@@ -54,6 +55,7 @@ impl Asist {
         match s {
             Sluzba::Claude => self.claude.as_ref(),
             Sluzba::ChatGpt => self.chatgpt.as_ref(),
+            Sluzba::Lokalni => self.lokalni.as_ref(),
         }
     }
     pub fn overuje(&self) -> bool {
@@ -69,6 +71,7 @@ fn cesta_souhlasu(data: &std::path::Path, sluzba: Sluzba) -> std::path::PathBuf 
     data.join(match sluzba {
         Sluzba::Claude => "souhlas-claude",
         Sluzba::ChatGpt => "souhlas-chatgpt",
+        Sluzba::Lokalni => "souhlas-lokalni",
     })
 }
 
@@ -264,6 +267,7 @@ impl Aplikace {
         let model = match sluzba {
             Sluzba::Claude => self.nastaveni.model_claude.clone(),
             Sluzba::ChatGpt => self.nastaveni.model_chatgpt.clone(),
+            Sluzba::Lokalni => self.nastaveni.model_lokalni.clone(),
         };
         self.asist.dotaz = Some(CekajiciDotaz {
             od: Instant::now(),
@@ -280,6 +284,7 @@ impl Aplikace {
                         zadani,
                         prehled,
                         nahledy,
+                        oznacene: vec![],
                     },
                     stop,
                 )
@@ -319,7 +324,7 @@ impl Aplikace {
                 ),
                 VAROVANI,
             ),
-            Some(Stav::Neprihlasen) => {
+            Some(Stav::Neprihlasen | Stav::Nebezi | Stav::BezModelu) => {
                 (jadro::t!("Nepřihlášeno", "Not signed in").into(), VAROVANI)
             }
             Some(Stav::Prihlasen(_)) => (jadro::t!("Přihlášeno", "Signed in").into(), HOTOVO),
@@ -428,6 +433,7 @@ impl Aplikace {
         let model = match sluzba {
             Sluzba::Claude => &mut self.nastaveni.model_claude,
             Sluzba::ChatGpt => &mut self.nastaveni.model_chatgpt,
+            Sluzba::Lokalni => &mut self.nastaveni.model_lokalni,
         };
         let jmeno = |s: &str| {
             let mut z = s.chars();

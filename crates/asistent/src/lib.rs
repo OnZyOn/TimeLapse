@@ -1,3 +1,4 @@
+mod lokalni;
 mod proces;
 
 use jadro::*;
@@ -9,6 +10,8 @@ use std::{collections::BTreeMap, sync::atomic::AtomicBool};
 pub enum Sluzba {
     Claude,
     ChatGpt,
+    /// Model v Ollamě na tomto Macu.
+    Lokalni,
 }
 
 impl Sluzba {
@@ -16,6 +19,7 @@ impl Sluzba {
         match self {
             Self::Claude => "Claude",
             Self::ChatGpt => "ChatGPT",
+            Self::Lokalni => jadro::t!("Lokální AI", "Local AI"),
         }
     }
 }
@@ -24,6 +28,10 @@ impl Sluzba {
 pub enum Stav {
     Chybi,
     Neprihlasen,
+    /// Lokální AI je nainstalovaná, ale neběží.
+    Nebezi,
+    /// Lokální AI běží bez použitelného modelu.
+    BezModelu,
     Prihlasen(String),
 }
 
@@ -85,6 +93,8 @@ pub struct Dotaz {
     pub zadani: String,
     pub prehled: Prehled,
     pub nahledy: Vec<(usize, Vec<u8>)>,
+    /// Fotografie, které se mají upravit. Prázdné znamená celou sekvenci.
+    pub oznacene: Vec<usize>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -245,6 +255,7 @@ impl Navrh {
     }
 }
 
+pub use lokalni::{DOPORUCENY, spust_lokalni, stahni_model};
 pub use proces::{prihlas, stav, zeptej};
 
 fn objekt(p: Value) -> Value {

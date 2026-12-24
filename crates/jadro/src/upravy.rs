@@ -1,3 +1,4 @@
+use crate::pokrocile::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -51,6 +52,14 @@ pub struct Upravy {
     pub sum: f32,
     /// Záporná ztmaví okraje.
     pub vinetace: f32,
+    #[serde(skip_serializing_if = "je_vychozi")]
+    pub krivky_rgb: KrivkyRgb,
+    #[serde(skip_serializing_if = "je_vychozi")]
+    pub tonovani: Tonovani,
+    #[serde(skip_serializing_if = "je_vychozi")]
+    pub detail: Detail,
+    #[serde(skip_serializing_if = "je_vychozi")]
+    pub masky: Vec<Maska>,
 }
 
 impl Default for Upravy {
@@ -73,6 +82,10 @@ impl Default for Upravy {
             doostreni: 0.,
             sum: 0.,
             vinetace: 0.,
+            krivky_rgb: Default::default(),
+            tonovani: Default::default(),
+            detail: Default::default(),
+            masky: vec![],
         }
     }
 }
@@ -161,8 +174,13 @@ impl Upravy {
             doostreni: p[12],
             sum: p[13],
             vinetace: p[14],
+            // Pokročilé úpravy zatím bez prolínání.
+            ..Default::default()
+        };
+        u = Self {
             krivka: std::array::from_fn(|i| p[15 + i]),
             hsl: std::array::from_fn(|i| std::array::from_fn(|k| p[20 + i * 3 + k])),
+            ..u
         };
         u.omez();
         u

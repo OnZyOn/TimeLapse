@@ -133,6 +133,7 @@ pub struct Pohled {
     pub osa_n: f64,
     pub hraje: Option<(f64, usize)>,
     pub hsl: usize,
+    pub nastroj: crate::panely::Nastroj,
     zaklad_uprav: Option<(usize, Upravy)>,
 }
 impl Default for Pohled {
@@ -152,6 +153,7 @@ impl Default for Pohled {
             osa_n: 1.,
             hraje: None,
             hsl: 0,
+            nastroj: Default::default(),
             zaklad_uprav: None,
         }
     }
@@ -1087,13 +1089,14 @@ impl Aplikace {
         macro_rules! prenes {
             ($($pole:ident),+ $(,)?) => {
                 $(if aktualni.$pole != zaklad.$pole {
-                    vysledek.$pole = aktualni.$pole;
+                    vysledek.$pole = aktualni.$pole.clone();
                 })+
             }
         }
         prenes!(
             expozice, kontrast, svetla, stiny, bila, cerna, krivka, teplota, odstin, zivost,
-            sytost, hsl, zretelnost, opar, doostreni, sum, vinetace,
+            sytost, hsl, zretelnost, opar, doostreni, sum, vinetace, krivky_rgb, tonovani, detail,
+            masky,
         );
         vysledek
     }

@@ -56,6 +56,7 @@ fn main() {
         s,
         None,
         &Dotaz {
+            oznacene: vec![],
             zadani: a[2].clone(),
             prehled,
             nahledy,

@@ -133,6 +133,8 @@ pub struct Projekt {
     pub raw: Option<VolbyRaw>,
     #[serde(default)]
     pub geometrie: Geometrie,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skvrny: Vec<crate::Skvrna>,
     #[serde(default)]
     pub klice: BTreeMap<usize, Upravy>,
     #[serde(default)]
@@ -151,6 +153,7 @@ impl Projekt {
             snimky,
             raw: None,
             geometrie: Default::default(),
+            skvrny: vec![],
             klice: BTreeMap::new(),
             deflicker: Default::default(),
             korekce: vec![],

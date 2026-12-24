@@ -282,6 +282,7 @@ impl Aplikace {
         self.histogram_ui(ui);
         ui.add_space(8.);
         self.dosah(ui);
+        self.karta_oznacenych(ui);
         ui.add_space(12.);
         let Some(p) = self.projekt() else { return };
         let mut u = p.upravy(self.pohled.snimek);
@@ -562,6 +563,8 @@ impl Aplikace {
         ) {
             self.uprav(|p| p.geometrie = Geometrie::default());
         }
+        self.sekce_masek(ui, &mut u);
+        self.sekce_skvrn(ui);
         if orez {
             self.prepni_orez();
         }
