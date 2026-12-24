@@ -2,7 +2,7 @@
 
 [Česky](README.cs.md)
 
-TimeLapse is a Mac app for creating time-lapse videos from a folder of photos. It smooths short-term brightness fluctuations, corrects exposure jumps, lets you edit photos using keyframes, and merges bracketed exposures into HDR. Edits are saved in a `.timelapse` project. The original photos are left untouched.
+TimeLapse is an app for macOS and Windows for creating time-lapse videos from a folder of photos. It smooths short-term brightness fluctuations, corrects exposure jumps, lets you edit photos using keyframes, and merges bracketed exposures into HDR. Edits are saved in a `.timelapse` project. The original photos are left untouched.
 
 ![Deflicker in TimeLapse showing the original and smoothed brightness curves](docs/obrazky/en/deflicker.png)
 
@@ -13,6 +13,8 @@ TimeLapse is a Mac app for creating time-lapse videos from a folder of photos. I
 You need a Mac with Apple silicon and macOS 26 or later. Download the macOS ZIP from the TimeLapse releases, unzip it, and move `TimeLapse.app` to the Applications folder.
 
 If macOS blocks the app on first launch because it isn't notarized, go to **System Settings → Privacy & Security → Open Anyway** and confirm. The button appears after you first try to open the app. Download the app from a release of a project you trust.
+
+For 64-bit Windows, look under Assets in the TimeLapse 1.2.0 release on GitHub for the installer `TimeLapse-1.2.0-Windows-instalace.exe` and ZIP `TimeLapse-1.2.0-Windows.zip`. The build is unsigned, so SmartScreen may warn. ProRes is unavailable on Windows. Windows uses a different RAW decoder from macOS, so tones may differ slightly.
 
 Starting with version 1.1.0, the app is available in Czech and English. In **Settings → Language**, keep **Same as macOS** or select **Čeština** or **English**.
 
@@ -35,7 +37,9 @@ The editor has RGB curves and color grading wheels for shadows, midtones, highli
 
 Use up to six gradient or ellipse masks per keyframe. You can limit each mask to a brightness range. Masks move between keyframes. Sensor dust removal applies across the whole sequence.
 
-Drone footage has its own **Drone** section in editing. Choose **Stabilize drone footage**. The app detects whether the drone was hovering or flying, and you can switch the mode yourself. TimeLapse measures how the camera moved between photos and corrects rotation, drift, scale, perspective, and lens distortion for the whole sequence. It then checks its own result, repairs any jumps, and shows how much the shake dropped. A slight zoom hides the edges, and you set its limit. Objects very close to a moving drone can still shift against the background, because they are seen from a different place.
+Drone footage has its own **Drone** section in editing. Choose **Stabilize drone footage**. The app detects whether the drone was hovering or flying, and you can switch the mode yourself. TimeLapse measures how the camera moved between photos and corrects rotation, drift, scale, perspective, and lens distortion for the whole sequence. The app checks the result, repairs faulty measurements, and shows how much the shake dropped. If the shot is already steady and stabilization would make it worse, the app leaves stabilization off. **Fill in edges** keeps the whole picture without zooming in. The app fills missing edges from neighboring frames where it can. Its own small network learns from the shot on this computer and fills the rest. Nothing is downloaded or sent for edge filling. Objects very close to a moving drone can still shift against the background, because they are seen from a different place.
+
+In **Export**, **Where it’s going** offers **Custom**, **YouTube**, **YouTube Shorts**, **Instagram Reels**, **Instagram post 4:5**, and **Instagram square**. Under **Rotation**, choose **No rotation**, **90° clockwise**, **180°**, or **90° counterclockwise**. Use **Crop position** for Shorts and the Instagram presets.
 
 In **Export**, turn on **Segment only** to export just a sample of up to five seconds starting at the current frame. The app keeps your Mac awake during long processing tasks.
 
@@ -66,7 +70,7 @@ The app checks public GitHub releases for updates at launch and every 24 hours. 
 
 RAW support depends on the camera and the macOS decoder. Available video resolutions and formats depend on your Mac's encoder. HDR is used for merging photos, and video is exported in Rec.709. The app does not include layers, titles, music, or optical-flow slow motion.
 
-Export up to 8K with HEVC or ProRes. H.264 goes up to 7680 × 4320. For 16K, use ProRes. Enlarging adds no detail. For 16K, 16 GB of memory is recommended. A 16K ProRes frame takes about 75 MB.
+On macOS, export up to 8K with HEVC or ProRes. H.264 goes up to 7680 × 4320. For 16K, use ProRes. Enlarging adds no detail. For 16K, 16 GB of memory is recommended. A 16K ProRes frame takes about 75 MB.
 
 Projects that use the new features cannot be opened in 1.1. Projects that use only 1.1 features still open there.
 

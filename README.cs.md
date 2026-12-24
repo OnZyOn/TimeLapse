@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-TimeLapse je česká aplikace pro tvorbu časosběrů ze složky fotografií. Vyrovnává krátké výkyvy jasu a skoky expozice, umožňuje upravovat fotografie pomocí klíčových snímků a slučovat série různých expozic do HDR. Úpravy se ukládají do projektu `.timelapse`. Originální fotografie zůstávají beze změny.
+TimeLapse je aplikace pro macOS a Windows pro tvorbu časosběrů ze složky fotografií. Vyrovnává krátké výkyvy jasu a skoky expozice, umožňuje upravovat fotografie pomocí klíčových snímků a slučovat série různých expozic do HDR. Úpravy se ukládají do projektu `.timelapse`. Originální fotografie zůstávají beze změny.
 
 ![Deflicker v aplikaci TimeLapse: původní a vyhlazená křivka jasu](docs/obrazky/deflicker.png)
 
@@ -13,6 +13,8 @@ TimeLapse je česká aplikace pro tvorbu časosběrů ze složky fotografií. Vy
 Potřebujete Mac s čipem Apple Silicon a macOS 26 nebo novějším. Z vydání TimeLapse si stáhněte ZIP pro macOS, rozbalte ho a přesuňte `TimeLapse.app` do složky Aplikace.
 
 Pokud macOS při prvním spuštění zastaví aplikaci bez notarizace, otevřete **Nastavení systému → Soukromí a zabezpečení → Přesto otevřít** a potvrďte otevření. Tlačítko se objeví po prvním pokusu o spuštění. Aplikaci stahujte z vydání projektu, kterému důvěřujete.
+
+Pro 64bitové Windows najdete mezi soubory vydání TimeLapse 1.2.0 na GitHubu instalátor `TimeLapse-1.2.0-Windows-instalace.exe` a ZIP `TimeLapse-1.2.0-Windows.zip`. Sestavení není podepsané, takže SmartScreen může zobrazit varování. ProRes ve Windows není dostupný. Windows používají jiný dekodér RAW než macOS, takže se tóny mohou mírně lišit.
 
 Od verze 1.1.0 je aplikace v češtině a angličtině. V **Nastavení → Jazyk** ponechte **Podle macOS** nebo vyberte **Čeština** či **English**.
 
@@ -35,7 +37,9 @@ Editor má křivky RGB a barevné kruhy pro stíny, střední tóny, světla a c
 
 Na jeden klíčový snímek můžete použít až šest přechodových nebo eliptických masek. Každou masku můžete omezit na rozsah jasu. Masky se mezi klíči posouvají. Odstranění skvrn na snímači platí pro celou sekvenci.
 
-Záběry z dronu mají v úpravách vlastní část **Dron**. Klikněte na **Vyrovnat záběr z dronu**. Aplikace sama pozná, jestli dron visel, nebo letěl, a režim můžete přepnout. TimeLapse změří, jak se kamera mezi fotkami pohnula, a v celé sekvenci opraví natočení, posuny, měřítko, perspektivu i zkreslení objektivu. Výsledek si pak sama zkontroluje, případné skoky opraví a ukáže, o kolik neklid obrazu klesl. Okraje schová mírné přiblížení, jehož mez si nastavíte. Předměty hodně blízko letícího dronu se mohou proti pozadí dál posouvat, protože jsou vidět z jiného místa.
+Záběry z dronu mají v úpravách vlastní část **Dron**. Klikněte na **Vyrovnat záběr z dronu**. Aplikace sama pozná, jestli dron visel, nebo letěl, a režim můžete přepnout. TimeLapse změří, jak se kamera mezi fotkami pohnula, a v celé sekvenci opraví natočení, posuny, měřítko, perspektivu i zkreslení objektivu. Aplikace výsledek zkontroluje, chybná měření sama opraví a ukáže, o kolik neklid obrazu klesl. Pokud je záběr už klidný a vyrovnání by ho zhoršilo, nechá ho vypnuté. Volba **Dokreslit okraje** zachová celý obraz bez přiblížení. Chybějící okraje aplikace doplní, kde to jde, ze sousedních snímků. Zbytek dokreslí vlastní malá síť, která se učí ze záběru na tomto počítači. Při dokreslování se nic nestahuje ani neodesílá. Předměty hodně blízko letícího dronu se mohou proti pozadí dál posouvat, protože jsou vidět z jiného místa.
+
+V kroku **Export** nabízí volba **Pro co to bude** možnosti **Vlastní**, **YouTube**, **YouTube Shorts**, **Instagram Reels**, **Instagram příspěvek 4:5** a **Instagram čtverec**. V nabídce **Otočení** vyberte **Bez otočení**, **Doprava o 90°**, **180°** nebo **Doleva o 90°**. U Shorts a předvoleb pro Instagram použijte posuvník **Poloha výřezu**.
 
 V kroku **Export** zapněte **Jen úsek**, pokud chcete vyexportovat pouze ukázku v délce až pěti sekund od aktuálního snímku. Při dlouhém zpracování aplikace udržuje Mac vzhůru.
 
@@ -66,7 +70,7 @@ Aktualizace se hledají při spuštění a každých 24 hodin ve veřejných vyd
 
 Podpora RAW závisí na fotoaparátu a dekodéru macOS. Dostupná rozlišení a formáty videa závisejí na kodéru v Macu. HDR je určené pro slučování fotografií, video se exportuje v Rec.709. Aplikace neobsahuje vrstvy, titulky, hudbu ani zpomalování pomocí optického toku.
 
-V HEVC nebo ProRes můžete exportovat až do 8K. H.264 má limit 7680 × 4320. Pro 16K použijte ProRes. Zvětšení nepřidá detaily. Pro 16K se doporučuje 16 GB paměti. Snímek v 16K ProRes zabere asi 75 MB.
+Na macOS v HEVC nebo ProRes můžete exportovat až do 8K. H.264 má limit 7680 × 4320. Pro 16K použijte ProRes. Zvětšení nepřidá detaily. Pro 16K se doporučuje 16 GB paměti. Snímek v 16K ProRes zabere asi 75 MB.
 
 Projekty s novými funkcemi nelze otevřít ve verzi 1.1. Projekty využívající jen funkce verze 1.1 v ní stále otevřete.
 

@@ -66,7 +66,8 @@ cp LICENCE-TRETICH-STRAN.md scripts/windows/LICENCE-RAWLER-LGPL-2.1.txt scripts/
 zip="TimeLapse-$verze-Windows.zip"
 instalace="TimeLapse-$verze-Windows-instalace.exe"
 (cd "$docasna" && /usr/bin/zip -qr "$zip" TimeLapse)
-/opt/homebrew/bin/makensis "-DVERSION=$verze" "-DPAYLOAD=$balicek" \
+# Bez UTF-8 makensis na Macu spadne.
+LC_ALL=en_US.UTF-8 /opt/homebrew/bin/makensis "-DVERSION=$verze" "-DPAYLOAD=$balicek" \
     "-DAPP_ICON=$TIMELAPSE_WINDOWS_ICON" "-DOUTPUT=$docasna/$instalace" scripts/windows/instalace.nsi
 mv -f "$docasna/$zip" "$docasna/$instalace" dist/
 (cd dist && shasum -a 256 "$zip" "$instalace")
