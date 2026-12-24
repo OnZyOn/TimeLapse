@@ -150,6 +150,15 @@ impl Aplikace {
                             "The zoom limit allows only {sila}% strength. Raise the limit or lower the strength."
                         ),
                     );
+                    if s.rezim == RezimStabilizace::Zamknout {
+                        odstavec(
+                            ui,
+                            t!(
+                                "Kamera se během záběru hodně posouvá. Zkuste Dron letí.",
+                                "The camera moves a lot in this footage. Try Flying."
+                            ),
+                        );
+                    }
                 }
             }
             let odhady = m.pozy.iter().filter(|p| p.odhad).count();

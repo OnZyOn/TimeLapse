@@ -393,6 +393,37 @@ fn nove_casti() {
     mys(&mut h, r.center(), false);
     cekej(&mut h);
     uloz(&mut h, "skvrny");
+    klepni(&mut h, t!("Skvrny na snímači", "Sensor dust"));
+    klepni(&mut h, t!("Dron", "Drone"));
+    cekej(&mut h);
+    uloz(&mut h, "dron-pred");
+    h.state_mut().uprav(|p| {
+        let pozy = (0..p.snimky.len())
+            .map(|i| {
+                let t = i as f64;
+                let mut q = jadro::Poza::ze_slozek([
+                    0.02 * (t * 1.7).sin(),
+                    0.01 * t.cos(),
+                    0.03 * t.sin(),
+                    0.,
+                ]);
+                q.odhad = i < 3;
+                q
+            })
+            .collect();
+        p.skvrny.clear();
+        p.stabilizace = Some(jadro::Stabilizace {
+            rezim: jadro::RezimStabilizace::Plynule,
+            mereni: Some(jadro::MereniPohybu {
+                pozy,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+    });
+    cekej(&mut h);
+    uloz(&mut h, "dron");
+    h.state_mut().uprav(|p| p.stabilizace = None);
     let mut e = p(&h).export.clone();
     e.rozliseni = Rozliseni::K16;
     h.state_mut().uprav(|p| p.export = e);

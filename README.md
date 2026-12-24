@@ -35,6 +35,8 @@ The editor has RGB curves and color grading wheels for shadows, midtones, highli
 
 Use up to six gradient or ellipse masks per keyframe. You can limit each mask to a brightness range. Masks move between keyframes. Sensor dust removal applies across the whole sequence.
 
+Drone footage has its own **Drone** section in editing. Choose **Hovering** or **Flying**, then **Stabilize drone footage**. TimeLapse measures how the camera moved between photos and corrects rotation, drift, scale, perspective, and lens distortion for the whole sequence. A slight zoom hides the edges, and you set its limit. Objects very close to a moving drone can still shift against the background, because they are seen from a different place.
+
 In **Export**, turn on **Segment only** to export just a sample of up to five seconds starting at the current frame. The app keeps your Mac awake during long processing tasks.
 
 ## Removing flicker

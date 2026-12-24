@@ -35,6 +35,8 @@ Editor má křivky RGB a barevné kruhy pro stíny, střední tóny, světla a c
 
 Na jeden klíčový snímek můžete použít až šest přechodových nebo eliptických masek. Každou masku můžete omezit na rozsah jasu. Masky se mezi klíči posouvají. Odstranění skvrn na snímači platí pro celou sekvenci.
 
+Záběry z dronu mají v úpravách vlastní část **Dron**. Zvolte **Dron visí** nebo **Dron letí** a pak **Vyrovnat záběr z dronu**. TimeLapse změří, jak se kamera mezi fotkami pohnula, a v celé sekvenci opraví natočení, posuny, měřítko, perspektivu i zkreslení objektivu. Okraje schová mírné přiblížení, jehož mez si nastavíte. Předměty hodně blízko letícího dronu se mohou proti pozadí dál posouvat, protože jsou vidět z jiného místa.
+
 V kroku **Export** zapněte **Jen úsek**, pokud chcete vyexportovat pouze ukázku v délce až pěti sekund od aktuálního snímku. Při dlouhém zpracování aplikace udržuje Mac vzhůru.
 
 ## Odstranění blikání
