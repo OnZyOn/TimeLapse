@@ -191,6 +191,7 @@ struct PlanDronu {
     snimky: (usize, Option<(u32, u32)>),
     vynechane: Vec<usize>,
     plan: Option<jadro::Plan>,
+    okraje: (usize, f32),
     kontrola: Option<jadro::stabilizace::Kontrola>,
 }
 
@@ -851,6 +852,10 @@ impl Aplikace {
         self.plan_dronu.kontrola.as_ref()
     }
 
+    pub(crate) fn okraje_dronu(&self) -> (usize, f32) {
+        self.plan_dronu.okraje
+    }
+
     fn obnov_plan_dronu(&mut self) {
         let Some(o) = &self.otevreny else { return };
         let p = &o.p;
@@ -874,6 +879,14 @@ impl Aplikace {
         {
             let plan = p.plan_stabilizace();
             let kontrola = plan.as_ref().and_then(|plan| p.kontrola_stabilizace(plan));
+            let mut okraje = (0, 0_f32);
+            if let Some(plan) = &plan {
+                for okraj in &plan.okraje {
+                    let nejvic = okraj.iter().copied().fold(0., f32::max);
+                    okraje.0 += usize::from(nejvic > 0.);
+                    okraje.1 = okraje.1.max(nejvic);
+                }
+            }
             *k = PlanDronu {
                 stabilizace: p.stabilizace.clone(),
                 geometrie: p.geometrie.clone(),
@@ -881,6 +894,7 @@ impl Aplikace {
                 snimky,
                 vynechane: Bok::vynechane(p),
                 plan,
+                okraje,
                 kontrola,
             };
         }

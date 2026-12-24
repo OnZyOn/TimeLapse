@@ -119,6 +119,48 @@ fn neklid(m: &jadro::MereniPohybu) -> (f64, f64) {
     ((suma / n).sqrt(), max)
 }
 
+/// Uloží zmenšené fotky a převody mezi nimi, aby šlo dokreslení měřit proti pravdě.
+fn data(p: &jadro::Projekt, plan: &jadro::Plan, kam: &Path) {
+    std::fs::create_dir_all(kam).unwrap();
+    let n = p.snimky.len();
+    let uloz = |i: usize, max: u32| {
+        let cesta = kam.join(format!("{i:05}-{max}.f16"));
+        if !cesta.exists() {
+            let o = apple::nacti(&p.snimky[i].hlavni().cesta, Some(max), p.raw.as_ref()).unwrap();
+            let mut b: Vec<u8> = [o.sirka, o.vyska]
+                .iter()
+                .flat_map(|x| x.to_le_bytes())
+                .collect();
+            b.extend(o.data.iter().flatten().flat_map(|x| x.to_le_bytes()));
+            std::fs::write(cesta, b).unwrap();
+        }
+    };
+    for k in 0..24 {
+        uloz(k * (n - 1) / 23, 1024);
+    }
+    // SNIMKY=44,69 uloží vybrané snímky v plné velikosti.
+    let vybrane: Vec<usize> = std::env::var("SNIMKY")
+        .map(|s| s.split(',').map(|x| x.parse().unwrap()).collect())
+        .unwrap_or_default();
+    let max = if vybrane.is_empty() { 2048 } else { 8192 };
+    let cile = if vybrane.is_empty() {
+        (0..6).map(|k| (2 * k + 1) * n / 12).collect()
+    } else {
+        vybrane
+    };
+    let mut popis = String::new();
+    for i in cile {
+        uloz(i, max);
+        popis += &format!("okraj {:?}\n", plan.okraje[i]);
+        popis += &format!("cil {i} {}\n", plan.zobrazeni[i].k);
+        for (j, m) in plan.sousede(i, 3) {
+            uloz(j, max);
+            popis += &format!("zdroj {j} {m:?}\n");
+        }
+    }
+    std::fs::write(kam.join("popis.txt"), popis).unwrap();
+}
+
 fn main() {
     let mut cesty = vec![];
     let mut video = None;
@@ -222,6 +264,13 @@ fn main() {
     if std::env::var_os("VYPNOUT").is_some() {
         p.stabilizace.as_mut().unwrap().sila = 0.;
     }
+    if let Ok(v) = std::env::var("DOKRESLIT") {
+        p.stabilizace.as_mut().unwrap().dokresleni = match v.as_str() {
+            "1" => true,
+            "0" => false,
+            _ => panic!("DOKRESLIT=0|1"),
+        };
+    }
     let plan = p.plan_stabilizace().expect(jadro::t!(
         "Chybí plán stabilizace.",
         "The stabilization plan is missing."
@@ -235,6 +284,18 @@ fn main() {
             plan.sila
         )
     );
+    let n = plan.zobrazeni.len() as f32;
+    let okraje = plan.okraje.iter().filter(|o| **o != [0.; 4]).count() as f32;
+    let pokryti: f32 = (0..plan.zobrazeni.len()).map(|i| plan.pokryti(i)).sum();
+    println!(
+        "Snímky s okrajem {:.2} %, průměrné pokrytí {:.2} %",
+        100. * okraje / n,
+        100. * pokryti / n
+    );
+    if let Some(kam) = std::env::var_os("DATA") {
+        data(&p, &plan, Path::new(&kam));
+        return;
+    }
     if let Some(cil) = video {
         if std::env::var_os("OSM_K").is_some() {
             p.export.rozliseni = jadro::Rozliseni::K8;
@@ -249,8 +310,13 @@ fn main() {
     p.export.rozliseni = jadro::Rozliseni::FullHd;
     s.nastav(&p);
     let ven = std::env::var_os("VEN").map_or_else(|| tmp.path().join("vyrovnane"), PathBuf::from);
+    let start = Instant::now();
     s.exportuj(ven.clone(), None);
     cekej(&s, Uloha::Export, |u| matches!(u, Udalost::Exportovano(..)));
+    println!(
+        "Export {:.1} ms/snímek",
+        start.elapsed().as_secs_f32() * 1000. / n
+    );
     s.importuj(vec![ven]);
     let Udalost::Importovano(import) =
         cekej(&s, Uloha::Import, |u| matches!(u, Udalost::Importovano(_)))

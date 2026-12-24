@@ -14,8 +14,10 @@ fn cti(x:vec2i)->vec3f {
     return select(vec3f(0),a,abs(a)<=vec3f(65504));
 }
 
+// 21.xy = fotografie bez okrajů, 232.w a 235.w = posun do textury.
+fn pocatek()->vec2f {return vec2f(p[232].w,p[235].w);}
 fn vzorek(x:vec2f)->vec3f {
-    let a=textureSampleLevel(zdroj,filtr,x/p[21].xy,0).rgb;
+    let a=textureSampleLevel(zdroj,filtr,x/vec2f(textureDimensions(zdroj)),0).rgb;
     return select(vec3f(0),a,abs(a)<=vec3f(65504));
 }
 
@@ -25,7 +27,7 @@ fn retus(@builtin(global_invocation_id) id:vec3u){
     let x=vec2f(id.xy)+0.5;
     var a=cti(vec2i(id.xy));
     for(var i=0;i<i32(p[18].z);i++){
-        let q=p[104+2*i];
+        let q=p[104+2*i]+vec4f(pocatek(),pocatek());
         let r=p[105+2*i].x;
         let d=distance(x,q.xy);
         if d>=r {continue;}
@@ -133,7 +135,7 @@ fn stabilizovany_vzorek(uv:vec2f)->vec3f {
     }
     let h=vec2f(dot(a,bod),dot(d,bod))/w;
     let faktor=1.+k*dot(h,h);
-    let q=h*faktor*r+p[21].xy*0.5-0.5;
+    let q=h*faktor*r+p[21].xy*0.5-0.5+pocatek();
     // Při přetečení nesmí NaN vstoupit do výpočtu podpory filtru.
     if any((bitcast<vec2u>(q)&vec2u(0x7fffffffu))>vec2u(0x7f800000u)) {
         return cti(vec2i(kraj));
@@ -175,7 +177,7 @@ fn geometrie(@builtin(global_invocation_id) id:vec3u){
     if p[232].x!=0. {
         a=stabilizovany_vzorek(uv);
     }else{
-        a=prevzorkuj(p[1].xy+uv.x*p[0].xy+uv.y*p[0].zw-0.5,p[9]);
+        a=prevzorkuj(p[1].xy+uv.x*p[0].xy+uv.y*p[0].zw-0.5+pocatek(),p[9]);
     }
     if any(p[3].rgb!=vec3f(1)){
         a=vyvaz(a,p[3].rgb);

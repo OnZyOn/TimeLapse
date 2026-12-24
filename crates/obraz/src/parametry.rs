@@ -2,6 +2,8 @@ use jadro::{Geometrie, Korekce, Upravy, Vysledek, otoceni};
 
 #[derive(Default, Clone, Debug)]
 pub struct Parametry {
+    /// Přidané pixely zdroje vlevo, nahoře, vpravo a dole.
+    pub okraj: [u32; 4],
     pub upravy: Upravy,
     pub masky: Option<Vec<jadro::MaskaSnimku>>,
     pub skvrny: Vec<jadro::Skvrna>,
@@ -30,6 +32,16 @@ const ZOBRAZENI: usize = SKVRNY + 2 * jadro::SKVRN;
 pub(crate) type Blok = [[f32; 4]; ZOBRAZENI + 4];
 impl Parametry {
     pub(crate) fn blok(&self, w: u32, h: u32) -> Vysledek<([u32; 2], Blok)> {
+        let [vlevo, nahore, vpravo, dole] = self.okraj;
+        let w = w.saturating_sub(vlevo).saturating_sub(vpravo);
+        let h = h.saturating_sub(nahore).saturating_sub(dole);
+        if w == 0 || h == 0 {
+            return Err(jadro::t!(
+                "Okraj zabírá celou fotografii.",
+                "Border covers the entire photo."
+            )
+            .into());
+        }
         let g = &self.geometrie;
         let [l, t, r, b] = g.orez.map(|x| x.clamp(0., 1.));
         if !(r > l && b > t && g.narovnani.is_finite()) || self.max_strana == Some(0) {
@@ -190,6 +202,10 @@ impl Parametry {
             p[ZOBRAZENI + 1][3] = c * ox + s * oy;
             p[ZOBRAZENI + 2][3] = -s * ox + c * oy;
         }
+        // 21.xy je vnitřní rozměr. Volné složky 232.w a 235.w určují
+        // počátek fotografie v textuře i při vypnuté stabilizaci.
+        p[ZOBRAZENI][3] = vlevo as f32;
+        p[ZOBRAZENI + 3][3] = nahore as f32;
         Ok(([m as u32, n as u32], p))
     }
 }
@@ -230,6 +246,27 @@ mod testy {
             (16, std::mem::size_of::<Blok>() / 16)
         );
     }
+    #[test]
+    fn vnitrni_rozmer() {
+        let mut p = Parametry {
+            max_strana: Some(350),
+            ..Default::default()
+        };
+        for z in [None, Some(jadro::Zobrazeni::default())] {
+            p.zobrazeni = z;
+            p.okraj = [0; 4];
+            let (rozmer, mut vzor) = p.blok(800, 600).unwrap();
+            p.okraj = [24, 17, 3, 7];
+            vzor[ZOBRAZENI][3] = 24.;
+            vzor[ZOBRAZENI + 3][3] = 17.;
+            assert_eq!(p.blok(827, 624).unwrap(), (rozmer, vzor));
+        }
+        for okraj in [[4, 0, 6, 0], [0, 2, 0, 9], [u32::MAX; 4]] {
+            p.okraj = okraj;
+            assert!(p.blok(10, 10).is_err());
+        }
+    }
+
     #[test]
     fn blok_zobrazeni() {
         let mut p = Parametry::default();

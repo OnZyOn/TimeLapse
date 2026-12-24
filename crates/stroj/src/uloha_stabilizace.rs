@@ -130,3 +130,143 @@ fn dron_zmenseni_prumeruje_plochu() {
     assert_eq!((mensi.sirka, mensi.vyska), (1024, 1));
     assert!(mensi.data.iter().all(|p| p[0].to_f32() == 1.));
 }
+
+use ::dokresleni::Sit;
+#[derive(Default)]
+pub(super) struct Model {
+    sit: std::sync::OnceLock<Sit>,
+    zamek: Mutex<()>,
+}
+impl Model {
+    pub(super) fn get(&self) -> Option<&Sit> {
+        self.sit.get()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum StavDokresleni {
+    NeniTreba,
+    Chybi,
+    Uceni(Prubeh),
+    Pripraveno,
+}
+
+fn popis_uceni() -> &'static str {
+    jadro::t!(
+        "Učím se záběr pro dokreslení",
+        "Learning the shot to fill in edges"
+    )
+}
+impl Verze {
+    fn potrebuje_sit(&self) -> bool {
+        *self.potreba.get_or_init(|| {
+            self.plan.as_ref().is_some_and(|p| {
+                p.okraje
+                    .iter()
+                    .enumerate()
+                    .any(|(i, o)| *o != [0.; 4] && p.pokryti(i) < 0.995)
+            })
+        })
+    }
+}
+impl Stroj {
+    pub fn stav_dokresleni(&self) -> StavDokresleni {
+        let Some(v) = self.verze().filter(Verze::potrebuje_sit) else {
+            return StavDokresleni::NeniTreba;
+        };
+        if v.sit.get().is_some() {
+            return StavDokresleni::Pripraveno;
+        }
+        self.prubeh()
+            .into_iter()
+            .find(|p| p.popis == popis_uceni())
+            .map_or(StavDokresleni::Chybi, StavDokresleni::Uceni)
+    }
+    /// Zrušení přes zrus(Uloha::Stabilizace). Dokončení probudí rozhraní.
+    pub fn nauc_dokresleni(&self) {
+        if matches!(self.stav_dokresleni(), StavDokresleni::Chybi)
+            && !zam(&self.0.stav).bezi.contains_key(&Uloha::Stabilizace)
+        {
+            self.spust_volitelne(Uloha::Stabilizace, |u| {
+                u.zajisti_sit()?;
+                Ok(None)
+            })
+        }
+    }
+    fn nastav_sit(&self, v: &Verze, sit: Sit) {
+        let mut stav = zam(&self.0.stav);
+        if v.sit.sit.set(sit).is_ok()
+            && let Some(a) = &mut stav.v
+            && Arc::ptr_eq(&a.sit, &v.sit)
+        {
+            a.rev += 1;
+            a.rev_zdroje = a.rev;
+            self.bud();
+        }
+    }
+    pub(super) fn obnov_sit(&self, v: Verze) {
+        let s = self.clone();
+        let dohled = self.0.rizeni.sleduj();
+        self.0.bazen.spawn_fifo(move || {
+            let _d = dohled;
+            if v.sit.get().is_none()
+                && v.potrebuje_sit()
+                && let Ok(_z) = v.sit.zamek.try_lock()
+                && let Some(k) = s.0.disk.klic_site(&v.p)
+                && let Some(sit) = s.0.disk.nacti_sit(&k)
+            {
+                s.nastav_sit(&v, sit)
+            }
+        });
+    }
+}
+impl Prace {
+    pub(super) fn zajisti_sit(&self) -> Vysledek<()> {
+        let v = self.projekt()?;
+        if v.sit.get().is_some() || !v.potrebuje_sit() {
+            return Ok(());
+        }
+        let text = popis_uceni();
+        self.postup(0, 1, text);
+        let _z = loop {
+            self.over()?;
+            match v.sit.zamek.try_lock() {
+                Ok(z) => break z,
+                Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(_) => thread::sleep(Duration::from_millis(25)),
+            }
+        };
+        if v.sit.get().is_some() {
+            return Ok(());
+        }
+        let disk = &self.s.0.disk;
+        let k = disk.klic_site(&v.p);
+        if let Some(sit) = k.as_deref().and_then(|k| disk.nacti_sit(k)) {
+            self.s.nastav_sit(v, sit);
+            return Ok(());
+        }
+        let indexy: Vec<_> = (0..v.p.snimky.len())
+            .filter(|&i| !v.p.snimky[i].vynechan)
+            .collect();
+        let n = indexy.len().min(24);
+        let mut priklady = Vec::new();
+        for j in 0..n {
+            self.over()?;
+            let i = indexy[j * (indexy.len() - 1) / (n - 1).max(1)];
+            if let Ok(o) = v.pracovni(&self.s, i) {
+                priklady.push(Arc::unwrap_or_clone(o))
+            }
+        }
+        self.over()?;
+        if priklady.is_empty() {
+            return Ok(());
+        }
+        let sit = Sit::nauc(&priklady, || self.over(), |i, n| self.postup(i, n, text))?;
+        self.over()?;
+        if let Some(k) = k {
+            disk.uloz_sit(&k, &sit)
+        }
+        self.s.nastav_sit(v, sit);
+        Ok(())
+    }
+}

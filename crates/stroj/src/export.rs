@@ -1,4 +1,5 @@
 use super::*;
+use crate::dokresleni::{chybi, pripravi_zdroj};
 use obraz::Vystup;
 use rayon::prelude::*;
 use std::fs;
@@ -853,14 +854,6 @@ impl Prace {
             return Err(jadro::t!("Žádné snímky k exportu.", "No frames to export.").into());
         };
 
-        if n.cil.mez_snimku(n.fps).is_some_and(|mez| pocet > mez) {
-            return Err(jadro::t!(
-                "YouTube Shorts mohou mít nejvýš 3 minuty.",
-                "YouTube Shorts can be at most 3 minutes long."
-            )
-            .into());
-        }
-
         let (w, h) =
             velikost(p, prvni, &n).ok_or(jadro::t!("Neplatné rozměry.", "Invalid dimensions."))?;
         let (a, b) = vyrez(p, prvni, &n).unwrap();
@@ -900,7 +893,11 @@ impl Prace {
             }
             None
         };
-        let plan: Vec<_> = indexy
+        let doplnit = indexy.iter().any(|&i| chybi(v.plan.as_deref(), i));
+        if doplnit {
+            self.zajisti_sit()?;
+        }
+        let mut plan: Vec<_> = indexy
             .iter()
             .map(|&i| {
                 let s = &p.snimky[i];
@@ -914,7 +911,38 @@ impl Prace {
         };
         let film = Mutex::new(film);
         let rezerva = pamet_zapisu(n.format, w as u64 * h as u64, zvetseni);
-        let fronty = fronty(rw as u64 * rh as u64 * 8, delka, zapisovacu, rezerva);
+        let (mut fronty, volno) = fronty(rw as u64 * rh as u64 * 8, delka, zapisovacu, rezerva);
+        let sousede = doplnit.then(|| {
+            // Jedna práce na celou HDR skupinu, i když ji vyžádá soused.
+            for d in &mut plan {
+                d.pocet = 1;
+            }
+            let nejvetsi = p
+                .snimky
+                .iter()
+                .map(|s| {
+                    Davka::nova(0, s.zdroje().iter().map(|f| (f.meta.sirka, f.meta.vyska))).bajty
+                })
+                .max()
+                .unwrap_or(0);
+            let foto = p
+                .snimky
+                .iter()
+                .flat_map(|s| s.zdroje())
+                .map(|f| (f.meta.sirka as u64 * f.meta.vyska as u64).saturating_mul(8))
+                .max()
+                .unwrap_or(0);
+            // Tři sousedé, zvětšená fotografie s jistotou a slučování HDR.
+            let zbyva = volno.saturating_sub(foto.saturating_mul(5).saturating_add(nejvetsi));
+            let limit = (zbyva / 2)
+                .min(zbyva.saturating_sub(nejvetsi))
+                .min(foto.saturating_mul(17));
+            fronty.zdroje = fronty
+                .zdroje
+                .min(zbyva - limit)
+                .min(nejvetsi.saturating_mul(8));
+            Sousedni::nova(p.snimky.len(), limit)
+        });
         self.postup(0, pocet, jadro::t!("Export snímků", "Exporting frames"));
         let zrno = delka > 1 && p.klice.values().any(|u| u.detail.zrno > 0.);
         let mut nahrady = proud(
@@ -923,6 +951,16 @@ impl Prace {
             fronty,
             || self.over(),
             |i, k| {
+                if let Some(cache) = &sousede {
+                    let r = cache.nacti(self, p, i);
+                    if r.is_err() {
+                        self.over()?;
+                        for f in p.snimky[i].zdroje() {
+                            over_slozku(&f.cesta)?;
+                        }
+                    }
+                    return Ok(r.map(Arc::unwrap_or_clone));
+                }
                 let cesta = &p.snimky[i].zdroje()[k].cesta;
                 let fotka = apple::nacti(cesta, None, p.raw.as_ref());
                 if fotka.is_err() {
@@ -930,13 +968,28 @@ impl Prace {
                 }
                 Ok(fotka)
             },
-            |i, fotky| snimek::sluc(&p.snimky[i], fotky),
+            |i, mut fotky| {
+                if doplnit {
+                    Ok(fotky.pop().unwrap())
+                } else {
+                    snimek::sluc(&p.snimky[i], fotky)
+                }
+            },
             |i, o| {
                 let zdroj = (o.sirka as f32, o.vyska as f32);
+                let (o, okraj) = pripravi_zdroj(
+                    o,
+                    v.plan.as_deref().map(|plan| (plan, &p.geometrie)),
+                    i,
+                    |j| sousede.as_ref().unwrap().nacti(self, p, j),
+                    v.sit.get(),
+                    || self.over(),
+                )?;
                 let z = self.s.0.motor.nahraj(&o);
                 drop(o);
                 self.over()?;
                 let mut q = v.param(&self.s, i, Rezim::Po, None);
+                q.okraj = okraj;
                 q.bez_zrna = delka > 1;
                 q.geometrie = geometrie(&q.geometrie, zdroj, &n);
                 if pevne {
@@ -1102,6 +1155,106 @@ fn rozpocet() -> u64 {
         }
     })
 }
+struct Sousedni {
+    limit: u64,
+    zamky: Vec<Mutex<()>>,
+    lru: Mutex<VecDeque<(usize, Arc<Obraz>)>>,
+}
+impl Sousedni {
+    fn nova(n: usize, limit: u64) -> Self {
+        Self {
+            limit,
+            zamky: (0..n).map(|_| Mutex::new(())).collect(),
+            lru: Mutex::default(),
+        }
+    }
+    fn nacti(&self, u: &Prace, p: &Projekt, i: usize) -> Vysledek<Arc<Obraz>> {
+        self.dej(
+            i,
+            || u.over(),
+            || {
+                let s = &p.snimky[i];
+                let fotky = s
+                    .zdroje()
+                    .iter()
+                    .map(|f| {
+                        u.over()?;
+                        apple::nacti(&f.cesta, None, p.raw.as_ref())
+                    })
+                    .collect::<Vysledek<_>>()?;
+                u.over()?;
+                snimek::sluc(s, fotky)
+            },
+        )
+    }
+    fn dej(
+        &self,
+        i: usize,
+        over: impl Fn() -> Vysledek<()>,
+        cti: impl FnOnce() -> Vysledek<Obraz>,
+    ) -> Vysledek<Arc<Obraz>> {
+        // Zámek patří jen samotnému čtení, nikdy přípravě dalších sousedů.
+        let _z = zam(&self.zamky[i]);
+        over()?;
+        {
+            let mut l = zam(&self.lru);
+            if let Some(k) = l.iter().position(|(j, _)| *j == i) {
+                let (_, o) = l.remove(k).unwrap();
+                l.push_front((i, o.clone()));
+                return Ok(o);
+            }
+        }
+        let o = Arc::new(cti()?);
+
+        let mut l = zam(&self.lru);
+        l.push_front((i, o.clone()));
+        l.truncate(17);
+        let mut volno = self.limit;
+        l.retain(|(_, o)| {
+            let b = o.data.capacity() as u64 * 8;
+            if b > volno {
+                return false;
+            }
+            volno -= b;
+            true
+        });
+        Ok(o)
+    }
+}
+#[test]
+fn sdileni_sousedu() {
+    let cache = Sousedni::nova(3, 2 * 8 * 16 * 16);
+    let pocet = AtomicU64::new(0);
+    let cti = |i| {
+        cache
+            .dej(
+                i,
+                || Ok(()),
+                || {
+                    pocet.fetch_add(1, Relaxed);
+                    thread::sleep(Duration::from_millis(3));
+                    Ok(Obraz::z_funkce(16, 16, |_, _| [0.5; 3]))
+                },
+            )
+            .unwrap()
+    };
+    thread::scope(|s| {
+        let a = s.spawn(|| cti(0));
+        let b = cti(0);
+        assert!(Arc::ptr_eq(&a.join().unwrap(), &b));
+    });
+    cti(1);
+    cti(0);
+    cti(2);
+    cti(0);
+    assert_eq!(pocet.load(Relaxed), 3);
+    cti(1);
+    assert_eq!(pocet.load(Relaxed), 4);
+    assert!(matches!(
+        cache.dej(1, || Err(Chyba::Zruseno), || panic!()),
+        Err(Chyba::Zruseno)
+    ));
+}
 struct Fronty {
     zapisovacu: usize,
     kapacita: usize,
@@ -1118,7 +1271,7 @@ fn pamet_zapisu(format: Format, pixelu: u64, zvetseni: bool) -> u64 {
     pixelu.saturating_mul(3 * dvojice + if zvetseni { 16 } else { 0 }) / 2
 }
 
-fn fronty(bajty: u64, delka: usize, pocet: usize, rezerva: u64) -> Fronty {
+fn fronty(bajty: u64, delka: usize, pocet: usize, rezerva: u64) -> (Fronty, u64) {
     let velky = bajty > 100_000_000;
     let zapisovacu = if velky { 1 } else { pocet };
     let kapacita = if velky { 0 } else { 2 };
@@ -1127,26 +1280,32 @@ fn fronty(bajty: u64, delka: usize, pocet: usize, rezerva: u64) -> Fronty {
     let zbyva = rozpocet()
         .saturating_sub(rezerva)
         .saturating_sub(bajty.saturating_mul(vystupy as u64));
-    Fronty {
-        zapisovacu,
-        kapacita,
-        zdroje: if velky {
-            zbyva.min(bajty.saturating_mul(2))
-        } else {
-            zbyva
+    (
+        Fronty {
+            zapisovacu,
+            kapacita,
+            zdroje: if velky {
+                zbyva.min(bajty.saturating_mul(2))
+            } else {
+                zbyva
+            },
         },
-    }
+        zbyva,
+    )
 }
 #[test]
 fn pamet_vystupu() {
-    let a = fronty(10_000_000, 1, 3, 0);
+    let a = fronty(10_000_000, 1, 3, 0).0;
     let rezerva = pamet_zapisu(Format::ProRes422Hq, 10_000_000, true);
     assert_eq!(rezerva, 200_000_000);
-    assert_eq!(a.zdroje - fronty(10_000_000, 1, 3, rezerva).zdroje, rezerva);
+    assert_eq!(
+        a.zdroje - fronty(10_000_000, 1, 3, rezerva).0.zdroje,
+        rezerva
+    );
     assert_eq!(pamet_zapisu(Format::Tiff16, 10_000_000, false), 0);
-    let b = fronty(10_000_000, 9, 3, 0);
+    let b = fronty(10_000_000, 9, 3, 0).0;
     assert_eq!(a.zdroje - b.zdroje, 80_000_000);
-    let c = fronty(100_000_001, 9, 3, 0);
+    let c = fronty(100_000_001, 9, 3, 0).0;
     assert_eq!((c.zapisovacu, c.kapacita), (1, 0));
     assert!(c.zdroje <= 200_000_002);
 }
@@ -1468,7 +1627,7 @@ mod testy_proudu {
         proud(
             &plan,
             1,
-            fronty(8, 1, 1, 0),
+            fronty(8, 1, 1, 0).0,
             || {
                 if stop.load(Relaxed) {
                     Err(Chyba::Zruseno)
@@ -1581,7 +1740,7 @@ mod testy_proudu {
         proud(
             &plan,
             3,
-            fronty(8, 3, 3, 0),
+            fronty(8, 3, 3, 0).0,
             || Ok(()),
             |i, k| {
                 assert_eq!(k, 0);
@@ -1619,7 +1778,7 @@ mod testy_proudu {
             proud(
                 &plan,
                 5,
-                fronty(8, 5, 3, 0),
+                fronty(8, 5, 3, 0).0,
                 || Ok(()),
                 |_, _| Ok(Ok(Obraz::z_funkce(1, 1, |_, _| [0.; 3]))),
                 |_, mut fotky| Ok(fotky.remove(0)),

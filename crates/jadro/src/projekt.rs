@@ -109,10 +109,6 @@ impl CilExportu {
     pub fn instagram(self) -> bool {
         matches!(self, Self::Reels | Self::Prispevek | Self::Ctverec)
     }
-
-    pub fn mez_snimku(self, fps: u32) -> Option<usize> {
-        (self == Self::Shorts).then(|| (fps as usize).saturating_mul(180))
-    }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

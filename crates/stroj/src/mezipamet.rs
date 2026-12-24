@@ -74,6 +74,27 @@ impl Disk {
         }
         Some(self.cesta.join(format!("{:x}.tl", h.finalize())))
     }
+    pub(super) fn klic_site(&self, p: &Projekt) -> Option<PathBuf> {
+        let mut h = Sha256::new();
+        h.update(b"dokresleni-v1");
+        for (i, s) in p.snimky.iter().enumerate() {
+            if !s.vynechan {
+                h.update(self.klic(p, i, false)?.file_name()?.as_encoded_bytes());
+            }
+        }
+        Some(self.cesta.join(format!("{:x}.tl", h.finalize())))
+    }
+    pub(super) fn nacti_sit(&self, k: &Path) -> Option<::dokresleni::Sit> {
+        if fs::metadata(k).ok()?.len() > 16 << 20 {
+            return None;
+        }
+        let (_, _, b) = self.cti(k, 16 << 20, 1)?;
+        ::dokresleni::Sit::nacti(&b)
+    }
+    pub(super) fn uloz_sit(&self, k: &Path, sit: &::dokresleni::Sit) {
+        let b = sit.uloz();
+        let _ = self.zapis(k, b.len() as u32, 1, &b);
+    }
     fn cti(&self, k: &Path, strana: u32, krok: usize) -> Option<(u32, u32, Vec<u8>)> {
         let mut f = fs::File::open(k).ok()?;
         let mut hlavicka = [0; 8];
@@ -83,7 +104,7 @@ impl Disk {
         if w.min(h) == 0 || w.max(h) > strana {
             return None;
         }
-        let n = (w * h) as usize * krok;
+        let n = (w as usize).checked_mul(h as usize)?.checked_mul(krok)?;
         if f.metadata().ok()?.len() != n as u64 + 40 {
             return None;
         }

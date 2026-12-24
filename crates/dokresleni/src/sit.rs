@@ -2,7 +2,9 @@ use crate::Doplneny;
 use half::f16;
 use jadro::{Obraz, Vysledek};
 use rayon::prelude::*;
-use std::{array::from_fn, time::Instant};
+use std::array::from_fn;
+#[cfg(test)]
+use std::time::Instant;
 
 type Barva = [f32; 3];
 const HLAVICKA: &[u8] = b"TLsit\x01";
@@ -594,7 +596,7 @@ impl Sit {
         over: impl Fn() -> Vysledek<()> + Sync,
         postup: impl Fn(usize, usize) + Sync,
     ) -> Vysledek<Self> {
-        Self::trenuj(priklady, over, postup, 2400)
+        Self::trenuj(priklady, over, postup, 640)
     }
     fn trenuj(
         priklady: &[Obraz],
@@ -602,7 +604,6 @@ impl Sit {
         postup: impl Fn(usize, usize) + Sync,
         kroky: usize,
     ) -> Vysledek<Self> {
-        let start = Instant::now();
         over()?;
         if priklady.is_empty() || priklady.iter().any(|o| o.sirka == 0 || o.vyska == 0) {
             return Err("Chybí snímky pro učení.".into());
@@ -630,9 +631,6 @@ impl Sit {
         let mut g = nej.clone();
         for krok in 1..=kroky {
             over()?;
-            if start.elapsed().as_secs_f32() > 57. {
-                break;
-            }
             for a in &mut g.vahy {
                 a.fill(0.)
             }
@@ -682,6 +680,60 @@ impl Sit {
 fn barva(o: &Obraz, p: usize) -> Barva {
     from_fn(|l| o.data[p][l].to_f32().clamp(0., 65504.).max(0.))
 }
+// Statistiku počítáme výhradně ze známé části. Síť ani předběžná
+// výplň z dopln nesmějí ovlivnit meze pro další body.
+fn okoli(
+    d: &Doplneny,
+    t: Tvar,
+    p: usize,
+    r: isize,
+    posun: (isize, isize),
+) -> (Barva, Barva, Barva) {
+    let x = (p % t.w) as isize;
+    let y = (p / t.w) as isize;
+    let mut suma = [0.; 3];
+    let mut ctverce = [0.; 3];
+    let mut soucin = [0.; 3];
+    let mut sx = 0.;
+    let mut sx2 = 0.;
+    let (dx, dy) = posun;
+    let vodorovne = dx.abs() > dy.abs();
+    let vzd = if vodorovne { dx } else { dy } as f32 / r as f32;
+    let mut n = 0.;
+    for j in -3..=3 {
+        for k in -7..=7 {
+            let (i, j) = if vodorovne {
+                (j * r, k * r)
+            } else {
+                (k * r, j * r)
+            };
+            let q = t.bod(x + i, y + j);
+            if d.jistota[q] == 0 {
+                continue;
+            }
+            let u = if vodorovne { i } else { j } as f32 / r as f32;
+            sx += u;
+            sx2 += u * u;
+            let b = barva(&d.obraz, q).map(f32::sqrt);
+            for l in 0..3 {
+                soucin[l] += u * b[l];
+                suma[l] += b[l];
+                ctverce[l] += b[l] * b[l];
+            }
+            n += 1.;
+        }
+    }
+    let stred = suma.map(|a| a / n);
+    let rozptyl = (sx2 - sx * sx / n).max(0.001);
+    let sigma: Barva = from_fn(|l| (ctverce[l] / n - stred[l] * stred[l]).max(0.).sqrt());
+    let sklon = from_fn(|l| {
+        let kov = soucin[l] - sx * stred[l];
+        let shoda = kov * kov / (rozptyl * n * (sigma[l] * sigma[l] + 1e-8));
+        (vzd - sx / n) * kov / rozptyl * ((shoda - 0.94) / 0.06).clamp(0., 1.)
+    });
+    (stred, sigma, sklon)
+}
+
 fn hladka(d: &Doplneny, t: Tvar, p: usize, r: isize) -> Barva {
     let x = (p % t.w) as isize;
     let y = (p / t.w) as isize;
@@ -689,9 +741,12 @@ fn hladka(d: &Doplneny, t: Tvar, p: usize, r: isize) -> Barva {
     let mut n = 0.;
     for dy in [-r, 0, r] {
         for dx in [-r, 0, r] {
+            if dy != 0 && dx != 0 {
+                continue;
+            }
             let q = t.bod(x + dx, y + dy);
             if d.jistota[q] != 0 {
-                let b = barva(&d.obraz, q);
+                let b = barva(&d.obraz, q).map(f32::sqrt);
                 for l in 0..3 {
                     c[l] += b[l]
                 }
@@ -825,35 +880,64 @@ impl Sit {
             }
             c
         };
-        let r = (0.32 / sx).round().max(1.) as isize;
+        let r = (0.9 / sx).round().max(1.) as isize;
+        let znamy = |p: usize| match &mapa {
+            Some(m) => m[p] as usize,
+            None => (p / t.w).clamp(y0, y1) * t.w + (p % t.w).clamp(x0, x1),
+        };
         let doplnene: Vec<_> = prazdne
             .par_iter()
             .map(|&p| {
-                let q = match &mapa {
-                    Some(m) => m[p] as usize,
-                    None => (p / t.w).clamp(y0, y1) * t.w + (p % t.w).clamp(x0, x1),
-                };
+                let q = znamy(p);
                 let (dx, dy) = rozdil(t, p, q);
                 let z = t.bod((q % t.w) as isize - dx, (q / t.w) as isize - dy);
                 let z = if d.jistota[z] != 0 { z } else { q };
                 let vzd = ((dx * dx + dy * dy) as f32).sqrt();
-                let a = vzorek(p);
-                let b = vzorek(q);
-                let lem = hladka(d, t, q, r);
-                let vzor = hladka(d, t, z, r);
-                let detail = barva(&d.obraz, z);
-                let hrana = barva(&d.obraz, q);
+                let a = vzorek(p).map(f32::sqrt);
+                let uvnitr = vzorek(z).map(f32::sqrt);
+                let (stred, odchylka, sklon) = okoli(d, t, q, r, (dx, dy));
+                // Na kontrastním přechodu dáme přednost úzkému pásu podél okraje.
+                let mut pas = [0.; 3];
+                let krok = (vzd as isize / 4).clamp(1, (2 * r - 1).min(8));
+                for i in -6..=6 {
+                    let (x, y) = if dx.abs() > dy.abs() {
+                        (0, i * krok)
+                    } else {
+                        (i * krok, 0)
+                    };
+                    let j = t.bod((q % t.w) as isize + x, (q / t.w) as isize + y);
+                    let b = barva(&d.obraz, znamy(j));
+                    for l in 0..3 {
+                        pas[l] += b[l].sqrt() / 13.;
+                    }
+                }
+                let lem = hladka(d, t, q, 1);
+                let vzor = hladka(d, t, z, 1);
+                let detail = barva(&d.obraz, z).map(f32::sqrt);
+                let hrana = barva(&d.obraz, q).map(f32::sqrt);
                 let prechod = ((vzd - 1.) / (2. + 1. / sx)).clamp(0., 1.);
-                let utlum = 1. / (1. + (vzd - 1.) * sx * 0.25);
+                let utlum = 1. / (1. + (vzd - 1.) * sx * 1.5);
                 let mut bod = [f16::ONE; 4];
                 for l in 0..3 {
-                    let jas = a[l] + (lem[l] - b[l]) * utlum;
-                    let sila = ((jas.max(0.) + 0.01) / (vzor[l] + 0.01))
-                        .sqrt()
-                        .clamp(0.5, 1.5);
-                    let hodnota =
-                        hrana[l] + prechod * (jas - hrana[l] + sila * (detail[l] - vzor[l]));
-                    bod[l] = f16::from_f32(hodnota.clamp(0., 65504.).max(0.));
+                    // Reziduum v odmocninovém prostoru může po umocnění
+                    // zhasnout celý lalok dilatované konvoluce.
+                    let m = stred[l];
+                    let rezerva = 0.001 + 0.035 * m;
+                    let trend = sklon[l].clamp(-0.45 * m, 0.45 * m);
+                    let rozsah = rezerva + 2.5 * odchylka[l] + trend.abs();
+                    let hladkost = 1. / (1. + (odchylka[l] / (0.001 + 0.026 * m)).powi(4));
+                    let sklon = (m - uvnitr[l]).clamp(-rezerva * 2., rezerva * 2.);
+                    let odhad = m
+                        + trend
+                        + (0.25 + 0.25 * hladkost) * (a[l] - m - trend).clamp(-rezerva, rezerva)
+                        + 0.75 * hladkost * (sklon - trend) * (1. - trend.abs() / rezerva).max(0.);
+                    let kontrast = ((odchylka[l] / (m + 0.01) - 0.14) * 6.).clamp(0., 1.);
+                    let odhad = odhad + kontrast * (pas[l] - odhad);
+                    let jas = odhad + (lem[l] - odhad) * utlum;
+                    let textura = 1.12 * (detail[l] - vzor[l]);
+                    let barva = (jas + textura).clamp(m - rozsah, m + rozsah);
+                    let hodnota = hrana[l] + prechod * (barva - hrana[l]);
+                    bod[l] = f16::from_f32(hodnota.max(0.).powi(2).min(65504.));
                 }
                 (bod, (127. / (1. + (vzd - 1.) * sx / 12.)).max(1.) as u8)
             })

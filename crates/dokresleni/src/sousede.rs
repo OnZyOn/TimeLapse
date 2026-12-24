@@ -310,7 +310,6 @@ impl Usek {
 struct Pas {
     str: Strana,
     useky: Vec<Usek>,
-    rozdily: Vec<Barva>,
     navazuje: Vec<bool>,
 }
 impl Pas {
@@ -332,57 +331,15 @@ impl Pas {
         };
         prolnout(a, self.useky[j].barva(zdroje, p), 0.5 * (1. - t / sirka))
     }
-    fn sev(
-        &self,
-        zdroje: &[Soused],
-        p: [f64; 2],
-        u: i32,
-        a: Barva,
-        siroky: f32,
-        detail: f32,
-    ) -> Barva {
-        if !self.navazuje[u as usize] {
-            return a;
+    fn sev(&self, zdroje: &[Soused], p: [f64; 2], u: i32, a: Barva, t: f32) -> Barva {
+        // Zisk už je vyrovnaný v úseku. Rozdíl na hraně může být pohyb
+        // ve scéně (např. vlna), proto ho nepřenášíme do vnitřku snímku.
+        if self.navazuje[u as usize]
+            && let Some((b, _)) = self.barva(zdroje, p, u)
+        {
+            return mezi(a, b, t);
         }
-        let v = u as usize / 4;
-        let nizke = mezi(self.rozdily[v], self.rozdily[v + 1], (u % 4) as f32 / 4.);
-        let b = if detail > 0. {
-            self.barva(zdroje, p, u).map(|p| p.0)
-        } else {
-            None
-        };
-        let t = if b.is_some() { detail } else { 0. };
-        let smes = mezi(a, b.unwrap_or(a), t);
-        from_fn(|c| smes[c] + (siroky - t) * nizke[c])
-    }
-    // Nízké frekvence rozdílu měříme jen podél švu.
-    fn rozdil(&self, cil: &Obraz, m: Mrizka, zdroje: &[Soused], k: f64, u: i32) -> Barva {
-        let mut rozdil = [0.; 3];
-        let mut n = 0.;
-        for j in -3..=3 {
-            let v = u + j * 3;
-            if !(0..self.str.delka).contains(&v) || !self.navazuje[v as usize] {
-                continue;
-            }
-            for h in [0, 2, 4, 6] {
-                if h >= self.str.hloubka {
-                    break;
-                }
-                let [x, y] = self.str.xy(v, -h);
-                if let Some((b, _)) = self.barva(zdroje, m.bod(x, y, k), v) {
-                    let a = cti(cil, x as u32, y as u32);
-                    for c in 0..3 {
-                        rozdil[c] += b[c] - a[c]
-                    }
-                    n += 1.;
-                }
-            }
-        }
-        if n > 0. {
-            rozdil.map(|v| v / n)
-        } else {
-            rozdil
-        }
+        a
     }
 }
 
@@ -434,7 +391,7 @@ pub fn dopln(
     let (w, h) = (cil.sirka as i32, cil.vyska as i32);
     let (sirka, vyska) = (cil.sirka + vlevo + vpravo, cil.vyska + nahore + dole);
     let kratka = w.min(h);
-    let pasmo = (kratka / 50).max(6).min((kratka / 3).max(1));
+    let pasmo = 6.min((kratka / 3).max(1));
     let mut pasy = Vec::new();
     for (osa, s) in [vlevo, nahore, vpravo, dole].into_iter().enumerate() {
         if s == 0 || kratka == 0 {
@@ -452,7 +409,6 @@ pub fn dopln(
         let mut pas = Pas {
             str,
             useky,
-            rozdily: vec![],
             navazuje: vec![],
         };
         if !zdroje.is_empty() {
@@ -462,10 +418,6 @@ pub fn dopln(
                     let [x, y] = str.xy(u, 1);
                     pas.barva(&zdroje, m.bod(x, y, k), u).is_some()
                 })
-                .collect();
-            pas.rozdily = (0..=delka / 4 + 1)
-                .into_par_iter()
-                .map(|j| pas.rozdil(cil, m, &zdroje, k, j * 4))
                 .collect();
         }
         pasy.push(pas);
@@ -544,10 +496,9 @@ pub fn dopln(
                     }
                 } else {
                     let a = cti(cil, x as u32, y as u32);
-                    let siroky = prechod(1. + d as f32 / pasmo as f32);
-                    let detail = prechod(1. + d as f32 / pasmo.min(6) as f32);
-                    let p = if detail > 0. { m.bod(x, y, k) } else { [0.; 2] };
-                    let sev = |str: &Pas| str.sev(&zdroje, p, poloha(str), a, siroky, detail);
+                    let t = prechod(1. + d as f32 / pasmo as f32);
+                    let p = m.bod(x, y, k);
+                    let sev = |str: &Pas| str.sev(&zdroje, p, poloha(str), a, t);
                     let b = sev(pas);
                     if let Some((jiny, t)) = roh() {
                         mezi(b, sev(jiny), t)
@@ -676,6 +627,34 @@ mod testy {
                 );
             }
         }
+    }
+    #[test]
+    fn svetly_pruh_u_svu_neztmavi_stin() {
+        let cil = Obraz::z_funkce(W, H, |x, y| {
+            [if (60..80).contains(&x) && y >= H - 7 {
+                0.14
+            } else {
+                0.05
+            }; 3]
+        });
+        let obraz = Obraz::z_funkce(W, H, |_, _| [0.05; 3]);
+        let z = Zdroj {
+            obraz: &obraz,
+            matice: posuv(&cil, 0., -8.),
+        };
+        let d = dopln(
+            &cil,
+            Okraj {
+                dole: 8,
+                ..Default::default()
+            },
+            0.,
+            &[z],
+            || Ok(()),
+        )
+        .unwrap();
+        let g = d.obraz.rgb(70, H - 8)[1];
+        assert_eq!(g, cil.rgb(70, H - 8)[1]);
     }
     #[test]
     fn bez_zdroju() {

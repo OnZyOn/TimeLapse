@@ -134,6 +134,40 @@ fn dron_vynechany_odhad_a_preskupeni() {
 }
 
 #[test]
+fn dron_dokresleni_okraju_a_zpet() {
+    let _c = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = s_projektem(d.path(), vec2(1512., 2250.), 1., 6);
+    klepni(&mut h, "Dron");
+    assert!(h.query_by_label("Dokreslit okraje").is_none());
+
+    h.state_mut().uprav(|p| zmereno(p, 0, 1.));
+    h.run_steps(2);
+    let plan = p(&h).plan_stabilizace().unwrap();
+    let n = plan.okraje.iter().filter(|o| **o != [0.; 4]).count();
+    let nejvic = plan.okraje.iter().flatten().copied().fold(0., f32::max);
+    assert!(n > 1);
+    let nejvic = (nejvic * 100.).round() as u32;
+    h.get_by_label(&format!(
+        "Dokresluje se: na {n}\u{a0}snímcích, nejvíc {nejvic} % strany"
+    ));
+
+    klepni(&mut h, "Dokreslit okraje");
+    h.run_steps(2);
+    assert!(!p(&h).stabilizace.as_ref().unwrap().dokresleni);
+    let zoom = (p(&h).plan_stabilizace().unwrap().priblizeni * 100.).round() as u32;
+    h.get_by_label(&format!("Obraz je přiblížený na {zoom} %."));
+    h.state_mut().zpet(false);
+    h.run_steps(2);
+    assert!(p(&h).stabilizace.as_ref().unwrap().dokresleni);
+
+    h.state_mut()
+        .uprav(|p| p.stabilizace.as_mut().unwrap().sila = 0.);
+    h.run_steps(2);
+    h.get_by_label("Nic nechybí, dokreslovat není třeba.");
+}
+
+#[test]
 fn dron_otisk_jen_zapnuteho_mereni() {
     let mut p = Projekt::novy("Test", vec![]);
     let pred = Aplikace::otisk(&p);
@@ -185,7 +219,10 @@ fn dron_sekce_rezim_varovani_a_reset() {
     let otisk = Aplikace::otisk(p(&h));
     h.state_mut().otevreny.as_mut().unwrap().bok.otisk = Some(otisk);
     assert_eq!(h.state().deflicker_plati(), Some(true));
-    h.state_mut().uprav(|p| zmereno(p, 1, 1.));
+    h.state_mut().uprav(|p| {
+        zmereno(p, 1, 1.);
+        p.stabilizace.as_mut().unwrap().dokresleni = false;
+    });
     h.run_steps(2);
     assert_eq!(h.state().deflicker_plati(), Some(false));
     h.get_by_label("Úpravy se změnily. Spusťte dopočet znovu.");
@@ -434,6 +471,7 @@ fn dron_prvni_mereni_a_omezena_sila() {
             let s = p.stabilizace.as_mut().unwrap();
             s.rezim = rezim;
             s.max_priblizeni = 1.;
+            s.dokresleni = false;
             s.zkresleni = 0.;
             s.zkresleni_auto = false;
         });

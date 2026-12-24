@@ -140,15 +140,49 @@ impl Aplikace {
             if s.zkresleni != zkresleni {
                 s.zkresleni_auto = false;
             }
+            zaskrtnuti(
+                ui,
+                &mut s.dokresleni,
+                t!("Dokreslit okraje", "Fill in edges"),
+            );
             if let Some(plan) = self.plan_dronu() {
-                let zoom = (plan.priblizeni * 100.).round() as u32;
-                odstavec(
-                    ui,
-                    tf!(
-                        "Obraz je přiblížený na {zoom} %.",
-                        "The image is zoomed to {zoom}%."
-                    ),
-                );
+                let (n, nejvic) = self.okraje_dronu();
+                if !s.dokresleni {
+                    let zoom = (plan.priblizeni_bez_dokresleni * 100.).round() as u32;
+                    odstavec(
+                        ui,
+                        tf!(
+                            "Obraz je přiblížený na {zoom} %.",
+                            "The image is zoomed to {zoom}%."
+                        ),
+                    );
+                } else if n == 0 {
+                    odstavec(
+                        ui,
+                        t!(
+                            "Nic nechybí, dokreslovat není třeba.",
+                            "Nothing is missing, so nothing needs filling in."
+                        ),
+                    );
+                } else {
+                    odstavec(
+                        ui,
+                        t!(
+                            "Chybějící okraj se doplní ze sousedních snímků, zbytek domaluje vlastní AI v tomto Macu. Obraz zůstane celý.",
+                            "Missing edges come from neighboring frames and the app’s own AI on this Mac paints the rest. The picture stays whole."
+                        ),
+                    );
+                    let snimky = pocet(n, ["snímku", "snímcích", "snímcích"], ["frame", "frames"]);
+                    let nejvic = (nejvic * 100.).round() as u32;
+                    udaj(
+                        ui,
+                        t!("Dokresluje se", "Filled in"),
+                        &tf!(
+                            "na {snimky}, nejvíc {nejvic} % strany",
+                            "on {snimky}, up to {nejvic}% of a side"
+                        ),
+                    );
+                }
                 if s.zapnuto
                     && let Some(k) = self.kontrola_dronu()
                 {

@@ -21,3 +21,4 @@ tempfile.workspace = true
 wgpu.workspace = true
 libc.workspace = true
 image.workspace = true
+dokresleni.workspace = true

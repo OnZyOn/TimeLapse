@@ -440,6 +440,41 @@ fn raw_na_gpu(m: &Motor) {
     assert!(m.vykresli_linearne(&z, &p).unwrap().jas(0, 0) > 0.99);
 }
 
+fn dokresleny_okraj(m: &Motor) {
+    let scena = motiv(320, 240);
+    let z = m.nahraj(&scena);
+    let posun = |r: f64| jadro::Zobrazeni {
+        matice: jadro::Poza::ze_slozek([12. / r, -7. / r, 0.08, 0.]).matice(0.),
+        k: 0.,
+    };
+    let mut p = Parametry {
+        zobrazeni: Some(posun(200.)),
+        ..Default::default()
+    };
+    let cela = m.vykresli_linearne(&z, &p).unwrap();
+    p.okraj = [32, 24, 32, 24];
+    p.zobrazeni = Some(posun(160.));
+    let cast = m.vykresli_linearne(&z, &p).unwrap();
+    assert_eq!([cast.sirka, cast.vyska], [256, 192]);
+    for y in 0..192 {
+        for x in 0..256 {
+            let a = cast.rgb(x, y);
+            let b = cela.rgb(x + 32, y + 24);
+            for c in 0..3 {
+                assert!((a[c] - b[c]).abs() < 0.002, "{x},{y}: {a:?} {b:?}");
+            }
+        }
+    }
+
+    let foto = m.nahraj(&Obraz::z_funkce(256, 192, |x, y| scena.rgb(x + 17, y + 27)));
+    let mut p = Parametry::default();
+    let puvodni = m.vykresli(&foto, &p).unwrap().data;
+    p.okraj = [0; 4];
+    assert_eq!(m.vykresli(&foto, &p).unwrap().data, puvodni);
+    p.okraj = [17, 27, 47, 21];
+    assert_eq!(m.vykresli(&z, &p).unwrap().data, puvodni);
+}
+
 fn stabilizace(m: &Motor) {
     let (w, h) = (480, 320);
     let rozmer = [w as f32, h as f32];
@@ -533,6 +568,7 @@ fn editor_na_gpu() {
     neutralita(&m);
     geometrie(&m);
     stabilizace(&m);
+    dokresleny_okraj(&m);
     shoda(&m);
     smer(&m);
     odolnost(&m);
@@ -633,6 +669,20 @@ fn pokrocile(m: &Motor) {
         },
     });
     let prechod = mereni(&p);
+    let rozsireny = m.nahraj(&Obraz::z_funkce(130, 123, |x, y| {
+        if x == 63 && y == 59 {
+            [0.; 3]
+        } else {
+            [0.15 + (x as f32 - 13.) * 0.001; 3]
+        }
+    }));
+    p.okraj = [13, 9, 16, 13];
+    let s_okrajem = m.vykresli_linearne(&rozsireny, &p).unwrap();
+    p.okraj = [0; 4];
+    assert_eq!(s_okrajem.data.len(), prechod.data.len());
+    for (a, b) in s_okrajem.data.iter().zip(&prechod.data) {
+        assert!((f32::from(a[0]) - f32::from(b[0])).abs() < 0.002);
+    }
     assert_eq!(prechod.jas(10, 20), jas.jas(10, 20));
     assert!(prechod.jas(90, 20) > 1.95 * jas.jas(90, 20));
     p.upravy.masky[0].jas = Some(jadro::RozsahJasu {

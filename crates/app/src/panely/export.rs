@@ -152,10 +152,10 @@ fn volby_cile(
 
 fn varovani_delky(e: &NastaveniExportu, snimku: usize) -> Option<&'static str> {
     let fps = e.fps.max(1) as usize;
-    if e.cil.mez_snimku(e.fps).is_some_and(|mez| snimku > mez) {
+    if e.cil == CilExportu::Shorts && snimku > fps.saturating_mul(180) {
         Some(jadro::t!(
-            "Shorts mohou mít nejvýš 3 minuty.",
-            "Shorts can be at most 3 minutes long."
+            "YouTube ho vezme jako běžné video.",
+            "YouTube will treat it as a regular video."
         ))
     } else if e.cil == CilExportu::Reels
         && !(fps.saturating_mul(3)..=fps.saturating_mul(900)).contains(&snimku)
@@ -167,6 +167,20 @@ fn varovani_delky(e: &NastaveniExportu, snimku: usize) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+fn varovani_velikosti(e: &NastaveniExportu, w: u32, h: u32, snimku: usize) -> Option<String> {
+    if e.cil != CilExportu::Reels {
+        return None;
+    }
+    let bajty = odhad(e, w, h, snimku);
+    (bajty > 300_000_000).then(|| {
+        let mb = cislo(bajty as f64 / 1e6, 0);
+        jadro::tf!(
+            "Soubor bude mít asi {mb} MB, Instagram bere přes rozhraní nejvýš 300 MB.",
+            "The file will be about {mb} MB. The Instagram API limit is 300 MB."
+        )
+    })
 }
 
 fn pocet_snimku(p: &Projekt, usek: bool, od: usize, fps: u32) -> usize {
@@ -683,6 +697,9 @@ impl Aplikace {
                     if let Some(varovani) = varovani_delky(&e, snimku) {
                         zprava(ui, Ikona::Varovani, VAROVANI, varovani);
                     }
+                    if let Some(varovani) = varovani_velikosti(&e, w, h, snimku) {
+                        zprava(ui, Ikona::Varovani, VAROVANI, &varovani);
+                    }
                 } else {
                     udaj(
                         ui,
@@ -822,7 +839,6 @@ impl Aplikace {
         let e = p.export.clone();
         let snimku = pocet_snimku(p, self.panel.export.jen_usek, self.pohled.snimek, e.fps);
         let umi = snimku > 0
-            && e.cil.mez_snimku(e.fps).is_none_or(|mez| snimku <= mez)
             && self
                 .stroj
                 .rozmery_exportu(&e)
@@ -881,10 +897,19 @@ fn cile_a_varovani_exportu() {
         (Format::H264, Rozliseni::FullHd, 30)
     );
     assert!(varovani_delky(&e, 5400).is_none());
-    assert!(varovani_delky(&e, 5401).is_some());
+    assert_eq!(
+        varovani_delky(&e, 5401),
+        Some(jadro::t!(
+            "YouTube ho vezme jako běžné video.",
+            "YouTube will treat it as a regular video."
+        ))
+    );
+    assert!(varovani_velikosti(&e, 1080, 1920, 9000).is_none());
     nastav_cil(&mut e, CilExportu::Reels);
     assert!(varovani_delky(&e, 89).is_some());
     assert!(varovani_delky(&e, 90).is_none());
     assert!(varovani_delky(&e, 27000).is_none());
     assert!(varovani_delky(&e, 27001).is_some());
+    assert!(varovani_velikosti(&e, 1080, 1920, 6000).is_none());
+    assert!(varovani_velikosti(&e, 1080, 1920, 6001).is_some());
 }

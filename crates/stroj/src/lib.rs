@@ -168,6 +168,8 @@ struct Vnitrek {
     rizeni: Arc<Rizeni>,
     budik: std::sync::mpsc::SyncSender<()>,
 }
+mod dokresleni;
+pub use uloha_stabilizace::StavDokresleni;
 mod export;
 mod mezipamet;
 mod nahledy;
@@ -226,6 +228,9 @@ struct Verze {
     data: Arc<nahledy::Data>,
     rev: u64,
     plan: Option<Arc<jadro::Plan>>,
+    rev_zdroje: u64,
+    sit: Arc<uloha_stabilizace::Model>,
+    potreba: Arc<std::sync::OnceLock<bool>>,
 }
 #[derive(Clone)]
 struct Prace {
@@ -525,6 +530,13 @@ impl Stroj {
         }
     }
     fn spust(&self, u: Uloha, f: impl FnOnce(&Prace) -> Vysledek<Udalost> + Send + 'static) {
+        self.spust_volitelne(u, move |pr| f(pr).map(Some))
+    }
+    fn spust_volitelne(
+        &self,
+        u: Uloha,
+        f: impl FnOnce(&Prace) -> Vysledek<Option<Udalost>> + Send + 'static,
+    ) {
         let dohled = self.0.rizeni.sleduj();
         let pr = self.zacni(u);
         let zaloha = pr.clone();
@@ -536,7 +548,7 @@ impl Stroj {
                     .then(apple::zacni_cinnost);
                 f(&pr)
             });
-            pr.konec(r.map(Some))
+            pr.konec(r)
         }) {
             zaloha.konec(Err(e.into()));
         }
