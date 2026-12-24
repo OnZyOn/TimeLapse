@@ -551,35 +551,81 @@ fn pricti(u: &mut Upravy, posuvnik: &str, zmena: f32) {
     *cil = (*cil + zmena).clamp(-100., 100.);
 }
 
+/// Snímky, které má návrh upravit. Model posuzuje jen vzorek, viz `cile_dotazu`.
+fn kandidati(d: &Dotaz) -> Vec<usize> {
+    let mut k: Vec<_> = if !d.oznacene.is_empty() {
+        d.oznacene.clone()
+    } else if d.prehled.klice.is_empty() {
+        vec![0]
+    } else {
+        d.prehled.klice.clone()
+    };
+    k.retain(|&i| i < d.prehled.snimku);
+    k.truncate(50);
+    k
+}
+
+fn cile_dotazu(d: &Dotaz) -> Vec<usize> {
+    let k = kandidati(d);
+    // Celá sekvence má mít jeden vzhled. Malý model by jinak mezi klíči vymýšlel posun.
+    if d.oznacene.is_empty() {
+        return k.get(k.len() / 2).copied().into_iter().collect();
+    }
+    let (n, m) = (k.len(), k.len().min(8));
+    if m == n {
+        return k;
+    }
+    (0..m).map(|i| k[i * (n - 1) / (m - 1)]).collect()
+}
+
 fn preved(v: &Value, cile: &[usize], d: &Dotaz) -> Vysledek<Navrh> {
-    let mut klice = BTreeMap::new();
+    let mut zmeny: BTreeMap<usize, Vec<(&str, f32)>> = BTreeMap::new();
     for r in v["frames"].as_array().ok_or_else(chyba)? {
-        if klice.len() == 50 {
-            break;
-        }
         let Some(i) = r["frame"].as_u64().and_then(|i| usize::try_from(i).ok()) else {
             continue;
         };
-        if !cile.contains(&i) || klice.contains_key(&i) {
+        if !cile.contains(&i) || zmeny.contains_key(&i) {
             continue;
         }
+        let mut z: Vec<(&str, f32)> = vec![];
+        for p in r["changes"].as_array().ok_or_else(chyba)? {
+            if let (Some(s), Some(h)) = (p["slider"].as_str(), p["value"].as_f64())
+                && !z.iter().any(|(jmeno, _)| *jmeno == s)
+            {
+                z.push((s, h.clamp(-100., 100.).round() as f32));
+            }
+        }
+        zmeny.insert(i, z);
+    }
+    // Neposouzené snímky převezmou změnu nejbližšího, aby se jejich vzhled neodlišoval.
+    let mut klice = BTreeMap::new();
+    for i in kandidati(d) {
+        let Some((_, z)) = zmeny.iter().min_by_key(|(j, _)| j.abs_diff(i)) else {
+            break;
+        };
         let mut u = d
             .prehled
             .upravy_oznacenych
             .iter()
             .find(|(j, _)| *j == i)
-            .map(|(_, u)| u)
-            .unwrap_or(&d.prehled.upravy)
+            .map_or(&d.prehled.upravy, |(_, u)| u)
             .clone();
-        let mut pouzite = Vec::new();
-        for z in r["changes"].as_array().ok_or_else(chyba)? {
-            let (Some(s), Some(h)) = (z["slider"].as_str(), z["value"].as_f64()) else {
-                continue;
+        // Malý model přepaly podceňuje. Přepálenou fotku proto nezesvětlí.
+        let stat = &d.prehled.statistiky;
+        let prepaly = if d.oznacene.is_empty() {
+            stat.iter().any(|s| s.prepaly > 0.02)
+        } else {
+            stat.iter()
+                .min_by_key(|s| s.snimek.abs_diff(i))
+                .is_some_and(|s| s.prepaly > 0.02)
+        };
+        for &(s, h) in z {
+            let h = if prepaly && matches!(s, "exposure" | "highlights" | "whites") {
+                h.min(0.)
+            } else {
+                h
             };
-            if !pouzite.contains(&s) {
-                pouzite.push(s);
-                pricti(&mut u, s, h.clamp(-100., 100.).round() as f32);
-            }
+            pricti(&mut u, s, h);
         }
         klice.insert(i, u);
     }
@@ -590,27 +636,6 @@ fn preved(v: &Value, cile: &[usize], d: &Dotaz) -> Vysledek<Navrh> {
         ..Default::default()
     }
     .over(d.prehled.snimku)
-}
-
-fn cile_dotazu(d: &Dotaz) -> Vec<usize> {
-    if !d.oznacene.is_empty() {
-        d.oznacene
-            .iter()
-            .copied()
-            .filter(|&i| i < d.prehled.snimku)
-            .collect()
-    } else if d.prehled.klice.len() > 1 {
-        let n = d.prehled.klice.len();
-        let m = n.min(8);
-        (0..m)
-            .map(|i| d.prehled.klice[i * (n - 1) / (m - 1)])
-            .collect()
-    } else {
-        (d.prehled.snimku > 0)
-            .then_some(d.prehled.klice.first().copied().unwrap_or(0))
-            .into_iter()
-            .collect()
-    }
 }
 
 pub(crate) fn zeptej(model: Option<&str>, d: &Dotaz, stop: &AtomicBool) -> Vysledek<Navrh> {
@@ -645,6 +670,7 @@ Scale: 10 subtle, 20 visible, 40 strong, 70 extreme. Positive = more, negative =
 exposure 50 = one stop brighter. warmth + warm, - cool. tint + magenta, - green. shadows, highlights, whites, blacks: + brighter, - darker. vignette negative = darker edges. dehaze + clearer.
 Example for "warm sunset, lift shadows": {{"slider":"warmth","value":35}},{{"slider":"shadows","value":25}},{{"slider":"highlights","value":-20}},{{"slider":"vibrance","value":15}}
 Explain in {jazyk} in one or two short sentences what you changed. Compact JSON without line breaks.
+Night, moody or dramatic means darker: exposure negative. When prepaly (clipped share) is above 0.02, never brighten exposure, highlights or whites.
 Preview frame indexes in order: {indexy:?}. Frame brightness: {}.
 Request: {}"#,
         json!(d.prehled.statistiky),
@@ -953,24 +979,14 @@ mod tests {
             };
             let i = klice.first().copied().unwrap_or(0);
             let cile = cile_dotazu(&d);
-            assert_eq!(
-                cile,
-                if klice.is_empty() {
-                    vec![0]
-                } else {
-                    klice.clone()
-                }
-            );
-            let n = preved(&v(i), &cile, &d).unwrap();
+            assert_eq!(cile, [klice.get(klice.len() / 2).copied().unwrap_or(0)]);
+            let n = preved(&v(cile[0]), &cile, &d).unwrap();
             assert!(n.jen_klice);
             n.pouzij(&mut p);
             assert_eq!(p.klice.len(), klice.len().max(1));
             assert_eq!(p.klice[&i].stiny, 20.);
-            if klice.len() <= 1 {
-                assert!((0..5).all(|i| p.upravy(i).stiny == 20.));
-            } else {
-                assert_eq!(p.klice[&4].stiny, 0.);
-            }
+            // Klíče, které model vynechal, převezmou změnu nejbližšího.
+            assert!((0..5).all(|i| p.upravy(i).stiny == 20.));
         }
     }
 
@@ -990,7 +1006,7 @@ mod tests {
                 ..Default::default()
             },
             nahledy: vec![],
-            oznacene: vec![],
+            oznacene: vec![1],
         };
         let v = json!({"explanation":"Zesvětlení","frames":[
             {"frame":0,"changes":[{"slider":"shadows","value":98}]},
@@ -1003,5 +1019,53 @@ mod tests {
         assert_eq!(k.len(), 1);
         assert_eq!(k[&1].stiny, 60.);
         assert!(k[&1].teplota > 6500.);
+    }
+
+    #[test]
+    fn zbyle_klice_prevezmou_zmenu_a_prepaly_brani_zesvetleni() {
+        let d = Dotaz {
+            zadani: String::new(),
+            prehled: Prehled {
+                snimku: 200,
+                klice: (0..20).map(|i| i * 10).collect(),
+                statistiky: vec![
+                    crate::Statistika {
+                        snimek: 0,
+                        jas_ev: -2.,
+                        prepaly: 0.,
+                    },
+                    crate::Statistika {
+                        snimek: 190,
+                        jas_ev: 0.,
+                        prepaly: 0.2,
+                    },
+                ],
+                ..Default::default()
+            },
+            nahledy: vec![],
+            oznacene: (0..20).map(|i| i * 10).collect(),
+        };
+        let cile = cile_dotazu(&d);
+        assert_eq!((cile.len(), cile[0], cile[7]), (8, 0, 190));
+        let v = json!({"explanation":"Zesvětlení","frames":[
+            {"frame":0,"changes":[{"slider":"exposure","value":50}]},
+            {"frame":190,"changes":[{"slider":"exposure","value":50},{"slider":"shadows","value":30}]}
+        ]});
+        let k = preved(&v, &cile, &d).unwrap().klice.unwrap();
+        assert_eq!(k.len(), 20);
+        assert_eq!((k[&40].expozice, k[&40].stiny), (1., 0.));
+        assert_eq!((k[&150].expozice, k[&150].stiny), (0., 30.));
+        let cela = Dotaz {
+            oznacene: vec![],
+            ..d
+        };
+        let v = json!({"explanation":"Zesvětlení","frames":[{"frame":100,"changes":[
+            {"slider":"exposure","value":50},{"slider":"shadows","value":30}]}]});
+        let k = preved(&v, &cile_dotazu(&cela), &cela)
+            .unwrap()
+            .klice
+            .unwrap();
+        assert_eq!(k.len(), 20);
+        assert!(k.values().all(|u| (u.expozice, u.stiny) == (0., 30.)));
     }
 }

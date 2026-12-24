@@ -99,23 +99,22 @@ impl Asist {
     }
 }
 
-fn pocet_cilu(n: usize, sluzba: Sluzba) -> usize {
-    if n <= 50 {
-        n
-    } else if sluzba == Sluzba::Lokalni {
-        12
-    } else {
-        24
-    }
-}
-
-fn vzorek_oznacenych(oznacene: &[usize], sluzba: Sluzba) -> Vec<usize> {
+/// Nejvýše 50 snímků. Z většího výběru vezme rovnoměrný vzorek a všechny označené klíče.
+fn vzorek_oznacenych(oznacene: &[usize], klice: &[usize], sluzba: Sluzba) -> Vec<usize> {
     let n = oznacene.len();
-    let m = pocet_cilu(n, sluzba);
-    if m == n {
+    if n <= 50 {
         return oznacene.to_vec();
     }
-    (0..m).map(|i| oznacene[i * (n - 1) / (m - 1)]).collect()
+    let m = if sluzba == Sluzba::Lokalni { 12 } else { 24 };
+    let mut v: std::collections::BTreeSet<_> =
+        (0..m).map(|i| oznacene[i * (n - 1) / (m - 1)]).collect();
+    for k in klice.iter().filter(|k| oznacene.contains(k)) {
+        if v.len() == 50 {
+            break;
+        }
+        v.insert(*k);
+    }
+    v.into_iter().collect()
 }
 
 fn zmenene_cile(p: &Projekt, n: &Navrh, pred: &BTreeMap<usize, Upravy>) -> bool {
@@ -355,7 +354,8 @@ impl Aplikace {
         } else {
             oznacene.iter().map(|&i| (i, p.upravy(i))).collect()
         };
-        let oznacene = vzorek_oznacenych(&oznacene, self.nastaveni.sluzba);
+        let klice: Vec<_> = p.klice.keys().copied().collect();
+        let oznacene = vzorek_oznacenych(&oznacene, &klice, self.nastaveni.sluzba);
         self.asist.chyba = None;
         self.asist.ukaz_navrh = false;
         self.synchronizuj();
@@ -628,7 +628,11 @@ impl Aplikace {
         let vyber = self.vzorove_pro_ai();
         let volba_rozsahu = !vyber.is_empty();
         if volba_rozsahu {
-            let oznacene = jadro::tf!("Označené ({})", "Selected ({})", vyber.len());
+            let oznacene = if self.oznacene().is_empty() {
+                jadro::t!("Tato fotka", "This photo").to_owned()
+            } else {
+                jadro::tf!("Označené ({})", "Selected ({})", vyber.len())
+            };
             let bezi = self.asist.bezi();
             ui.add_enabled_ui(!bezi, |ui| {
                 prepinac_s_id(
@@ -652,13 +656,24 @@ impl Aplikace {
             vyber
         };
         let celkem = oznacene.len();
-        let upravi = pocet_cilu(celkem, sluzba);
+        let klice: Vec<_> = self
+            .projekt()
+            .map_or(vec![], |p| p.klice.keys().copied().collect());
+        let upravi = vzorek_oznacenych(&oznacene, &klice, sluzba).len();
         if upravi < celkem {
             odstavec(
                 ui,
                 jadro::tf!(
                     "AI upraví {upravi} z {celkem} označených fotek, zbytek se dopočítá.",
                     "AI will edit {upravi} of {celkem} selected photos; the rest will be calculated."
+                ),
+            );
+        } else if celkem == 1 && self.oznacene().is_empty() {
+            odstavec(
+                ui,
+                jadro::t!(
+                    "AI upraví tuto vzorovou fotku, zbytek se dopočítá.",
+                    "AI will edit this reference photo; the rest will be calculated."
                 ),
             );
         } else if celkem > 0 {
@@ -854,7 +869,8 @@ impl Aplikace {
             );
         }
         let zmeny = popis_zmen(p, n);
-        if n.jen_klice {
+        let vsechny = |k: &BTreeMap<usize, Upravy>| p.klice.keys().all(|i| k.contains_key(i));
+        if n.jen_klice && !n.klice.as_ref().is_some_and(vsechny) {
             odstavec(
                 ui,
                 jadro::t!(
@@ -1055,7 +1071,8 @@ fn napad(ui: &mut Ui, s: &str) -> bool {
     o.clicked()
 }
 
-type Zmeny = Vec<(String, Vec<(String, String)>)>;
+type Radky = Vec<(String, String)>;
+type Zmeny = Vec<(String, Radky)>;
 /// Přehled rozdílů mezi projektem a návrhem.
 pub fn popis_zmen(p: &Projekt, n: &Navrh) -> Zmeny {
     let mut o: Zmeny = vec![];
@@ -1072,6 +1089,8 @@ pub fn popis_zmen(p: &Projekt, n: &Navrh) -> Zmeny {
     } else {
         vec![]
     };
+    // Stejné změny více snímků se vypíšou jednou.
+    let mut skupiny: Vec<(Vec<usize>, Radky)> = vec![];
     for (prvni, posledni) in pary {
         let mut v = vec![];
         if !n.jen_klice && (q.klice.len() != p.klice.len() || q.klice.len() > 1) {
@@ -1200,7 +1219,10 @@ pub fn popis_zmen(p: &Projekt, n: &Navrh) -> Zmeny {
                 ));
             }
             if !v.is_empty() {
-                o.push((jadro::tf!("Snímek {}", "Frame {}", prvni + 1), v));
+                match skupiny.iter_mut().find(|(_, w)| *w == v) {
+                    Some((s, _)) => s.push(prvni + 1),
+                    None => skupiny.push((vec![prvni + 1], v)),
+                }
             }
             continue;
         }
@@ -1211,6 +1233,19 @@ pub fn popis_zmen(p: &Projekt, n: &Navrh) -> Zmeny {
             ));
         }
         o.push((jadro::t!("Úpravy", "Edit").into(), v));
+    }
+    for (s, v) in skupiny {
+        let cisla: Vec<_> = s.iter().take(6).map(usize::to_string).collect();
+        let dal = if s.len() > 6 { "…" } else { "" };
+        let cisla = cisla.join(", ") + dal;
+        o.push((
+            if s.len() == 1 {
+                jadro::tf!("Snímek {cisla}", "Frame {cisla}")
+            } else {
+                jadro::tf!("Snímky {cisla}", "Frames {cisla}")
+            },
+            v,
+        ));
     }
     if q.geometrie != p.geometrie {
         let g = &q.geometrie;
@@ -1468,7 +1503,7 @@ mod tests {
             (Sluzba::Claude, 24),
             (Sluzba::ChatGpt, 24),
         ] {
-            let vzorek = vzorek_oznacenych(&oznacene, sluzba);
+            let vzorek = vzorek_oznacenych(&oznacene, &[], sluzba);
             assert_eq!(vzorek.len(), n);
             assert_eq!(vzorek.first(), oznacene.first());
             assert_eq!(vzorek.last(), oznacene.last());
@@ -1476,7 +1511,10 @@ mod tests {
                 let krok = (oznacene.len() - 1) / (n - 1);
                 (krok..=krok + 1).contains(&((w[1] - w[0]) / 2))
             }));
-            assert_eq!(vzorek_oznacenych(&oznacene[..50], sluzba), oznacene[..50]);
+            assert_eq!(
+                vzorek_oznacenych(&oznacene[..50], &[], sluzba),
+                oznacene[..50]
+            );
         }
     }
 

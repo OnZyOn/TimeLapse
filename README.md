@@ -29,6 +29,12 @@ Starting with version 1.1.0, you can choose **Start here** or **End here** from 
 
 In **Edit**, use **Apply to all keyframes** to apply the current adjustments to every keyframe. In **Looks**, use **Save current…** to save the current look for later use.
 
+Starting with version 1.2.0, you can edit a sequence using reference photos as in LRTimelapse. In the filmstrip or frame table, Command-click to select one or more photos. Shift-click to select a range. Choose **Mark as references**, then edit the reference photos by hand or with AI. Choose **Edit the rest** to blend edits between references and even out brightness.
+
+The editor has RGB curves and color grading wheels for shadows, midtones, highlights, and the whole image. It also has texture, sharpening radius and masking, color noise reduction, film grain, and vignette shape controls. Use **Auto** in **Light** for automatic light adjustments.
+
+Use up to six gradient or ellipse masks per keyframe. You can limit each mask to a brightness range. Masks move between keyframes. Sensor dust removal applies across the whole sequence.
+
 In **Export**, turn on **Segment only** to export just a sample of up to five seconds starting at the current frame. The app keeps your Mac awake during long processing tasks.
 
 ## Removing flicker
@@ -46,15 +52,21 @@ If your camera bracketed exposures, TimeLapse suggests groups of two to nine fra
 
 ## Assistant
 
-The optional assistant requires the official `claude` or `codex` tool installed on your Mac and signed in to an account with the appropriate subscription. Sign in through the official tool. The app can run without the assistant.
+The assistant is optional. Choose Claude, ChatGPT, or Local AI. Signing in to Claude or ChatGPT opens the service’s official sign-in page through Claude Code or Codex, respectively. You can choose Google there. The official tool must be installed on your Mac, and the service requires an account with the appropriate subscription. TimeLapse never sees your password.
 
-The selected service receives your prompt, information about the sequence, and the brightness curve. With your consent, it also receives a few reduced-size previews with metadata removed. The originals stay on your Mac. You can review the proposed edits before confirming them and start the export manually.
+Local AI runs through Ollama on this Mac without an account. Photos stay on the Mac. The recommended model is `gemma4:e4b`, about 9.5 GB. It only changes basic sliders. Masks and color grading are outside its controls.
+
+For Claude and ChatGPT, the service receives your prompt, information about the sequence, and the brightness curve. With your consent, it also receives a few reduced-size previews with metadata removed. The originals stay on your Mac. You can review the proposed edits before confirming them and start the export manually.
 
 ## Updates and limitations
 
 The app checks public GitHub releases for updates at launch and every 24 hours. It verifies the downloaded package's checksum, version, identifier, and signature. Unsaved work delays the restart.
 
-RAW support depends on the camera and the macOS decoder. Available video resolutions and formats depend on your Mac's encoder. HDR is used for merging photos, and video is exported in Rec.709. The app does not include local masks, layers, titles, music, or optical-flow slow motion.
+RAW support depends on the camera and the macOS decoder. Available video resolutions and formats depend on your Mac's encoder. HDR is used for merging photos, and video is exported in Rec.709. The app does not include layers, titles, music, or optical-flow slow motion.
+
+Export up to 8K with HEVC or ProRes. H.264 goes up to 7680 × 4320. For 16K, use ProRes. Enlarging adds no detail. For 16K, 16 GB of memory is recommended. A 16K ProRes frame takes about 75 MB.
+
+Projects that use the new features cannot be opened in 1.1. Projects that use only 1.1 features still open there.
 
 ## Keyboard shortcuts
 

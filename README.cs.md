@@ -29,6 +29,12 @@ Od verze 1.1.0 můžete v místní nabídce snímku vybrat **Začátek zde** neb
 
 V kroku **Úpravy** přenesete aktuální úpravy na všechny klíčové snímky příkazem **Použít na všechny klíče**. V nabídce **Vzhledy** pomocí **Uložit aktuální…** uložíte nastavení vzhledu pro pozdější použití.
 
+Od verze 1.2.0 můžete upravovat sekvenci pomocí vzorových fotek podobně jako v LRTimelapse. V pásu nebo tabulce snímků vyberte jednu nebo více fotek kliknutím s klávesou Command. Rozsah vyberte kliknutím s klávesou Shift. Zvolte **Označit jako vzorové** a vzorové fotky upravte ručně nebo pomocí AI. Příkaz **Dopočítat zbytek** plynule propojí úpravy mezi vzory a vyrovná jas.
+
+Editor má křivky RGB a barevné kruhy pro stíny, střední tóny, světla a celý obraz. Nabízí také texturu, poloměr a maskování doostření, potlačení barevného šumu, filmové zrno a tvar vinětace. Pro automatické úpravy světla použijte **Automaticky** v části **Světlo**.
+
+Na jeden klíčový snímek můžete použít až šest přechodových nebo eliptických masek. Každou masku můžete omezit na rozsah jasu. Masky se mezi klíči posouvají. Odstranění skvrn na snímači platí pro celou sekvenci.
+
 V kroku **Export** zapněte **Jen úsek**, pokud chcete vyexportovat pouze ukázku v délce až pěti sekund od aktuálního snímku. Při dlouhém zpracování aplikace udržuje Mac vzhůru.
 
 ## Odstranění blikání
@@ -46,15 +52,21 @@ Pokud fotoaparát střídal expozice, TimeLapse navrhne skupiny po dvou až dev�
 
 ## Asistent
 
-Volitelný asistent potřebuje oficiální nástroj `claude` nebo `codex` nainstalovaný na Macu a přihlášený k účtu s příslušným předplatným. Přihlášení probíhá v oficiálním nástroji. Aplikace může fungovat bez asistenta.
+Asistent je volitelný. Vyberte Claude, ChatGPT nebo lokální AI. Při přihlášení ke Claude nebo ChatGPT otevře nástroj Claude Code nebo Codex oficiální přihlašovací stránku příslušné služby. Tam můžete zvolit Google. Oficiální nástroj musí být na Macu nainstalovaný a služba vyžaduje účet s příslušným předplatným. TimeLapse vaše heslo nikdy neuvidí.
 
-Vybraná služba dostane vaše zadání, údaje o sekvenci a křivku jasu. Pokud souhlasíte, dostane také několik zmenšených náhledů bez metadat. Originály zůstávají na Macu. Návrh úprav si prohlédnete před potvrzením a export spouštíte ručně.
+Lokální AI běží přes Ollamu na tomto Macu bez účtu. Fotky zůstávají na Macu. Doporučený model je `gemma4:e4b` a má asi 9,5 GB. Mění jen základní posuvníky. Masky ani barevné tónování neupravuje.
+
+U Claude a ChatGPT dostane vybraná služba vaše zadání, údaje o sekvenci a křivku jasu. Pokud souhlasíte, dostane také několik zmenšených náhledů bez metadat. Originály zůstávají na Macu. Návrh úprav si prohlédnete před potvrzením a export spouštíte ručně.
 
 ## Aktualizace a omezení
 
 Aktualizace se hledají při spuštění a každých 24 hodin ve veřejných vydáních na GitHubu. Stažený balíček prochází kontrolou součtu, verze, identifikátoru a podpisu. Neuložená práce odloží restart.
 
-Podpora RAW závisí na fotoaparátu a dekodéru macOS. Dostupná rozlišení a formáty videa závisejí na kodéru v Macu. HDR je určené pro slučování fotografií, video se exportuje v Rec.709. Aplikace neobsahuje místní masky, vrstvy, titulky, hudbu ani zpomalování pomocí optického toku.
+Podpora RAW závisí na fotoaparátu a dekodéru macOS. Dostupná rozlišení a formáty videa závisejí na kodéru v Macu. HDR je určené pro slučování fotografií, video se exportuje v Rec.709. Aplikace neobsahuje vrstvy, titulky, hudbu ani zpomalování pomocí optického toku.
+
+V HEVC nebo ProRes můžete exportovat až do 8K. H.264 má limit 7680 × 4320. Pro 16K použijte ProRes. Zvětšení nepřidá detaily. Pro 16K se doporučuje 16 GB paměti. Snímek v 16K ProRes zabere asi 75 MB.
+
+Projekty s novými funkcemi nelze otevřít ve verzi 1.1. Projekty využívající jen funkce verze 1.1 v ní stále otevřete.
 
 ## Klávesové zkratky
 
