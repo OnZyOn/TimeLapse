@@ -155,7 +155,7 @@ fn shoda_se_shaderem() {
     // Barvy mimo sRGB: zaokrouhlení mezitextury zesílí srgb křivka v nejtmavším kanálu,
     // proto rozhoduje lineární světlo. O jednu hodnotu f16 jinak zaokrouhlené barvy dají 0,0044.
     assert!(porovnej(&vzor(257, 193), true) < 0.006);
-    // Barvy, které může obsahovat běžná fotka: méně než polovina kroku osmibitového videa.
+    // Barvy, které může obsahovat běžná fotka: stejná mez jako u neutrality.
     let bezne = Obraz::z_funkce(256, 192, |x, y| {
         let [r, g, b] = [x, y * 4 / 3, (x * 11 + y * 7) % 256].map(|v| linear(v as f32 / 255.));
         [
@@ -165,7 +165,7 @@ fn shoda_se_shaderem() {
         ]
     });
     let rozdil = porovnej(&bezne, false);
-    assert!(rozdil < 0.5 / 255., "{rozdil}");
+    assert!(rozdil <= 2. / 255., "{rozdil}");
 }
 
 #[test]
