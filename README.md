@@ -50,16 +50,19 @@ Podpora RAW závisí na fotoaparátu a dekodéru macOS. Dostupná rozlišení a 
 
 | Klávesa | Akce |
 | --- | --- |
-| ⌘O | Otevřít složku nebo projekt |
+| ⌘N | Nový projekt z fotografií |
+| ⌘O | Otevřít projekt |
 | ⌘S | Uložit projekt |
 | ⇧⌘S | Uložit projekt jako |
 | ⌘Z | Zpět |
-| ⇧⌘Z | Znovu |
+| ⇧⌘Z | Vpřed |
 | Mezerník | Přehrát nebo pozastavit |
 | ← / → | Předchozí nebo další snímek |
-| K | Přidat klíčový snímek |
+| K | Přidat nebo smazat klíčový snímek |
+| ⌘1 až ⌘5 | Přejít na krok |
 | ⌘E | Export |
-| `\` | Přepnout zobrazení před úpravami a po nich |
+| B | Přepnout zobrazení před úpravami a po nich |
+| ? | Přehled všech zkratek |
 
 ## Sestavení ze zdrojů
 

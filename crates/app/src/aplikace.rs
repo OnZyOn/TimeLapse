@@ -1122,7 +1122,16 @@ impl Aplikace {
             .into_iter()
             .enumerate()
         {
-            if zkratka(P, k) {
+            // Česká klávesnice má v horní řadě „+ěšč“, proto rozhoduje i poloha klávesy.
+            let cislo = ctx.input_mut(|i| {
+                let puvodne = i.events.len();
+                i.events.retain(|e| {
+                    !matches!(e, egui::Event::Key { key, physical_key, pressed: true, modifiers, .. }
+                        if (*key == k || *physical_key == Some(k)) && modifiers.matches_exact(P))
+                });
+                i.events.len() < puvodne
+            });
+            if cislo {
                 self.nastav_krok(Krok::VSE[i]);
             }
         }

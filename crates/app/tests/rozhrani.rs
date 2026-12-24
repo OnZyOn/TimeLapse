@@ -765,3 +765,73 @@ fn pri_exportu_nelze_ulozit_jediny_snimek() {
     h.state().stroj.zrus(stroj::Uloha::Export);
     h.state().stroj.ukonci(std::time::Duration::from_secs(5));
 }
+
+/// Klávesa tak, jak ji pošle macOS: význam podle rozložení a poloha zvlášť.
+fn ceska_klavesa(h: &mut H, m: Modifiers, vyznam: Key, poloha: Key) {
+    for pressed in [true, false] {
+        h.event(Event::Key {
+            key: vyznam,
+            physical_key: Some(poloha),
+            pressed,
+            repeat: false,
+            modifiers: m,
+        });
+    }
+    h.run_steps(2);
+}
+
+#[test]
+fn zkratky_na_ceske_klavesnici() {
+    let _c = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = s_projektem(d.path(), vec2(1512., 945.), 1., 8);
+    cekej(&mut h);
+    let cmd = Modifiers::COMMAND;
+    // Klávesa 1 píše na české klávesnici plus, ostatní číslice písmena s háčky.
+    ceska_klavesa(&mut h, cmd, Key::Plus, Key::Num1);
+    assert_eq!(h.state().pohled.krok, Krok::VSE[0]);
+    for (i, k) in [Key::Num2, Key::Num3, Key::Num4, Key::Num5]
+        .into_iter()
+        .enumerate()
+    {
+        ceska_klavesa(&mut h, cmd, k, k);
+        assert_eq!(h.state().pohled.krok, Krok::VSE[i + 1]);
+    }
+    // Samotné plus ani ⇧⌘ krok nemění.
+    ceska_klavesa(&mut h, Modifiers::NONE, Key::Plus, Key::Num1);
+    ceska_klavesa(&mut h, cmd.plus(Modifiers::SHIFT), Key::Num1, Key::Num1);
+    assert_eq!(h.state().pohled.krok, Krok::VSE[4]);
+
+    // Kopírování a vložení úprav na jiný snímek.
+    ceska_klavesa(&mut h, cmd, Key::Num3, Key::Num3);
+    h.state_mut().zapis_upravy(Upravy {
+        expozice: 1.,
+        ..Default::default()
+    });
+    klavesa(&mut h, Modifiers::NONE, Key::End);
+    klavesa(&mut h, Modifiers::NONE, Key::K);
+    h.state_mut().zapis_upravy(Upravy::default());
+    klavesa(&mut h, Modifiers::NONE, Key::Home);
+    h.event(Event::Copy);
+    h.run_steps(2);
+    klavesa(&mut h, Modifiers::NONE, Key::End);
+    assert_eq!(p(&h).upravy(7).expozice, 0.);
+    // Cizí text ve schránce zkopírované úpravy nepřebije.
+    h.event(Event::Paste("něco cizího".into()));
+    h.run_steps(2);
+    assert_eq!(p(&h).upravy(7).expozice, 1.);
+    klavesa(&mut h, Modifiers::NONE, Key::Delete);
+    assert_eq!(p(&h).klice.keys().copied().collect::<Vec<_>>(), [0]);
+
+    // Nastavení a přehled zkratek.
+    klavesa(&mut h, cmd, Key::Comma);
+    assert!(matches!(h.state().dialog, Some(Dialog::Nastaveni)));
+    klavesa(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(h.state().dialog.is_none());
+    h.event(Event::Text("?".into()));
+    cekej(&mut h);
+    assert!(matches!(h.state().dialog, Some(Dialog::Zkratky)));
+    uloz(&mut h, "zkratky");
+    klavesa(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(h.state().dialog.is_none());
+}

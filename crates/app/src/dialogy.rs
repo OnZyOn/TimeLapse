@@ -981,11 +981,12 @@ fn radek_akce(ui: &mut Ui, s: &str, akce: &str, povoleno: bool) -> bool {
 
 fn dialog_zkratek(ui: &mut Ui) -> Co {
     titulek(ui, "Klávesové zkratky", None);
-    const L: [(&str, &str); 11] = [
+    const L: [(&str, &str); 12] = [
         ("⌘N", "Nový projekt z fotografií"),
         ("⌘O", "Otevřít projekt"),
         ("⌘S", "Uložit"),
         ("⇧⌘S", "Uložit jako"),
+        ("⌘W", "Zavřít projekt"),
         ("⌘Z", "Zpět"),
         ("⇧⌘Z", "Vpřed"),
         ("⌘C", "Kopírovat úpravy"),
@@ -1008,8 +1009,11 @@ fn dialog_zkratek(ui: &mut Ui) -> Co {
         ("?", "Tento přehled"),
     ];
     let w = (ui.available_width() - 32.) / 2.;
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 11. * 28.), Sense::hover());
-    for (sl, v) in [L, P].iter().enumerate() {
+    let (r, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), L.len() as f32 * 28.),
+        Sense::hover(),
+    );
+    for (sl, v) in [&L[..], &P[..]].iter().enumerate() {
         for (i, (k, s)) in v.iter().enumerate() {
             let x = r.left() + sl as f32 * (w + 32.);
             let y = r.top() + i as f32 * 28. + 14.;
