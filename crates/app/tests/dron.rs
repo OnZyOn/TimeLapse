@@ -4,7 +4,11 @@ use eframe::egui::{Vec2, vec2};
 use egui_kittest::kittest::Queryable;
 use jadro::{MereniPohybu, Metadata, Poza, Projekt, RezimStabilizace, Stabilizace};
 use spolecne::*;
-use timelapse::{aplikace::Aplikace, dialogy::je_dron, panely::Nastroj};
+use timelapse::{
+    aplikace::Aplikace,
+    dialogy::{Dialog, je_dron},
+    panely::Nastroj,
+};
 
 #[test]
 fn dron_rozpoznani_metadat() {
@@ -16,6 +20,7 @@ fn dron_rozpoznani_metadat() {
         "L1D-20c",
         "L2D-20c",
         "L3D-100c",
+        "L4D-28",
         "Hasselblad L2",
         "Mavic 3",
         "Autel EVO",
@@ -42,6 +47,11 @@ fn dron_rozpoznani_metadat() {
         "Canon EOS",
         "FC",
         "FCamera",
+        "DJI Osmo",
+        "DJI Pocket 3",
+        "DJI Action 5",
+        "DJI Ronin",
+        "Hasselblad Lunar",
     ] {
         assert!(
             !je_dron(&Metadata {
@@ -51,6 +61,76 @@ fn dron_rozpoznani_metadat() {
             "{model}"
         );
     }
+}
+
+#[test]
+fn dron_import_vyzaduje_vetsinu() {
+    for (modely, dron) in [
+        (&["DJI", "Canon"][..], false),
+        (&["DJI", "Canon", "Nikon"][..], false),
+        (&["DJI", "Canon", "FC3411"][..], true),
+    ] {
+        let import = stroj::Import {
+            nazev: "Test".into(),
+            fotky: modely
+                .iter()
+                .map(|&model| jadro::Fotka {
+                    cesta: model.into(),
+                    meta: Metadata {
+                        fotoaparat: model.into(),
+                        ..Default::default()
+                    },
+                })
+                .collect(),
+            serie: None,
+            raw: None,
+            vadne: vec![],
+            upozorneni: vec![],
+        };
+        assert!(
+            matches!(Dialog::novy_import(import), Dialog::Import { dron: volba, .. } if volba == dron)
+        );
+    }
+}
+
+#[test]
+fn dron_vynechany_odhad_a_preskupeni() {
+    let _c = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = s_projektem(d.path(), vec2(1512., 2250.), 1., 6);
+    klepni(&mut h, "Dron");
+    h.state_mut().uprav(|p| {
+        zmereno(p, 2, 1.25);
+        p.snimky[0].vynechan = true;
+    });
+    h.run_steps(2);
+    h.get_by_label("1\u{a0}snímek nešel změřit. Pohyb se dopočítal ze sousedů.");
+    h.state_mut().uprav(|p| {
+        p.stabilizace
+            .as_mut()
+            .unwrap()
+            .mereni
+            .as_mut()
+            .unwrap()
+            .pozy
+            .pop();
+    });
+    h.run_steps(2);
+    h.get_by_label("Snímky se změnily, změřte pohyb znovu.");
+    assert!(h.query_by_label("Vyrovnání zapnuté").is_none());
+    h.state_mut().zpet(false);
+    h.run_steps(2);
+    let pred = p(&h).stabilizace.clone();
+    assert!(h.state_mut().preskup(3));
+    h.run_steps(2);
+    let s = p(&h).stabilizace.as_ref().unwrap();
+    assert!(s.mereni.is_none());
+    assert_eq!(s.max_priblizeni, pred.as_ref().unwrap().max_priblizeni);
+    h.get_by_label("Snímky se změnily, změřte pohyb znovu.");
+    h.get_by_label("Vyrovnat záběr z dronu");
+    assert!(h.query_by_label("Vyrovnání zapnuté").is_none());
+    h.state_mut().zpet(false);
+    assert_eq!(p(&h).stabilizace, pred);
 }
 
 #[test]
@@ -115,15 +195,15 @@ fn dron_sekce_rezim_varovani_a_reset() {
     for (n, text) in [
         (
             1,
-            "1\u{a0}snímek nešel změřit, pohyb se dopočítal ze sousedů.",
+            "1\u{a0}snímek nešel změřit. Pohyb se dopočítal ze sousedů.",
         ),
         (
             3,
-            "3\u{a0}snímky nešly změřit, pohyb se dopočítal ze sousedů.",
+            "3\u{a0}snímky nešly změřit. Pohyb se dopočítal ze sousedů.",
         ),
         (
             5,
-            "5\u{a0}snímků nešlo změřit, pohyb se dopočítal ze sousedů.",
+            "5\u{a0}snímků nešlo změřit. Pohyb se dopočítal ze sousedů.",
         ),
     ] {
         h.state_mut().uprav(|p| zmereno(p, n, 1.));
@@ -172,4 +252,103 @@ fn dron_skvrna_pouziva_souradnice_fotografie() {
     let cil = Vec2::from(p(&h).skvrny[0].cil);
     let ocekavano = Vec2::from(z.na_podil(rozmer, ((kam - r.min) / r.size()).into()));
     assert!((cil - ocekavano).length() < 0.001);
+}
+
+fn pockej_na_mereni(h: &mut H) {
+    for _ in 0..500 {
+        h.run_steps(1);
+        if h.state().uloha(stroj::Uloha::Stabilizace).is_none() {
+            h.run_steps(2);
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("Měření pohybu nedoběhlo.");
+}
+
+#[test]
+fn dron_neuspesne_prvni_mereni_neprida_krok_zpet() {
+    let _c = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = s_projektem(d.path(), vec2(1512., 2250.), 1., 1);
+    let nazev = p(&h).nazev.clone();
+    h.state_mut().uprav(|p| p.nazev = "Změna".into());
+    h.run_steps(2);
+    klepni(&mut h, "Dron");
+    klepni(&mut h, "Vyrovnat záběr z dronu");
+    assert!(p(&h).stabilizace.is_none());
+    pockej_na_mereni(&mut h);
+    assert!(h.state().hlasky.iter().any(|z| z.chyba));
+    assert!(p(&h).stabilizace.is_none());
+    h.state_mut().zpet(false);
+    assert_eq!(p(&h).nazev, nazev);
+}
+
+#[test]
+fn dron_prvni_mereni_a_omezena_sila() {
+    let _c = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = aplikace(d.path(), vec2(1512., 2250.), 1.);
+    let mut fotky = fotky(d.path(), 6);
+    for (i, f) in fotky.iter_mut().enumerate() {
+        let o = image::RgbImage::from_fn(512, 384, |x, y| {
+            let x = x + [0, 16, 0, 24, 8, 16][i];
+            let mut k = x.wrapping_mul(376_047_383) ^ y.wrapping_mul(1_103_515_245);
+            k ^= k >> 13;
+            k = k.wrapping_mul(1_274_126_177);
+            image::Rgb([(k >> 24) as u8; 3])
+        });
+        o.save(&f.cesta).unwrap();
+        (f.meta.sirka, f.meta.vyska) = o.dimensions();
+    }
+    let projekt = Projekt::novy("Test", jadro::seskup(fotky, 1).0);
+    h.state_mut()
+        .otevri_projekt(projekt, None, timelapse::soubory::Bok::default());
+    cekej(&mut h);
+    klepni(&mut h, "Dron");
+    klepni(&mut h, "Let dronu: Dron letí");
+    klepni(&mut h, "Vyrovnat záběr z dronu");
+    pockej_na_mereni(&mut h);
+    assert!(p(&h).pohyb_zmeren());
+    assert_eq!(
+        p(&h).stabilizace.as_ref().unwrap().rezim,
+        RezimStabilizace::Plynule
+    );
+    h.state_mut().zpet(false);
+    assert!(p(&h).stabilizace.is_none());
+    h.state_mut().zpet(true);
+
+    for (rezim, text) in [
+        (
+            RezimStabilizace::Zamknout,
+            "Záběr je vyrovnaný jen zčásti, kamera se hodně posouvá. Zkuste Dron letí.",
+        ),
+        (
+            RezimStabilizace::Plynule,
+            "Záběr je vyrovnaný jen zčásti. Pomůže vyšší přiblížení.",
+        ),
+    ] {
+        h.state_mut().uprav(|p| {
+            let s = p.stabilizace.as_mut().unwrap();
+            s.rezim = rezim;
+            s.max_priblizeni = 1.;
+            s.zkresleni = 0.;
+            s.zkresleni_auto = false;
+        });
+        h.run_steps(2);
+        klepni(&mut h, "Změřit znovu");
+        pockej_na_mereni(&mut h);
+        assert!(h.state().hlasky.iter().any(|z| z.text == text));
+    }
+
+    let tlacitko = h.get_by_label("Změřit znovu").rect().center();
+    mys(&mut h, tlacitko, true);
+    mys(&mut h, tlacitko, false);
+    let mut dalsi = p(&h).clone();
+    dalsi.nazev = "Jiný projekt".into();
+    dalsi.stabilizace = None;
+    h.state_mut()
+        .otevri_projekt(dalsi, None, timelapse::soubory::Bok::default());
+    cekej(&mut h);
+    assert!(p(&h).stabilizace.is_none());
 }

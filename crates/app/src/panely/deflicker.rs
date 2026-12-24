@@ -103,7 +103,11 @@ impl Aplikace {
             .ukaz(ui)
             .clicked()
         {
-            self.stroj.zrus(u);
+            if u == Uloha::Stabilizace {
+                self.zrus_mereni_pohybu();
+            } else {
+                self.stroj.zrus(u);
+            }
         }
         true
     }

@@ -219,7 +219,7 @@ pub struct Aplikace {
     /// Co má stroj právě nastavené: revize projektu a zda jde o návrh asistenta.
     odeslano: Option<(u64, bool)>,
     plan_dronu: PlanDronu,
-    meri_pohyb: bool,
+    meri_pohyb: Option<jadro::Stabilizace>,
     zmereny_pohyb: Option<jadro::MereniPohybu>,
     otisk_behu: Option<(u64, Vec<usize>)>,
     pub krivky: Arc<stroj::Krivky>,
@@ -276,7 +276,7 @@ impl Aplikace {
             probuzeni,
             odeslano: None,
             plan_dronu: PlanDronu::default(),
-            meri_pohyb: false,
+            meri_pohyb: None,
             zmereny_pohyb: None,
             otisk_behu: None,
             krivky: Default::default(),
@@ -354,6 +354,7 @@ impl Aplikace {
             return;
         };
         let zmena_skupin = !crate::panely::stejne_skupiny(&o.p, &p);
+        let zmena_stabilizace = o.p.stabilizace != p.stabilizace;
         kam.push((
             std::mem::replace(&mut o.p, p),
             std::mem::replace(&mut o.bok.zbytek, zbytek),
@@ -361,6 +362,9 @@ impl Aplikace {
         o.revize += 1;
         o.zmeneno = Some(cas);
         self.panel.usek_od = None;
+        if zmena_skupin || zmena_stabilizace {
+            self.zrus_mereni_pohybu();
+        }
         if zmena_skupin {
             self.zrus_dotaz();
             self.zrus_navrh_po_preskupeni();
@@ -440,8 +444,7 @@ impl Aplikace {
         self.zahod_navrh();
         self.asist.chyba = None;
         self.stroj.zavri();
-        self.meri_pohyb = false;
-        self.zmereny_pohyb = None;
+        self.ukonci_mereni_pohybu();
         self.plan_dronu = PlanDronu::default();
         self.odeslano = None;
         if let Some(c) = &cesta {
@@ -515,8 +518,7 @@ impl Aplikace {
             return;
         }
         self.stroj.zavri();
-        self.meri_pohyb = false;
-        self.zmereny_pohyb = None;
+        self.ukonci_mereni_pohybu();
         self.plan_dronu = PlanDronu::default();
         self.otevreny = None;
         self.odeslano = None;
@@ -726,8 +728,7 @@ impl Aplikace {
             smaz_rozpracovany(&self.prostredi, &o.rozpracovana);
         }
         self.stroj.zavri();
-        self.meri_pohyb = false;
-        self.zmereny_pohyb = None;
+        self.ukonci_mereni_pohybu();
         self.plan_dronu = PlanDronu::default();
         self.odeslano = None;
     }
@@ -872,7 +873,7 @@ impl Aplikace {
 
     pub(crate) fn lze_zmerit_pohyb(&self) -> bool {
         self.n() > 0
-            && !self.meri_pohyb
+            && self.meri_pohyb.is_none()
             && self.uloha(Uloha::Stabilizace).is_none()
             && self.uloha(Uloha::Export).is_none()
     }
@@ -881,29 +882,26 @@ impl Aplikace {
         if !self.lze_zmerit_pohyb() {
             return;
         }
-        if self.projekt().is_some_and(|p| p.stabilizace.is_none()) {
-            self.uprav(|p| {
-                p.stabilizace = Some(jadro::Stabilizace {
-                    rezim,
-                    ..Default::default()
-                })
-            });
-        }
+        let mut nastaveni = self
+            .projekt()
+            .and_then(|p| p.stabilizace.clone())
+            .unwrap_or_default();
+        nastaveni.rezim = rezim;
+        nastaveni.mereni = None;
         self.asist.ukaz_navrh = false;
         self.synchronizuj();
-        self.meri_pohyb = true;
+        self.meri_pohyb = Some(nastaveni);
         self.stroj.zmer_pohyb();
     }
 
     fn ukonci_mereni_pohybu(&mut self) {
-        if std::mem::take(&mut self.meri_pohyb)
-            && self
-                .projekt()
-                .and_then(|p| p.stabilizace.as_ref())
-                .is_some_and(|s| s.mereni.is_none())
-        {
-            self.uprav(|p| p.stabilizace = None);
-        }
+        self.meri_pohyb = None;
+        self.zmereny_pohyb = None;
+    }
+
+    pub(crate) fn zrus_mereni_pohybu(&mut self) {
+        self.stroj.zrus(Uloha::Stabilizace);
+        self.ukonci_mereni_pohybu();
     }
 
     fn uloz_zmereny_pohyb(&mut self) {
@@ -913,28 +911,27 @@ impl Aplikace {
         let Some(m) = self.zmereny_pohyb.take() else {
             return;
         };
-        self.meri_pohyb = false;
-        if m.pozy.len() != self.n() || !self.projekt().is_some_and(|p| p.stabilizace.is_some()) {
+        let Some(mut s) = self.meri_pohyb.take() else {
+            return;
+        };
+        if m.pozy.len() != self.n() || self.projekt().is_none() {
             return;
         }
+        if s.zkresleni_auto {
+            s.zkresleni = m.zkresleni;
+        }
+        s.mereni = Some(m);
+        let (rezim, sila) = (s.rezim, s.sila);
         self.uzavri_tah();
-        self.uprav(|p| {
-            if let Some(s) = &mut p.stabilizace {
-                if s.zkresleni_auto {
-                    s.zkresleni = m.zkresleni;
-                }
-                s.mereni = Some(m);
-            }
-        });
+        self.uprav(|p| p.stabilizace = Some(s));
         self.uzavri_tah();
-        self.hlaska(jadro::t!(
-            "Záběr z dronu je vyrovnaný.",
-            "Drone footage stabilized."
-        ));
+        self.obnov_plan_dronu();
+        let castecne = self.plan_dronu().is_some_and(|plan| sila - plan.sila > 1.);
+        self.hlaska(zprava_o_vyrovnani(rezim, castecne));
     }
 
     fn udalosti(&mut self) {
-        let skoncilo_mereni = self.meri_pohyb && self.uloha(Uloha::Stabilizace).is_none();
+        let skoncilo_mereni = self.meri_pohyb.is_some() && self.uloha(Uloha::Stabilizace).is_none();
         for u in self.stroj.udalosti() {
             match u {
                 Udalost::Importovano(i) => {
@@ -949,7 +946,7 @@ impl Aplikace {
                     }
                 }
                 Udalost::Stabilizace(m) => {
-                    if self.meri_pohyb {
+                    if self.meri_pohyb.is_some() {
                         self.zmereny_pohyb = Some(m);
                     }
                 }
@@ -1027,7 +1024,7 @@ impl Aplikace {
             }
         }
         // Při změně skupin stroj může zahodit úlohu i její událost.
-        if skoncilo_mereni && self.meri_pohyb && self.zmereny_pohyb.is_none() {
+        if skoncilo_mereni && self.meri_pohyb.is_some() && self.zmereny_pohyb.is_none() {
             self.ukonci_mereni_pohybu();
             self.hlaska(jadro::t!(
                 "Měření pohybu je zrušené.",
@@ -2027,6 +2024,20 @@ impl Aplikace {
             self.ctx
                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
+    }
+}
+
+fn zprava_o_vyrovnani(rezim: jadro::RezimStabilizace, castecne: bool) -> &'static str {
+    match (rezim, castecne) {
+        (jadro::RezimStabilizace::Zamknout, true) => jadro::t!(
+            "Záběr je vyrovnaný jen zčásti, kamera se hodně posouvá. Zkuste Dron letí.",
+            "The footage is only partly stabilized because the camera moves a lot. Try Flying."
+        ),
+        (jadro::RezimStabilizace::Plynule, true) => jadro::t!(
+            "Záběr je vyrovnaný jen zčásti. Pomůže vyšší přiblížení.",
+            "The footage is only partly stabilized. A higher maximum zoom will help."
+        ),
+        (_, false) => jadro::t!("Záběr z dronu je vyrovnaný.", "Drone footage stabilized."),
     }
 }
 

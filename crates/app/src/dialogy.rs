@@ -12,28 +12,35 @@ use jadro::*;
 use stroj::{Import, Uloha};
 
 pub fn je_dron(meta: &jadro::Metadata) -> bool {
-    [&meta.fotoaparat, &meta.objektiv].into_iter().any(|text| {
-        let text = text.to_ascii_lowercase();
-        [
-            "dji",
-            "l1d-20c",
-            "l2d-20c",
-            "l3d-100c",
-            "hasselblad l",
-            "mavic",
-            "autel",
-            "xt7",
-            "anafi",
-            "skydio",
-            "hg02",
-        ]
-        .iter()
-        .any(|znak| text.contains(znak))
+    let texty = [
+        meta.fotoaparat.to_ascii_lowercase(),
+        meta.objektiv.to_ascii_lowercase(),
+    ];
+    if texty.iter().any(|text| {
+        ["osmo", "pocket", "action", "ronin"]
+            .iter()
+            .any(|znak| text.contains(znak))
+    }) {
+        return false;
+    }
+    texty.iter().any(|text| {
+        ["dji", "mavic", "autel", "xt7", "anafi", "skydio", "hg02"]
+            .iter()
+            .any(|znak| text.contains(znak))
+            || text == "hasselblad l2"
+            || text
+                .as_bytes()
+                .windows(4)
+                .any(|s| s[0] == b'l' && s[1].is_ascii_digit() && s[2..] == *b"d-")
             || text
                 .as_bytes()
                 .windows(3)
                 .any(|s| s.starts_with(b"fc") && s[2].is_ascii_digit())
     })
+}
+
+fn prevlada_dron(i: &Import) -> bool {
+    i.fotky.iter().filter(|f| je_dron(&f.meta)).count() > i.fotky.len() / 2
 }
 
 pub enum Dialog {
@@ -62,7 +69,7 @@ pub enum Dialog {
 impl Dialog {
     pub fn novy_import(i: Import) -> Self {
         let delka = i.serie.as_ref().map_or(1, |s| s.delka);
-        let dron = i.fotky.iter().any(|f| je_dron(&f.meta));
+        let dron = prevlada_dron(&i);
         Self::Import {
             import: Box::new(i),
             delka,
@@ -589,7 +596,7 @@ impl Aplikace {
     }
 
     pub fn potvrd_import(&mut self, i: Import, delka: usize, jen_stred: bool) {
-        let dron = i.fotky.iter().any(|f| je_dron(&f.meta));
+        let dron = prevlada_dron(&i);
         self.potvrd_import_s_dronem(i, delka, jen_stred, dron);
     }
 
