@@ -1,0 +1,201 @@
+use super::upravy::{posuvnik_s_popisem, prepinac_s_id, sekce_se_stavem};
+use crate::aplikace::Aplikace;
+use crate::prvky::*;
+use crate::vzhled::pocet;
+use eframe::egui::Ui;
+use jadro::{RezimStabilizace, Stabilizace, t, tf};
+use stroj::Uloha;
+
+impl Aplikace {
+    pub(super) fn sekce_dronu(&mut self, ui: &mut Ui) {
+        let Some(p) = self.projekt() else { return };
+        let upraveno = p.stabilizace.is_some();
+        let aktivni = p
+            .stabilizace
+            .as_ref()
+            .is_some_and(|s| s.zapnuto && s.mereni.is_some());
+        if sekce_se_stavem(
+            ui,
+            "Dron",
+            t!("Dron", "Drone"),
+            false,
+            (aktivni, upraveno),
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 8.;
+                self.obsah_dronu(ui);
+            },
+        ) {
+            self.stroj.zrus(Uloha::Stabilizace);
+            self.panel.rezim_dronu = RezimStabilizace::default();
+            self.uprav(|p| p.stabilizace = None);
+        }
+    }
+
+    fn obsah_dronu(&mut self, ui: &mut Ui) {
+        if self.prubeh_ui(ui, Uloha::Stabilizace, t!("Zrušit", "Cancel")) {
+            return;
+        }
+        let puvodni = self.projekt().and_then(|p| p.stabilizace.as_ref());
+        let vychozi = Stabilizace::default();
+        let mut s = puvodni.cloned().unwrap_or_default();
+        let w = ui.available_width();
+        let zmereno = s.mereni.is_some();
+        if zmereno {
+            zaskrtnuti(
+                ui,
+                &mut s.zapnuto,
+                t!("Vyrovnání zapnuté", "Stabilization on"),
+            );
+        } else {
+            odstavec(
+                ui,
+                t!(
+                    "Vyrovná natáčení, posuny a zkreslení záběru z dronu.",
+                    "Corrects rotation, drift, and distortion in drone footage."
+                ),
+            );
+        }
+
+        if puvodni.is_none() {
+            s.rezim = self.panel.rezim_dronu;
+        }
+        prepinac_s_id(
+            ui,
+            "Let",
+            t!("Let dronu", "Drone flight"),
+            &mut s.rezim,
+            &[
+                (RezimStabilizace::Zamknout, t!("Dron visí", "Hovering")),
+                (RezimStabilizace::Plynule, t!("Dron letí", "Flying")),
+            ],
+            w,
+        );
+
+        if let Some(m) = &s.mereni {
+            let procenta = Rozsah {
+                jednotka: " %",
+                ..Rozsah::KLADNY
+            };
+            posuvnik_s_popisem(
+                ui,
+                "SilaDronu",
+                t!("Síla", "Strength"),
+                &mut s.sila,
+                Rozsah {
+                    vychozi: vychozi.sila,
+                    ..procenta
+                },
+                None,
+            );
+            if s.rezim == RezimStabilizace::Plynule {
+                posuvnik_s_popisem(
+                    ui,
+                    "PlynulostDronu",
+                    t!("Plynulost", "Smoothness"),
+                    &mut s.plynulost,
+                    Rozsah {
+                        od: 5.,
+                        do_: 200.,
+                        vychozi: vychozi.plynulost,
+                        jednotka: t!(" sn.", " fr"),
+                        ..Rozsah::KLADNY
+                    },
+                    None,
+                );
+            }
+            let mut zoom = s.max_priblizeni * 100.;
+            posuvnik_s_popisem(
+                ui,
+                "PriblizeniDronu",
+                t!("Nejvyšší přiblížení", "Maximum zoom"),
+                &mut zoom,
+                Rozsah {
+                    od: 100.,
+                    do_: 200.,
+                    vychozi: vychozi.max_priblizeni * 100.,
+                    ..procenta
+                },
+                None,
+            );
+            if zoom != s.max_priblizeni * 100. {
+                s.max_priblizeni = zoom / 100.;
+            }
+            let zkresleni = s.zkresleni;
+            posuvnik_s_popisem(
+                ui,
+                "ZkresleniDronu",
+                t!("Zkreslení objektivu", "Lens distortion"),
+                &mut s.zkresleni,
+                Rozsah::STO,
+                None,
+            );
+            if s.zkresleni != zkresleni {
+                s.zkresleni_auto = false;
+            }
+            if let Some(plan) = self.plan_dronu() {
+                let zoom = (plan.priblizeni * 100.).round() as u32;
+                odstavec(
+                    ui,
+                    tf!(
+                        "Obraz je přiblížený na {zoom} %.",
+                        "The image is zoomed to {zoom}%."
+                    ),
+                );
+                if s.sila - plan.sila > 1. {
+                    let sila = plan.sila.round() as u32;
+                    odstavec(
+                        ui,
+                        tf!(
+                            "Povolené přiblížení stačí jen na {sila} % síly. Zvyšte ho, nebo sílu snižte.",
+                            "The zoom limit allows only {sila}% strength. Raise the limit or lower the strength."
+                        ),
+                    );
+                }
+            }
+            let odhady = m.pozy.iter().filter(|p| p.odhad).count();
+            if odhady > 0 {
+                let snimky = pocet(odhady, ["snímek", "snímky", "snímků"], ["frame", "frames"]);
+                let sloveso = match odhady {
+                    1 => "nešel",
+                    2..=4 => "nešly",
+                    _ => "nešlo",
+                };
+                odstavec(
+                    ui,
+                    tf!(
+                        "{snimky} {sloveso} změřit, pohyb se dopočítal ze sousedů.",
+                        "{snimky} could not be measured. Motion was estimated from neighboring frames."
+                    ),
+                );
+            }
+            if (s.zkresleni - m.zkresleni).abs() > 1. {
+                odstavec(
+                    ui,
+                    t!(
+                        "Po změně zkreslení změřte pohyb znovu.",
+                        "Measure motion again after changing distortion."
+                    ),
+                );
+            }
+        }
+
+        let tl = if zmereno {
+            Tl::nove(t!("Změřit znovu", "Measure again"))
+        } else {
+            Tl::hlavni(t!("Vyrovnat záběr z dronu", "Stabilize drone footage"))
+        };
+        let spustit = tl
+            .sirka(w)
+            .povoleno(self.lze_zmerit_pohyb())
+            .ukaz(ui)
+            .clicked();
+        let rezim = s.rezim;
+        if puvodni.is_some_and(|p| *p != s) {
+            self.uprav(|p| p.stabilizace = Some(s));
+        }
+        self.panel.rezim_dronu = rezim;
+        if spustit {
+            self.zmer_pohyb(rezim);
+        }
+    }
+}

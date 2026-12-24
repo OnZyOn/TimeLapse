@@ -110,7 +110,7 @@ pub enum Dalsi {
     Zavrit,
     Otevrit(PathBuf),
     Importovat(Vec<PathBuf>),
-    DokoncitImport(Box<Projekt>, Vec<Fotka>),
+    DokoncitImport(Box<Projekt>, Vec<Fotka>, bool),
     Restart,
     Ukazka,
 }
@@ -183,6 +183,15 @@ pub enum Akt {
 }
 pub type KVymene = Arc<Mutex<Option<aktualizace::Pripravena>>>;
 
+#[derive(Default)]
+struct PlanDronu {
+    stabilizace: Option<jadro::Stabilizace>,
+    geometrie: jadro::Geometrie,
+    strihy: Vec<usize>,
+    snimky: (usize, Option<(u32, u32)>),
+    plan: Option<jadro::Plan>,
+}
+
 pub struct Aplikace {
     pub argumenty_aktualizace: Option<Vec<std::ffi::OsString>>,
     pub ctx: egui::Context,
@@ -209,6 +218,9 @@ pub struct Aplikace {
     probuzeni: Arc<AtomicU64>,
     /// Co má stroj právě nastavené: revize projektu a zda jde o návrh asistenta.
     odeslano: Option<(u64, bool)>,
+    plan_dronu: PlanDronu,
+    meri_pohyb: bool,
+    zmereny_pohyb: Option<jadro::MereniPohybu>,
     otisk_behu: Option<(u64, Vec<usize>)>,
     pub krivky: Arc<stroj::Krivky>,
     krivky_klic: (u64, u64),
@@ -263,6 +275,9 @@ impl Aplikace {
             ukladac: Ukladac::novy(&ctx),
             probuzeni,
             odeslano: None,
+            plan_dronu: PlanDronu::default(),
+            meri_pohyb: false,
+            zmereny_pohyb: None,
             otisk_behu: None,
             krivky: Default::default(),
             krivky_klic: (u64::MAX, 0),
@@ -390,6 +405,12 @@ impl Aplikace {
                 .unwrap_or_default()
                 .hash(&mut h);
         }
+        if let Some(s) = &p.stabilizace
+            && s.zapnuto
+            && s.mereni.is_some()
+        {
+            serde_json::to_string(s).unwrap_or_default().hash(&mut h);
+        }
         for s in &p.snimky {
             s.reference.hash(&mut h);
             s.jen_reference.hash(&mut h);
@@ -419,6 +440,9 @@ impl Aplikace {
         self.zahod_navrh();
         self.asist.chyba = None;
         self.stroj.zavri();
+        self.meri_pohyb = false;
+        self.zmereny_pohyb = None;
+        self.plan_dronu = PlanDronu::default();
         self.odeslano = None;
         if let Some(c) = &cesta {
             self.nastaveni.pridej_nedavny(c, &p);
@@ -491,6 +515,9 @@ impl Aplikace {
             return;
         }
         self.stroj.zavri();
+        self.meri_pohyb = false;
+        self.zmereny_pohyb = None;
+        self.plan_dronu = PlanDronu::default();
         self.otevreny = None;
         self.odeslano = None;
         self.asist.navrh = None;
@@ -524,14 +551,19 @@ impl Aplikace {
                 self.importuje = true;
                 self.stroj.importuj(c);
             }
-            Dalsi::DokoncitImport(p, zbytek) => self.otevri_projekt(
-                *p,
-                None,
-                Bok {
-                    zbytek,
-                    ..Default::default()
-                },
-            ),
+            Dalsi::DokoncitImport(p, zbytek, dron) => {
+                self.otevri_projekt(
+                    *p,
+                    None,
+                    Bok {
+                        zbytek,
+                        ..Default::default()
+                    },
+                );
+                if dron {
+                    self.zmer_pohyb(jadro::RezimStabilizace::Zamknout);
+                }
+            }
             Dalsi::Restart => self.restart = true,
             Dalsi::Ukazka => {
                 let ctx = self.ctx.clone();
@@ -694,6 +726,9 @@ impl Aplikace {
             smaz_rozpracovany(&self.prostredi, &o.rozpracovana);
         }
         self.stroj.zavri();
+        self.meri_pohyb = false;
+        self.zmereny_pohyb = None;
+        self.plan_dronu = PlanDronu::default();
         self.odeslano = None;
     }
     fn zapis(&mut self) {
@@ -805,7 +840,101 @@ impl Aplikace {
         self.otisk_behu = self.projekt().map(|p| (Self::otisk(p), Bok::vynechane(p)));
         self.stroj.deflickeruj();
     }
+    pub(crate) fn plan_dronu(&self) -> Option<&jadro::Plan> {
+        self.plan_dronu.plan.as_ref()
+    }
+
+    fn obnov_plan_dronu(&mut self) {
+        let Some(o) = &self.otevreny else { return };
+        let p = &o.p;
+        let k = &mut self.plan_dronu;
+        let snimky = (
+            p.snimky.len(),
+            p.snimky
+                .iter()
+                .find(|s| !s.vynechan)
+                .map(|s| (s.hlavni().meta.sirka, s.hlavni().meta.vyska)),
+        );
+        if k.stabilizace != p.stabilizace
+            || k.geometrie != p.geometrie
+            || k.strihy != p.deflicker.strihy
+            || k.snimky != snimky
+        {
+            *k = PlanDronu {
+                stabilizace: p.stabilizace.clone(),
+                geometrie: p.geometrie.clone(),
+                strihy: p.deflicker.strihy.clone(),
+                snimky,
+                plan: p.plan_stabilizace(),
+            };
+        }
+    }
+
+    pub(crate) fn lze_zmerit_pohyb(&self) -> bool {
+        self.n() > 0
+            && !self.meri_pohyb
+            && self.uloha(Uloha::Stabilizace).is_none()
+            && self.uloha(Uloha::Export).is_none()
+    }
+
+    pub(crate) fn zmer_pohyb(&mut self, rezim: jadro::RezimStabilizace) {
+        if !self.lze_zmerit_pohyb() {
+            return;
+        }
+        if self.projekt().is_some_and(|p| p.stabilizace.is_none()) {
+            self.uprav(|p| {
+                p.stabilizace = Some(jadro::Stabilizace {
+                    rezim,
+                    ..Default::default()
+                })
+            });
+        }
+        self.asist.ukaz_navrh = false;
+        self.synchronizuj();
+        self.meri_pohyb = true;
+        self.stroj.zmer_pohyb();
+    }
+
+    fn ukonci_mereni_pohybu(&mut self) {
+        if std::mem::take(&mut self.meri_pohyb)
+            && self
+                .projekt()
+                .and_then(|p| p.stabilizace.as_ref())
+                .is_some_and(|s| s.mereni.is_none())
+        {
+            self.uprav(|p| p.stabilizace = None);
+        }
+    }
+
+    fn uloz_zmereny_pohyb(&mut self) {
+        if self.ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        let Some(m) = self.zmereny_pohyb.take() else {
+            return;
+        };
+        self.meri_pohyb = false;
+        if m.pozy.len() != self.n() || !self.projekt().is_some_and(|p| p.stabilizace.is_some()) {
+            return;
+        }
+        self.uzavri_tah();
+        self.uprav(|p| {
+            if let Some(s) = &mut p.stabilizace {
+                if s.zkresleni_auto {
+                    s.zkresleni = m.zkresleni;
+                }
+                s.mereni = Some(m);
+            }
+        });
+        self.uzavri_tah();
+        self.hlaska(jadro::t!(
+            "Záběr z dronu je vyrovnaný.",
+            "Drone footage stabilized."
+        ));
+    }
+
     fn udalosti(&mut self) {
+        let skoncilo_mereni = self.meri_pohyb && self.uloha(Uloha::Stabilizace).is_none();
         for u in self.stroj.udalosti() {
             match u {
                 Udalost::Importovano(i) => {
@@ -819,7 +948,11 @@ impl Aplikace {
                         self.dialog = Some(Dialog::novy_import(i));
                     }
                 }
-                Udalost::Stabilizace(_) => {}
+                Udalost::Stabilizace(m) => {
+                    if self.meri_pohyb {
+                        self.zmereny_pohyb = Some(m);
+                    }
+                }
                 Udalost::Deflicker {
                     korekce,
                     rms,
@@ -860,6 +993,9 @@ impl Aplikace {
                 }
                 Udalost::Upozorneni(s) => self.chyba(s),
                 Udalost::Zruseno(u) => {
+                    if u == Uloha::Stabilizace {
+                        self.ukonci_mereni_pohybu();
+                    }
                     self.importuje &= u != Uloha::Import;
                     self.hlaska(match u {
                         Uloha::Import => jadro::t!("Import je zrušený.", "Import canceled."),
@@ -882,10 +1018,21 @@ impl Aplikace {
                     });
                 }
                 Udalost::Chyba { uloha, text } => {
+                    if uloha == Uloha::Stabilizace {
+                        self.ukonci_mereni_pohybu();
+                    }
                     self.importuje &= uloha != Uloha::Import;
                     self.chyba(text);
                 }
             }
+        }
+        // Při změně skupin stroj může zahodit úlohu i její událost.
+        if skoncilo_mereni && self.meri_pohyb && self.zmereny_pohyb.is_none() {
+            self.ukonci_mereni_pohybu();
+            self.hlaska(jadro::t!(
+                "Měření pohybu je zrušené.",
+                "Motion measurement was canceled."
+            ));
         }
         if let Err(e) = self.prevez_zapis(false) {
             self.chyba(jadro::tf!(
@@ -1921,6 +2068,8 @@ impl eframe::App for Aplikace {
             return;
         }
         self.udalosti();
+        self.uloz_zmereny_pohyb();
+        self.obnov_plan_dronu();
         self.asistent_logika();
         self.aktualizuj();
         self.zavirani();
@@ -2008,6 +2157,9 @@ impl eframe::App for Aplikace {
                         .hline(r.x_range(), r.top() + 0.5, Stroke::new(1., LINKA));
                 });
             self.synchronizuj();
+            if self.pohled.nastroj == crate::panely::Nastroj::Skvrny {
+                self.obnov_plan_dronu();
+            }
             plocha = ui.available_rect_before_wrap();
             egui::CentralPanel::no_frame()
                 .frame(ramec(PLATNO))

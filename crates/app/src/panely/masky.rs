@@ -424,32 +424,44 @@ struct Platno<'a> {
     g: &'a Geometrie,
     rozmer: Vec2,
     obraz: Rect,
+    zobrazeni: Option<jadro::Zobrazeni>,
 }
 impl Platno<'_> {
     fn pomer(&self) -> Vec2 {
         self.rozmer / self.rozmer.max_elem()
     }
     fn zdroj(&self, b: Pos2) -> Vec2 {
-        na_zdroj(
+        let rozmer = self.rozmer.into();
+        let bod = na_zdroj(
             self.g,
-            self.rozmer.into(),
+            rozmer,
             ((b - self.obraz.min) / self.obraz.size()).into(),
-        )
-        .into()
+        );
+        self.zobrazeni
+            .map_or(bod, |z| z.na_podil(rozmer, bod))
+            .into()
     }
     fn bod(&self, b: Vec2) -> Pos2 {
-        self.obraz.min
-            + Vec2::from(ze_zdroje(self.g, self.rozmer.into(), b.into())) * self.obraz.size()
+        let rozmer = self.rozmer.into();
+        let bod = self
+            .zobrazeni
+            .map_or(b.into(), |z| z.z_podilu(rozmer, b.into()));
+        self.obraz.min + Vec2::from(ze_zdroje(self.g, rozmer, bod)) * self.obraz.size()
     }
-    fn meritko(&self) -> f32 {
-        self.bod(Vec2::ZERO).distance(self.bod(Vec2::X)) / self.pomer().x
+    fn meritko(&self, b: Vec2) -> f32 {
+        if self.zobrazeni.is_some() {
+            let krok = Vec2::X * (0.001 / self.pomer().x);
+            self.bod(b - krok).distance(self.bod(b + krok)) / 0.002
+        } else {
+            self.bod(Vec2::ZERO).distance(self.bod(Vec2::X)) / self.pomer().x
+        }
     }
 }
 
 const POLOMER: f32 = 0.008;
 fn nova_skvrna(pl: &Platno, mys: Pos2) -> Skvrna {
     // Zdroj má zůstat viditelný i po otočení a ořezu.
-    let r = POLOMER * pl.meritko();
+    let r = POLOMER * pl.meritko(pl.zdroj(mys));
     let osa = if pl.obraz.width() >= pl.obraz.height() {
         Vec2::X
     } else {
@@ -562,7 +574,7 @@ fn uchyty(platno: &Platno, tvar: Tvar, p: Option<&Painter>) -> Vec<Bod> {
         Tvar::Elipsa {
             polomery: [a, b], ..
         } => {
-            let otoceni = x * (a + 28. / platno.meritko());
+            let otoceni = x * (a + 28. / platno.meritko(Vec2::ZERO));
             pridej(Uchyt::Polomer(0), x * a);
             pridej(Uchyt::Polomer(1), y * b);
             pridej(Uchyt::Otoceni, otoceni);
@@ -611,7 +623,19 @@ impl Aplikace {
                 rozmer = rozmer.yx();
             }
         }
-        Some(Platno { g, rozmer, obraz })
+        let zobrazeni = if self.pohled.nastroj == Nastroj::Skvrny {
+            self.plan_dronu()
+                .and_then(|p| p.zobrazeni.get(self.pohled.snimek))
+                .copied()
+        } else {
+            None
+        };
+        Some(Platno {
+            g,
+            rozmer,
+            obraz,
+            zobrazeni,
+        })
     }
 
     fn body_nastroje(&self, pl: &Platno, p: Option<&Painter>) -> Vec<Bod> {
@@ -626,12 +650,10 @@ impl Aplikace {
                 .map_or_else(Vec::new, |m| uchyty(pl, m.tvar, p)),
             Nastroj::Skvrny => {
                 let mut body = vec![];
-                let meritko = pl.meritko();
                 for (i, s) in projekt.skvrny.iter().enumerate() {
                     let vybrana = self.nahled.skvrna == Some(i);
                     let cil = pl.bod(s.cil.into());
                     let zdroj = pl.bod(s.zdroj.into());
-                    let r = s.polomer * meritko;
                     if vybrana && let Some(p) = p {
                         cara(p, vec![cil, zdroj], 1.);
                     }
@@ -639,6 +661,8 @@ impl Aplikace {
                         if je_zdroj && !vybrana {
                             continue;
                         }
+                        let podil = if je_zdroj { s.zdroj } else { s.cil };
+                        let r = s.polomer * pl.meritko(podil.into());
                         body.push(Bod {
                             typ: Uchyt::Skvrna(i, je_zdroj),
                             poloha,
@@ -801,6 +825,7 @@ mod testy {
         for c in 0..4 {
             g.ctvrtky = c;
             let pl = Platno {
+                zobrazeni: None,
                 g: &g,
                 rozmer: rozmer.into(),
                 obraz: Rect::from_min_size(egui::pos2(-344., -70.), vec2(1120., 930.)),
@@ -815,6 +840,7 @@ mod testy {
         for pomer in [vec2(1., 0.6), vec2(0.4, 1.)] {
             for cil in [Vec2::ZERO, Vec2::ONE, Vec2::X, Vec2::Y] {
                 let pl = Platno {
+                    zobrazeni: None,
                     g: &Geometrie::default(),
                     rozmer: pomer * 1000.,
                     obraz: Rect::from_min_size(Pos2::ZERO, pomer * 1000.),
@@ -829,6 +855,7 @@ mod testy {
     #[test]
     fn uchyty_a_tazeni_v_meritku_delsi_strany() {
         let pl = Platno {
+            zobrazeni: None,
             g: &Geometrie::default(),
             rozmer: vec2(600., 300.),
             obraz: Rect::from_min_size(Pos2::ZERO, vec2(600., 300.)),

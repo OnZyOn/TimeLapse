@@ -669,6 +669,7 @@ impl Aplikace {
         }
         self.sekce_masek(ui, &mut u);
         self.sekce_skvrn(ui);
+        self.sekce_dronu(ui);
         let mut orez = false;
         let mut otaceni = None;
         if sekce_s_id(
@@ -1183,6 +1184,17 @@ pub(super) fn sekce_s_id(
     upraveno: bool,
     obsah: impl FnOnce(&mut Ui),
 ) -> bool {
+    sekce_se_stavem(ui, klic, nazev, otevrena, (upraveno, upraveno), obsah)
+}
+
+pub(super) fn sekce_se_stavem(
+    ui: &mut Ui,
+    klic: &str,
+    nazev: &str,
+    otevrena: bool,
+    (aktivni, lze_vynulovat): (bool, bool),
+    obsah: impl FnOnce(&mut Ui),
+) -> bool {
     let id = ui.make_persistent_id(("sekce", klic));
     let mut ot = ui.data_mut(|d| *d.get_temp_mut_or(id, otevrena));
     let (r, o) = ui.allocate_exact_size(vec2(ui.available_width(), 36.), Sense::click());
@@ -1192,7 +1204,7 @@ pub(super) fn sekce_s_id(
         Stroke::new(1., LINKA),
     );
     let mut vynulovat = false;
-    if upraveno {
+    if lze_vynulovat {
         let k = Rect::from_center_size(pos2(r.right() - 8., r.center().y), Vec2::splat(RADEK));
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(k));
         vynulovat = IkonaTl::nova(
@@ -1226,7 +1238,7 @@ pub(super) fn sekce_s_id(
         tucne(13.),
         TEXT,
     );
-    if upraveno {
+    if aktivni {
         p.circle_filled(pos2(t.right() + 9., r.center().y + 0.5), 2.5, MODRA_SVETLA);
     }
     ramecek_vyberu(ui, &o, r, 4);
@@ -1319,7 +1331,7 @@ fn vypln(o: &Response, zaklad: Color32, nad: Color32, stisk: Color32) -> Color32
     }
 }
 
-fn posuvnik_s_popisem(
+pub(super) fn posuvnik_s_popisem(
     ui: &mut Ui,
     klic: &str,
     nazev: &str,

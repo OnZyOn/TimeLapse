@@ -11,11 +11,37 @@ use eframe::egui::{self, Align2, CornerRadius, Rect, Sense, Ui, Vec2, pos2, vec2
 use jadro::*;
 use stroj::{Import, Uloha};
 
+pub fn je_dron(meta: &jadro::Metadata) -> bool {
+    [&meta.fotoaparat, &meta.objektiv].into_iter().any(|text| {
+        let text = text.to_ascii_lowercase();
+        [
+            "dji",
+            "l1d-20c",
+            "l2d-20c",
+            "l3d-100c",
+            "hasselblad l",
+            "mavic",
+            "autel",
+            "xt7",
+            "anafi",
+            "skydio",
+            "hg02",
+        ]
+        .iter()
+        .any(|znak| text.contains(znak))
+            || text
+                .as_bytes()
+                .windows(3)
+                .any(|s| s.starts_with(b"fc") && s[2].is_ascii_digit())
+    })
+}
+
 pub enum Dialog {
     Import {
         import: Box<Import>,
         delka: usize,
         jen_stred: bool,
+        dron: bool,
     },
     Nastaveni,
     Ucty,
@@ -36,10 +62,12 @@ pub enum Dialog {
 impl Dialog {
     pub fn novy_import(i: Import) -> Self {
         let delka = i.serie.as_ref().map_or(1, |s| s.delka);
+        let dron = i.fotky.iter().any(|f| je_dron(&f.meta));
         Self::Import {
             import: Box::new(i),
             delka,
             jen_stred: false,
+            dron,
         }
     }
     /// Zda jde dialog zavřít klávesou Esc nebo klepnutím vedle.
@@ -130,7 +158,8 @@ impl Aplikace {
                 import,
                 delka,
                 jen_stred,
-            } => self.dialog_importu(ui, import, delka, jen_stred),
+                dron,
+            } => self.dialog_importu(ui, import, delka, jen_stred, dron),
             Dialog::Nastaveni => self.dialog_nastaveni(ui),
             Dialog::Ucty => self.dialog_uctu(ui),
             Dialog::Aktualizace => self.dialog_aktualizace(ui),
@@ -560,6 +589,11 @@ impl Aplikace {
     }
 
     pub fn potvrd_import(&mut self, i: Import, delka: usize, jen_stred: bool) {
+        let dron = i.fotky.iter().any(|f| je_dron(&f.meta));
+        self.potvrd_import_s_dronem(i, delka, jen_stred, dron);
+    }
+
+    fn potvrd_import_s_dronem(&mut self, i: Import, delka: usize, jen_stred: bool, dron: bool) {
         let (mut p, zbytek) = i.projekt(delka);
         for s in &mut p.snimky {
             s.jen_reference = jen_stred && delka > 1;
@@ -571,7 +605,7 @@ impl Aplikace {
             ));
             return;
         }
-        self.prejdi(Dalsi::DokoncitImport(Box::new(p), zbytek));
+        self.prejdi(Dalsi::DokoncitImport(Box::new(p), zbytek, dron));
     }
 
     fn dialog_importu(
@@ -580,6 +614,7 @@ impl Aplikace {
         i: &mut Import,
         delka: &mut usize,
         jen_stred: &mut bool,
+        dron: &mut bool,
     ) -> Co {
         let n = i.fotky.len();
         titulek(
@@ -770,6 +805,15 @@ impl Aplikace {
                     }
                 });
         }
+        ui.add_space(8.);
+        zaskrtnuti(ui, dron, t!("Záběr z dronu", "Drone footage"));
+        odstavec(
+            ui,
+            t!(
+                "Po importu se změří pohyb kamery a záběr se vyrovná.",
+                "After import, camera motion is measured and the footage is stabilized."
+            ),
+        );
         let mut co = Co::Zustat;
         tlacitka(ui, |ui| {
             if Tl::hlavni(t!("Vytvořit projekt", "Create project"))
@@ -779,7 +823,7 @@ impl Aplikace {
                 .clicked()
                 || ui.input(|i| i.key_pressed(egui::Key::Enter)) && snimku > 0
             {
-                self.potvrd_import(i.clone(), *delka, *jen_stred);
+                self.potvrd_import_s_dronem(i.clone(), *delka, *jen_stred, *dron);
                 co = Co::Zavrit;
             }
             if tl(t!("Zrušit", "Cancel")).ukaz(ui).clicked()
