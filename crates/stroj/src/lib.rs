@@ -49,6 +49,7 @@ pub enum Uloha {
     Deflicker,
     /// Měření pohybu kamery.
     Stabilizace,
+    Dokresleni,
     Export,
 }
 #[derive(Clone, Debug)]
@@ -194,11 +195,63 @@ fn zam<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 struct Stav {
     v: Option<Verze>,
     generace: u64,
+    uceni_pozastaveno: bool,
     bezi: HashMap<Uloha, (Arc<AtomicBool>, Prubeh)>,
     udalosti: Vec<Udalost>,
 }
 impl Stav {
+    fn zastav_uceni(&mut self, rucne: bool) {
+        if let Some((stop, _)) = self.bezi.get(&Uloha::Dokresleni) {
+            self.uceni_pozastaveno |= rucne;
+            stop.store(true, Relaxed);
+        }
+    }
+
+    fn nove_mereni(&mut self) {
+        self.uceni_pozastaveno = false;
+        self.zastav_uceni(false);
+        self.udalosti.retain(|e| {
+            !matches!(
+                e,
+                Udalost::Stabilizace(_)
+                    | Udalost::Zruseno(Uloha::Stabilizace)
+                    | Udalost::Chyba {
+                        uloha: Uloha::Stabilizace,
+                        ..
+                    }
+            )
+        });
+    }
+
+    fn oznam(&mut self, udalost: Udalost) {
+        if matches!(
+            udalost,
+            Udalost::Chyba {
+                uloha: Uloha::Dokresleni,
+                ..
+            }
+        ) {
+            self.uceni_pozastaveno = true;
+        }
+        self.udalosti.push(udalost);
+    }
+
     fn zrus_stabilizaci(&mut self, p: &Projekt) {
+        let dokresleni = |p: &Projekt| p.stabilizace.as_ref().is_some_and(|s| s.dokresleni);
+        if self
+            .v
+            .as_ref()
+            .is_some_and(|v| dokresleni(&v.p) != dokresleni(p))
+        {
+            self.uceni_pozastaveno = false;
+        }
+        if !p
+            .stabilizace
+            .as_ref()
+            .is_some_and(|s| s.zapnuto && s.dokresleni)
+        {
+            self.zastav_uceni(false);
+        }
         if self
             .v
             .as_ref()
@@ -206,11 +259,7 @@ impl Stav {
         {
             return;
         }
-        if let Some((stop, prubeh)) = self.bezi.get(&Uloha::Stabilizace) {
-            // Výběr snímků mění měření pohybu, naučený záběr zůstává.
-            if prubeh.popis == uloha_stabilizace::popis_uceni() {
-                return;
-            }
+        if let Some((stop, _)) = self.bezi.get(&Uloha::Stabilizace) {
             stop.store(true, Relaxed);
         }
         for u in &mut self.udalosti {
@@ -323,8 +372,12 @@ impl Stroj {
             .map(|b| b.1.clone())
             .collect()
     }
-    pub fn zrus(&self, _u: Uloha) {
-        self.stop(_u)
+    pub fn zrus(&self, u: Uloha) {
+        if u == Uloha::Dokresleni {
+            zam(&self.0.stav).zastav_uceni(true);
+        } else {
+            self.stop(u)
+        }
     }
     pub fn stav(&self, _i: usize) -> StavSnimku {
         self.verze()
@@ -473,6 +526,7 @@ impl Stroj {
                         }))
             })
             .collect();
+        s.uceni_pozastaveno = false;
         s.generace += 1;
         for (_, (b, _)) in s.bezi.drain() {
             b.store(true, Relaxed)
@@ -512,17 +566,7 @@ impl Stroj {
                 .retain(|e| !matches!(e, Udalost::Zruseno(Uloha::Deflicker)));
         }
         if u == Uloha::Stabilizace {
-            s.udalosti.retain(|e| {
-                !matches!(
-                    e,
-                    Udalost::Stabilizace(_)
-                        | Udalost::Zruseno(Uloha::Stabilizace)
-                        | Udalost::Chyba {
-                            uloha: Uloha::Stabilizace,
-                            ..
-                        }
-                )
-            });
+            s.nove_mereni();
         }
         let stop = Arc::new(AtomicBool::new(false));
         if let Some((b, _)) = s.bezi.insert(
@@ -563,8 +607,11 @@ impl Stroj {
             let _dohled = dohled;
             let r = hlidej(|| {
                 pr.over()?;
-                let _cinnost = matches!(u, Uloha::Export | Uloha::Deflicker | Uloha::Stabilizace)
-                    .then(apple::zacni_cinnost);
+                let _cinnost = matches!(
+                    u,
+                    Uloha::Export | Uloha::Deflicker | Uloha::Stabilizace | Uloha::Dokresleni
+                )
+                .then(apple::zacni_cinnost);
                 f(&pr)
             });
             pr.konec(r)
@@ -632,7 +679,7 @@ impl Prace {
                     text: e.to_string(),
                 },
             };
-            s.udalosti.push(udalost)
+            s.oznam(udalost)
         })
     }
 }

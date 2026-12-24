@@ -346,12 +346,15 @@ impl Video {
     }
 
     pub fn dokonci(self) -> Vysledek<()> {
-        self.dokonci_se_stop(&AtomicBool::new(false))
+        self.dokonci_se_stop(&AtomicBool::new(false), &mut false)
+            .map(|_| ())
     }
-    pub fn dokonci_se_stop(self, stop: &AtomicBool) -> Vysledek<()> {
+    pub fn dokonci_se_stop(self, stop: &AtomicBool, zachovano: &mut bool) -> Vysledek<bool> {
+        *zachovano = false;
         vysledek(unsafe {
             tl_dokonci(self.stav.as_ptr(), std::ptr::from_ref(stop).cast(), zruseno)
         })
+        .map(|()| false)
     }
 }
 

@@ -367,16 +367,20 @@ impl Plan {
         let mut zbyva = [u64::MAX; 4];
         let mut celkem = 0;
         while ven.len() < max && celkem < n {
-            let mut nej = (false, 0.);
-            let mut volba = None;
-            for &(j, m, maska, zaloha, vaha) in &nabidky {
-                let nove = maska
+            let prinos = |maska: &[u64; 4]| {
+                maska
                     .iter()
                     .zip(zbyva)
                     .map(|(a, b)| (a & b).count_ones() as usize)
-                    .sum::<usize>();
+                    .sum::<usize>()
+            };
+            let maximum = nabidky.iter().map(|n| prinos(&n.2)).max().unwrap_or(0);
+            let mut nej = (false, 0.);
+            let mut volba = None;
+            for &(j, m, maska, zaloha, vaha) in &nabidky {
+                let nove = prinos(&maska);
                 let skore = (!zaloha, nove as f32 * vaha);
-                if nove > 0 && skore > nej {
+                if nove > 0 && 4 * nove >= maximum && skore > nej {
                     nej = skore;
                     volba = Some((j, m, maska, nove));
                 }

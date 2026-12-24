@@ -271,18 +271,54 @@ fn vydani_na_exfat() {
     assert_eq!(fs::read(kam.join("1.jpg")).unwrap(), b"foto");
 }
 
-fn misto(c: &Path, n: usize, w: u32, h: u32, f: Format) -> Vysledek<()> {
+fn dokonci_video(
+    tmp: tempfile::TempDir,
+    dokonci: impl FnOnce(&mut bool) -> Vysledek<bool>,
+) -> Vysledek<(tempfile::TempDir, bool)> {
+    let mut zachovano = false;
+    match dokonci(&mut zachovano) {
+        Ok(bez_optimalizace) => Ok((tmp, bez_optimalizace)),
+        Err(e) => {
+            if zachovano {
+                let _ = tmp.keep();
+            }
+            Err(e)
+        }
+    }
+}
+
+#[test]
+fn video_po_chybe_presunu_zustane() {
+    let slozka = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(slozka.path()).unwrap();
+    let cesta = tmp.path().join("hotove.mp4");
+    fs::write(&cesta, b"hotovo").unwrap();
+    let e = dokonci_video(tmp, |zachovano| {
+        *zachovano = true;
+        Err(cesta.display().to_string().into())
+    })
+    .unwrap_err();
+    assert!(e.to_string().contains(&cesta.display().to_string()));
+    assert_eq!(fs::read(cesta).unwrap(), b"hotovo");
+}
+
+fn misto(c: &Path, n: usize, w: u32, h: u32, nastaveni: &NastaveniExportu) -> Vysledek<()> {
     if let Some(volno) = crate::mezipamet::volne_misto(c) {
         let volno = volno as f64;
         let odhad = n as f64
             * w as f64
             * h as f64
-            * match f {
+            * match nastaveni.format {
                 Format::Tiff16 => 8.,
                 Format::Jpg => 1.,
                 Format::ProRes422Hq => 0.45,
                 _ => 0.12,
             };
+        let odhad = if cfg!(windows) && nastaveni.datovy_tok(w, h) != 0 {
+            2. * odhad
+        } else {
+            odhad
+        };
         if volno < odhad {
             return Err(jadro::tf!(
                 "Na disku není dost místa. Odhad je {:.1} GB.",
@@ -497,8 +533,11 @@ fn sitove_video() {
     )
     .unwrap();
     film.pridej(&vec![[32768; 4]; (w * h) as usize]).unwrap();
-    film.dokonci_se_stop(&std::sync::atomic::AtomicBool::new(false))
-        .unwrap();
+    assert!(
+        !film
+            .dokonci_se_stop(&std::sync::atomic::AtomicBool::new(false), &mut false)
+            .unwrap()
+    );
     let data = fs::read(c).unwrap();
     let mut zbytek = data.as_slice();
     while zbytek.len() >= 8 {
@@ -875,7 +914,7 @@ impl Prace {
             (w, h)
         };
         let zvetseny = Mutex::new(Vec::new());
-        misto(slozka, pocet, w, h, n.format)?;
+        misto(slozka, pocet, w, h, &n)?;
         let tmp = tempfile::Builder::new()
             .prefix(PREDPONA)
             .rand_bytes(16)
@@ -1101,9 +1140,11 @@ impl Prace {
             pocet,
             jadro::t!("Dokončení exportu", "Finishing export"),
         );
-        if let Some(f) = film.into_inner().unwrap() {
-            f.dokonci_se_stop(&self.stop)?
-        }
+        let (tmp, bez_optimalizace) = if let Some(f) = film.into_inner().unwrap() {
+            dokonci_video(tmp, |zachovano| f.dokonci_se_stop(&self.stop, zachovano))?
+        } else {
+            (tmp, false)
+        };
         self.over()?;
         over_zdroje_po_exportu(
             &nahrady,
@@ -1121,6 +1162,17 @@ impl Prace {
             vydat_snimek(p, zbytek, &c, &cil)?;
         } else {
             dokonci_vydani(tmp, &c, &cil)?;
+        }
+        if bez_optimalizace {
+            self.zmen(|s| {
+                s.udalosti.push(Udalost::Upozorneni(
+                    jadro::t!(
+                        "Video se nepodařilo upravit pro rychlé spuštění na webu, jinak je v pořádku.",
+                        "The video could not be optimized for quick web playback, but is otherwise fine."
+                    )
+                    .into(),
+                ))
+            });
         }
         Ok(Udalost::Exportovano(cil, nahrady))
     }

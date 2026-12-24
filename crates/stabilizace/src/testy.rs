@@ -804,7 +804,7 @@ fn pohyb_data() {
             eprintln!("POSE {sada} {:?}", p);
         }
         if sada.starts_with("stativ-") {
-            assert!(posun < 1.5, "{sada}: {posun} px");
+            assert!(posun < 0.2, "{sada}: {posun} px");
         }
     }
 }
@@ -862,4 +862,75 @@ fn chveni_pod_mraky() {
 #[test]
 fn let_pod_mraky() {
     dve_vrstvy(|t| 0.75 * t, 6)
+}
+
+fn pas_u_okraje(pocet: usize) -> Vec<parovani::Par> {
+    (10..26)
+        .map(|i| {
+            let mut p = vazba(i, i - 10, 12.);
+            p.druha = Some(Poza::default());
+            p.body = (0..192)
+                .map(|bunka| {
+                    let a = [
+                        (bunka % 16) as f64 * 0.1 - 0.75,
+                        (bunka / 16) as f64 * 0.1 - 0.55,
+                    ];
+                    let b = if bunka >= 192 - pocet {
+                        a
+                    } else {
+                        zobraz(&p.poza.matice(0.), a)
+                    };
+                    parovani::Shoda {
+                        a,
+                        b,
+                        bunka,
+                        vaha: 1.,
+                    }
+                })
+                .collect();
+            p
+        })
+        .collect()
+}
+
+#[test]
+fn kapota_a_stativ() {
+    for kapota in [true, false] {
+        let mut pary = pas_u_okraje(64);
+        if !kapota {
+            // Na dlouhých hranách se z mraků zachová jen několik shod.
+            for p in &mut pary {
+                p.body.retain(|b| b.bunka >= 112);
+            }
+        }
+        parovani::pevne_body(&mut pary, 0., &|| Ok(())).unwrap();
+        parovani::vyber_pohyb(&mut pary, 0., &|| Ok(())).unwrap();
+        for p in pary {
+            let x = if kapota { 12. } else { 0. };
+            assert!((p.poza.x / PX - x).abs() < 0.01);
+            assert!(p.body.iter().all(|b| (b.bunka < 128) == kapota));
+        }
+    }
+}
+
+#[test]
+fn malo_pevnych_bunek_nebo_neuplne_odhady() {
+    for malo in [true, false] {
+        let mut pary = pas_u_okraje(64);
+        // Mimo pevnou oblast není dost podpory pro druhou souvislou scénu.
+        for p in &mut pary {
+            p.body.retain(|b| b.bunka >= 80);
+        }
+        if malo {
+            for p in &mut pary {
+                p.body.retain(|b| b.bunka < 128 || b.bunka % 16 < 9);
+            }
+        } else {
+            for p in &mut pary[..3] {
+                p.body.retain(|b| b.bunka < 128);
+            }
+        }
+        parovani::pevne_body(&mut pary, 0., &|| Ok(())).unwrap();
+        assert!(pary.iter().all(|p| p.druha.is_some()));
+    }
 }

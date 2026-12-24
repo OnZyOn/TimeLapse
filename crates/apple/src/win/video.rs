@@ -370,7 +370,7 @@ fn kodovani(e: windows::core::Error, deset: bool) -> Chyba {
     )
     .into()
 }
-type Odpoved = Vysledek<Option<Docasny>>;
+type Odpoved = Vysledek<Option<(Docasny, bool)>>;
 fn pracuj(
     c: &Path,
     v: Volby,
@@ -414,37 +414,35 @@ fn pracuj(
                 if v.sit {
                     prepis.store(true, Ordering::Release);
                     let mut novy = None;
-                    let mut input = io::BufReader::new(fs::File::open(&tmp.cesta)?);
-                    let vysledek = crate::mp4::fast_start(
-                        &mut input,
-                        || {
-                            let (guard, file) =
-                                Docasny::vytvor(c).map_err(|e| io::Error::other(e.to_string()))?;
-                            novy = Some(guard);
-                            Ok(io::BufWriter::new(file))
-                        },
-                        || {
-                            if rx.try_recv() == Err(mpsc::TryRecvError::Disconnected) {
-                                return Err(io::Error::new(
-                                    io::ErrorKind::Interrupted,
-                                    "MP4 rewrite cancelled",
-                                ));
-                            }
-                            Ok(())
-                        },
-                    );
-                    drop(input);
-                    if let Err(e) = vysledek {
-                        if e.kind() == io::ErrorKind::Interrupted {
-                            return Err(Chyba::Zruseno);
-                        }
-                        return Err(e.into());
-                    }
-                    if let Some(novy) = novy {
-                        return Ok(Some(novy));
-                    }
+                    let mut zruseno = false;
+                    let vysledek = fs::File::open(&tmp.cesta).and_then(|file| {
+                        crate::mp4::fast_start(
+                            &mut io::BufReader::new(file),
+                            || {
+                                let (guard, file) = Docasny::vytvor(c)
+                                    .map_err(|e| io::Error::other(e.to_string()))?;
+                                novy = Some(guard);
+                                Ok(io::BufWriter::new(file))
+                            },
+                            || {
+                                zruseno = rx.try_recv() == Err(mpsc::TryRecvError::Disconnected);
+                                if zruseno {
+                                    return Err(io::Error::new(
+                                        io::ErrorKind::Interrupted,
+                                        "MP4 rewrite cancelled",
+                                    ));
+                                }
+                                Ok(())
+                            },
+                        )
+                    });
+                    return match vysledek {
+                        Err(_) if zruseno => Err(Chyba::Zruseno),
+                        Err(_) => Ok(Some((tmp, true))),
+                        Ok(_) => Ok(Some((novy.unwrap_or(tmp), false))),
+                    };
                 }
-                return Ok(Some(tmp));
+                return Ok(Some((tmp, false)));
             }
             Ok(Some(data)) => {
                 if let Err(e) = zapis(m, &z, i, &data, n, v.fps) {
@@ -601,13 +599,16 @@ impl Video {
         Ok(())
     }
     pub fn dokonci(self) -> Vysledek<()> {
-        self.dokonci_se_stop(&AtomicBool::new(false))
+        self.dokonci_se_stop(&AtomicBool::new(false), &mut false)
+            .map(|_| ())
     }
-    pub fn dokonci_se_stop(mut self, stop: &AtomicBool) -> Vysledek<()> {
+    /// Vrací příznak selhání optimalizace. Při chybě přesunu označí zachované video.
+    pub fn dokonci_se_stop(mut self, stop: &AtomicBool, zachovano: &mut bool) -> Vysledek<bool> {
+        *zachovano = false;
         if stop.load(Ordering::Relaxed) {
             return Err(Chyba::Zruseno);
         }
-        let mut tmp = self.posli(None, stop)?.ok_or(Chyba::Zruseno)?;
+        let (mut tmp, bez_optimalizace) = self.posli(None, stop)?.ok_or(Chyba::Zruseno)?;
         if stop.load(Ordering::Relaxed) {
             return Err(Chyba::Zruseno);
         }
@@ -616,11 +617,9 @@ impl Video {
             let kam = dlouha_cesta(&self.cil)?;
             unsafe { MoveFileW(PCWSTR(od.as_ptr()), PCWSTR(kam.as_ptr())) }.map_err(chyba)
         };
-        presun().map_err(|e| {
-            if self.v.sit {
-                return e;
-            }
+        presun().map(|()| bez_optimalizace).map_err(|e| {
             tmp.smazat = false;
+            *zachovano = true;
             jadro::tf!(
                 "Přejmenování videa selhalo ({e}). Hotové video zůstalo v {}.",
                 "Could not rename the video ({e}). The finished video was kept at {}.",
@@ -860,7 +859,7 @@ mod testy {
         drop(v);
         let mut v = novy()?;
         v.pridej(&snimek)?;
-        assert!(v.dokonci_se_stop(&stop).is_err());
+        assert!(v.dokonci_se_stop(&stop, &mut false).is_err());
         assert_eq!(fs::read_dir(d.path())?.count(), 0);
         let mut v = novy()?;
         v.pridej(&snimek)?;

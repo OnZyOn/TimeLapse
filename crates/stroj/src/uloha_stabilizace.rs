@@ -134,7 +134,6 @@ fn dron_zmenseni_prumeruje_plochu() {
 use ::dokresleni::Sit;
 #[derive(Default)]
 pub(super) struct Model {
-    pokus: AtomicBool,
     sit: std::sync::OnceLock<Sit>,
     zamek: Mutex<()>,
 }
@@ -173,34 +172,33 @@ impl Verze {
 }
 impl Stroj {
     pub fn stav_dokresleni(&self) -> StavDokresleni {
-        let Some(v) = self.verze().filter(|v| v.potreba.get() == Some(&true)) else {
+        let stav = zam(&self.0.stav);
+        let Some(v) = stav.v.as_ref().filter(|v| v.potreba.get() == Some(&true)) else {
             return StavDokresleni::NeniTreba;
         };
         if v.sit.get().is_some() {
             return StavDokresleni::Pripraveno;
         }
-        self.prubeh()
-            .into_iter()
-            .find(|p| p.popis == popis_uceni())
-            .map_or_else(
-                || {
-                    if v.sit.pokus.load(Relaxed) {
-                        StavDokresleni::Pozastaveno
-                    } else {
-                        StavDokresleni::Chybi
-                    }
-                },
-                StavDokresleni::Uceni,
-            )
+        if let Some((_, q)) = stav.bezi.get(&Uloha::Dokresleni) {
+            return StavDokresleni::Uceni(q.clone());
+        }
+        if let Some((_, q)) = stav.bezi.get(&Uloha::Export)
+            && q.popis == popis_uceni()
+        {
+            return StavDokresleni::Uceni(q.clone());
+        }
+        if stav.uceni_pozastaveno {
+            StavDokresleni::Pozastaveno
+        } else {
+            StavDokresleni::Chybi
+        }
     }
-    /// Zrušení přes zrus(Uloha::Stabilizace). Dokončení probudí rozhraní.
+    /// Zrušení přes zrus(Uloha::Dokresleni). Dokončení probudí rozhraní.
     pub fn nauc_dokresleni(&self) {
         if matches!(self.stav_dokresleni(), StavDokresleni::Chybi)
             && !zam(&self.0.stav).bezi.contains_key(&Uloha::Stabilizace)
-            && let Some(v) = self.verze()
-            && !v.sit.pokus.swap(true, Relaxed)
         {
-            self.spust_volitelne(Uloha::Stabilizace, |u| {
+            self.spust_volitelne(Uloha::Dokresleni, |u| {
                 u.zajisti_sit()?;
                 Ok(None)
             })
@@ -286,5 +284,42 @@ impl Prace {
         }
         self.s.nastav_sit(v, sit);
         Ok(())
+    }
+}
+
+#[test]
+fn dokresleni_uprednostni_dostatecne_pokryti() {
+    let fotky = (0..5)
+        .map(|i| Fotka {
+            cesta: format!("{i}.jpg").into(),
+            meta: jadro::Metadata {
+                sirka: 4000,
+                vyska: 3000,
+                iso: Some(100.),
+                zaverka: Some(if i < 2 { 0.01 } else { 0.001 }),
+                ..Default::default()
+            },
+        })
+        .collect();
+    let mut p = Projekt::novy("Okraje", jadro::seskup(fotky, 1).0);
+    for (x, stejna) in [(0.078, false), (0.03, true)] {
+        p.stabilizace = Some(jadro::Stabilizace {
+            max_priblizeni: 1.,
+            mereni: Some(jadro::MereniPohybu {
+                pozy: [0.08, x, -0.08, -0.08, -0.08]
+                    .map(|x| jadro::Poza {
+                        x,
+                        ..Default::default()
+                    })
+                    .to_vec(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let plan = p.plan_stabilizace().unwrap();
+        let (volba, _) = plan.vyber(0, 1, &[]);
+        let podil = plan.vyber(0, 1, &[2, 3, 4]).1;
+        assert!(podil > 0. && (podil >= 0.25) == stejna, "{podil}");
+        assert_eq!(volba[0].0 == 1, stejna);
     }
 }

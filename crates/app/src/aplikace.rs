@@ -1058,6 +1058,7 @@ impl Aplikace {
                     }
                     self.importuje &= u != Uloha::Import;
                     self.hlaska(match u {
+                        Uloha::Dokresleni => continue,
                         Uloha::Import => jadro::t!("Import je zrušený.", "Import canceled."),
                         Uloha::Nahledy => jadro::t!(
                             "Příprava náhledů je zrušená.",
@@ -1935,13 +1936,14 @@ impl Aplikace {
             o
         };
         // Úlohy s vlastním panelem se ukazují i tady, aby je bylo vidět z každého kroku.
-        let prubeh = self.stroj.prubeh();
+        let mut prubeh = self.stroj.prubeh();
+        prubeh.sort_by_key(|q| q.uloha != Uloha::Dokresleni);
         for q in prubeh.iter().take(2) {
             let nazev = match q.uloha {
                 Uloha::Import => jadro::t!("Čtení fotografií", "Reading photos"),
                 Uloha::Nahledy => jadro::t!("Příprava náhledů", "Generating previews"),
                 Uloha::Deflicker => jadro::t!("Odstranění blikání", "Removing flicker"),
-                Uloha::Stabilizace if self.meri_pohyb.is_none() => &q.popis,
+                Uloha::Dokresleni => jadro::t!("Učení pro dokreslení", "Learning to fill edges"),
                 Uloha::Stabilizace => jadro::t!("Měření pohybu", "Measuring motion"),
                 Uloha::Export => "Export",
             };
@@ -1966,6 +1968,11 @@ impl Aplikace {
                 ),
                 TEXT2,
             );
+            if q.uloha == Uloha::Dokresleni
+                && u.small_button(jadro::t!("Zrušit", "Cancel")).clicked()
+            {
+                self.stroj.zrus(q.uloha);
+            }
             u.add_space(12.);
         }
         if prubeh.is_empty() {

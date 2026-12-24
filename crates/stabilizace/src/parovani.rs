@@ -349,24 +349,71 @@ pub fn pevne_body(pary: &mut [Par], k: f64, over: &impl Fn() -> Vysledek<()>) ->
         radky[i / 16] |= v;
         sloupce[i % 16] |= v;
     }
-    if radky.into_iter().filter(|&v| v).count() < 4
-        || sloupce.into_iter().filter(|&v| v).count() < 6
+    let pocet = pevne.iter().filter(|&&v| v).count();
+    let vyska = radky.iter().filter(|&&v| v).count();
+    let sirka = sloupce.iter().filter(|&&v| v).count();
+    // Kapota či zábradlí tvoří souvislý pás podél kraje. Mimo něj musí
+    // jiný pohyb vysvětlit většinu buněk i po dlouhé prodlevě.
+    let pas = |linie: &[bool], n: usize| {
+        n * 2 <= linie.len()
+            && (linie[..n].iter().all(|&b| b) || linie[linie.len() - n..].iter().all(|&b| b))
+    };
+    let mut vyber = pevne;
+    if navraty * 4 >= 3 * dlouhe
+        && pocet * 2 >= sirka * vyska
+        && ((sirka >= 15 && pas(&radky, vyska)) || (vyska >= 11 && pas(&sloupce, sirka)))
     {
+        let mut scena = 0;
+        for p in pary.iter().filter(|p| p.i - p.j >= 10) {
+            over()?;
+            let body: Vec<_> = p
+                .body
+                .iter()
+                .filter(|b| !pevne[b.bunka])
+                .map(|b| b.oprav(k))
+                .collect();
+            if let Some(q) = p.odhad(&body) {
+                let mut shoda = [false; 192];
+                let m = q.matice(0.);
+                let mez = p.mez().powi(2);
+                for b in body {
+                    if b.chyba(&m) < mez && b.chyba(&JEDNOTKOVA) > mez {
+                        shoda[b.bunka] = true;
+                    }
+                }
+                if 2 * shoda.iter().filter(|&&v| v).count() > 192 - pocet {
+                    scena += 1;
+                }
+            }
+        }
+        if 2 * scena > dlouhe {
+            vyber = pevne.map(|v| !v);
+        }
+    }
+    if vyber == pevne && (pocet < 40 || vyska < 4 || sirka < 6) {
         return Ok(());
     }
     // I mezi návraty měříme skutečné chvění, včetně natočení.
-    for p in pary {
+    let mut odhady = Vec::with_capacity(pary.len());
+    for p in pary.iter() {
         over()?;
         let body: Vec<_> = p
             .body
             .iter()
-            .filter(|b| pevne[b.bunka])
+            .filter(|b| vyber[b.bunka])
             .map(|b| b.oprav(k))
             .collect();
-        if let Some(q) = p.odhad(&body) {
+        odhady.push(p.odhad(&body));
+    }
+    // Nezaměňovat vrstvy uprostřed záběru, když pevné body často chybějí.
+    if odhady.iter().filter(|q| q.is_none()).count() * 20 > pary.len() {
+        return Ok(());
+    }
+    for (p, odhad) in pary.iter_mut().zip(odhady) {
+        if let Some(q) = odhad {
             p.poza = q;
             p.druha = None;
-            p.body.retain(|b| pevne[b.bunka]);
+            p.body.retain(|b| vyber[b.bunka]);
         }
     }
     Ok(())

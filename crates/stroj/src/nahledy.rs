@@ -1141,6 +1141,39 @@ fn dron_plan_a_zruseni_mereni() {
             },
         ),
     );
+    let uceni = Arc::new(AtomicBool::new(false));
+    let mut prubeh = stav.bezi[&Uloha::Stabilizace].1.clone();
+    prubeh.uloha = Uloha::Dokresleni;
+    stav.bezi.insert(Uloha::Dokresleni, (uceni.clone(), prubeh));
+    for vypnout in [
+        (|s: &mut jadro::Stabilizace| s.zapnuto = false) as fn(&mut jadro::Stabilizace),
+        |s| s.dokresleni = false,
+    ] {
+        let mut novy = (*stav.v.as_ref().unwrap().p).clone();
+        vypnout(novy.stabilizace.as_mut().unwrap());
+        uceni.store(false, Relaxed);
+        stav.zrus_stabilizaci(&novy);
+        assert!(uceni.load(Relaxed));
+        stav.oznam(Udalost::Zruseno(Uloha::Dokresleni));
+        assert!(!stav.uceni_pozastaveno);
+    }
+    stav.zastav_uceni(true);
+    stav.oznam(Udalost::Zruseno(Uloha::Dokresleni));
+    stav.zrus_stabilizaci(&p);
+    assert!(stav.uceni_pozastaveno);
+    let mut vypnuto = p.clone();
+    vypnuto.stabilizace.as_mut().unwrap().dokresleni = false;
+    stav.zrus_stabilizaci(&vypnuto);
+    assert!(!stav.uceni_pozastaveno);
+    stav.zastav_uceni(true);
+    uceni.store(false, Relaxed);
+    stav.nove_mereni();
+    assert!(uceni.load(Relaxed) && !stav.uceni_pozastaveno);
+    stav.oznam(Udalost::Chyba {
+        uloha: Uloha::Dokresleni,
+        text: "Chyba".into(),
+    });
+    assert!(stav.uceni_pozastaveno);
     stav.zrus_stabilizaci(&p);
     assert!(!stop.load(Relaxed));
     for uprav in [
