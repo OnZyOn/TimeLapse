@@ -372,17 +372,26 @@ fn vystup(x:vec2u)->vec3f{
     let k=min(y/max(0.000001,y-dno(b)),(1.-y)/max(0.000001,vrchol(b)-y));
     return saturate(mix(b,vec3f(y),v*(1.-saturate(k))));
 }
+fn roh(bod:vec2u,semeno:u32)->f32{
+    var h=bod.x*1597334677u+bod.y*3812015801u+semeno*747796405u;
+    h=(h^(h>>16u))*2246822519u;
+    h=(h^(h>>13u))*3266489917u;
+    return f32(h^(h>>16u))/4294967296.-0.5;
+}
+fn sum_zrna(x:vec2f,semeno:u32)->f32{
+    let b=vec2u(x);
+    let t=smoothstep(vec2f(0.),vec2f(1.),fract(x));
+    return mix(mix(roh(b,semeno),roh(b+vec2u(1,0),semeno),t.x),
+               mix(roh(b+vec2u(0,1),semeno),roh(b+vec2u(1,1),semeno),t.x),t.y);
+}
 fn srgb(x:vec2u)->vec4f{
     let a=vystup(x);
     var b=select(12.92*a,1.055*pow(a,vec3f(1./2.4))-0.055,a>vec3f(0.0031308));
     if p[19].w>0. {
         let velikost=p[1].w*(0.00045+p[20].w*0.00004);
-        let bod=vec2u((vec2f(x)+0.5)/velikost);
+        let bod=(vec2f(x)+0.5)/velikost;
         let semeno=u32(p[21].z)+(u32(p[21].w)<<16u);
-        var h=bod.x*1597334677u+bod.y*3812015801u+semeno*747796405u;
-        h=(h^(h>>16u))*2246822519u;
-        h=(h^(h>>13u))*3266489917u;
-        let sum=f32(h^(h>>16u))/4294967296.-0.5;
+        let sum=1.2*(sum_zrna(bod,semeno)+0.5*sum_zrna(bod*2.,semeno+1u));
         let l=jas(b);
         b+=sum*p[19].w*l*(1.-l)*0.65;
     }

@@ -72,6 +72,7 @@ func umi(_ druh: UInt32, _ w: UInt32, _ h: UInt32) -> Bool {
             codecType: druh == 0 ? kCMVideoCodecType_H264 : druh == 1 ? kCMVideoCodecType_HEVC : kCMVideoCodecType_AppleProRes422HQ,
             encoderSpecification: nil, imageBufferAttributes: nil, compressedDataAllocator: nil,
             outputCallback: nil, refcon: nil, compressionSessionOut: &relace)
+        if stav == kVTAllocationFailedErr { return false }
         var vysledek = false
         if stav == noErr, let relace {
             defer { VTCompressionSessionInvalidate(relace) }
@@ -80,8 +81,15 @@ func umi(_ druh: UInt32, _ w: UInt32, _ h: UInt32) -> Bool {
                 || (VTSessionSetProperty(relace, key: kVTCompressionPropertyKey_ProfileLevel, value: profil) == noErr
                     && VTSessionSetProperty(relace, key: kVTCompressionPropertyKey_AllowFrameReordering,
                                             value: kCFBooleanFalse) == noErr)
-            if pripraveno && VTCompressionSessionPrepareToEncodeFrames(relace) == noErr {
-                vysledek = druh == 2 || zkusebniSnimek(relace, druh, w, h)
+            let priprava = pripraveno ? VTCompressionSessionPrepareToEncodeFrames(relace) : nil
+            if priprava == kVTAllocationFailedErr { return false }
+            if priprava == noErr {
+                if druh == 2 && UInt64(w) * UInt64(h) <= 40_000_000 {
+                    vysledek = true
+                } else {
+                    guard let uspech = zkusebniSnimek(relace, druh, w, h) else { return false }
+                    vysledek = uspech
+                }
             }
         }
         podpora[klic] = vysledek
@@ -91,26 +99,27 @@ func umi(_ druh: UInt32, _ w: UInt32, _ h: UInt32) -> Bool {
 
 private final class Zkouska: @unchecked Sendable {
     private let zamek = NSLock()
-    private var hotovo = false
+    private var hotovo: Bool? = false
 
-    func uloz(_ vysledek: Bool) {
+    func uloz(_ vysledek: Bool?) {
         zamek.lock()
         hotovo = vysledek
         zamek.unlock()
     }
 
-    func uspech() -> Bool {
+    func uspech() -> Bool? {
         zamek.lock()
         defer { zamek.unlock() }
         return hotovo
     }
 }
 
-private func zkusebniSnimek(_ relace: VTCompressionSession, _ druh: UInt32, _ w: UInt32, _ h: UInt32) -> Bool {
+// Nedostatek paměti (nil) není trvalá vlastnost kodéru.
+private func zkusebniSnimek(_ relace: VTCompressionSession, _ druh: UInt32, _ w: UInt32, _ h: UInt32) -> Bool? {
     var pamet: CVPixelBuffer?
     let volby = [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Int]()] as CFDictionary
     guard CVPixelBufferCreate(nil, Int(w), Int(h), formatPixelu(druh), volby, &pamet) == kCVReturnSuccess,
-          let pamet, CVPixelBufferLockBaseAddress(pamet, []) == kCVReturnSuccess else { return false }
+          let pamet, CVPixelBufferLockBaseAddress(pamet, []) == kCVReturnSuccess else { return nil }
     for i in 0..<CVPixelBufferGetPlaneCount(pamet) {
         if let zaklad = CVPixelBufferGetBaseAddressOfPlane(pamet, i) {
             memset(zaklad, 0, CVPixelBufferGetHeightOfPlane(pamet, i) * CVPixelBufferGetBytesPerRowOfPlane(pamet, i))
@@ -120,11 +129,14 @@ private func zkusebniSnimek(_ relace: VTCompressionSession, _ druh: UInt32, _ w:
     let zkouska = Zkouska()
     let stav = VTCompressionSessionEncodeFrame(relace, imageBuffer: pamet, presentationTimeStamp: .zero,
         duration: CMTime(value: 1, timescale: 30), frameProperties: nil, infoFlagsOut: nil) { stav, vlajky, vzorek in
+        if stav == kVTAllocationFailedErr { zkouska.uloz(nil); return }
         guard stav == noErr, !vlajky.contains(.frameDropped), let vzorek else { return }
         zkouska.uloz(CMSampleBufferGetTotalSampleSize(vzorek) > 0)
     }
-    return stav == noErr && VTCompressionSessionCompleteFrames(relace, untilPresentationTimeStamp: .invalid) == noErr
-        && zkouska.uspech()
+    guard stav == noErr else { return stav == kVTAllocationFailedErr ? nil : false }
+    let konec = VTCompressionSessionCompleteFrames(relace, untilPresentationTimeStamp: .invalid)
+    guard konec != kVTAllocationFailedErr, let uspech = zkouska.uspech() else { return nil }
+    return konec == noErr && uspech
 }
 
 // Převod přes lineární světlo do přenosové funkce Rec.709 odpovídá značkám videa.
@@ -263,7 +275,20 @@ private final class ZapisVidea {
         guard zapisovac.status == .writing else { throw selhani() }
         guard let fond = adapter.pixelBufferPool else { throw selhani() }
         var pamet: CVPixelBuffer?
-        guard CVPixelBufferPoolCreatePixelBuffer(nil, fond, &pamet) == kCVReturnSuccess, let pamet else {
+        var stav: CVReturn
+        if w * h > 40_000_000 {
+            let volby = [kCVPixelBufferPoolAllocationThresholdKey as String: 3] as CFDictionary
+            while true {
+                stav = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(nil, fond, volby, &pamet)
+                if stav != kCVReturnWouldExceedAllocationThreshold { break }
+                guard zapisovac.status == .writing else { throw selhani() }
+                try overCekani(mez, zruseno)
+                Thread.sleep(forTimeInterval: 0.005)
+            }
+        } else {
+            stav = CVPixelBufferPoolCreatePixelBuffer(nil, fond, &pamet)
+        }
+        guard stav == kCVReturnSuccess, let pamet else {
             throw Zprava(t("Nelze vyhradit paměť pro video snímek.", "Couldn’t allocate memory for the video frame."))
         }
         try vypln(pamet, rgba, druh != 0, druh == 2 ? 1 : 2, w, h)

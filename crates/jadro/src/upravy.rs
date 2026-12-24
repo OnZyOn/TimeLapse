@@ -334,6 +334,12 @@ pub fn prolni(klice: &BTreeMap<usize, Upravy>, snimek: usize) -> Upravy {
         k.odstin = y.atan2(x).to_degrees().rem_euclid(360.);
         k.jas = kola.prolni(|k| k.jas);
     }
+    u.masky = masky_klice(klice, snimek);
+    u.omez();
+    u
+}
+
+fn masky_klice(klice: &BTreeMap<usize, Upravy>, snimek: usize) -> Vec<Maska> {
     let mut masky = masky_snimku(klice, snimek);
     if masky.len() > MASEK
         || masky
@@ -343,8 +349,8 @@ pub fn prolni(klice: &BTreeMap<usize, Upravy>, snimek: usize) -> Upravy {
     {
         masky.sort_by(|a, b| b.vaha.total_cmp(&a.vaha));
     }
-    u.masky = masky
-        .into_iter()
+    let mut vysledek: Vec<Maska> = masky
+        .iter()
         .map(|m| Maska {
             id: m.id,
             tvar: m.tvar,
@@ -355,14 +361,56 @@ pub fn prolni(klice: &BTreeMap<usize, Upravy>, snimek: usize) -> Upravy {
             upravy: m.upravy,
         })
         .collect();
-    u.omez();
-    u
+    for (i, m) in masky.iter().enumerate() {
+        if vysledek.len() >= MASEK {
+            break;
+        }
+        let cast = |v: f32| v > 0. && v < 1.;
+        let pocet = (1 + usize::from(cast(m.obratit))) * (1 + usize::from(cast(m.jas_vaha)));
+        if pocet == 1 || vysledek.len() + pocet - 1 > MASEK {
+            continue;
+        }
+        // Obě prolnutí se násobí. Původní ID zůstane zaokrouhlené variantě.
+        let zaklad = vysledek[i];
+        let mut id = zaklad.id;
+        for (obratit, o) in [(false, 1. - m.obratit), (true, m.obratit)] {
+            for (jas, j) in [(None, 1. - m.jas_vaha), (Some(m.jas), m.jas_vaha)] {
+                if o == 0. || j == 0. {
+                    continue;
+                }
+                let sila = zaklad.sila * o * j;
+                if obratit == zaklad.obratit && jas.is_some() == zaklad.jas.is_some() {
+                    vysledek[i].sila = sila;
+                    continue;
+                }
+                loop {
+                    id = id.wrapping_add(1);
+                    if !vysledek.iter().any(|n| n.id == id)
+                        && !klice.values().any(|u| u.masky.iter().any(|n| n.id == id))
+                    {
+                        break;
+                    }
+                }
+                vysledek.push(Maska {
+                    id,
+                    sila,
+                    obratit,
+                    jas,
+                    ..zaklad
+                });
+            }
+        }
+    }
+    vysledek
 }
 
 pub(crate) fn omez_bod(b: &mut [f32; 2]) {
     *b = b.map(|v| mez(v, -1., 2., 0.5));
 }
-pub(crate) fn polomer(v: f32) -> f32 {
+pub(crate) fn polomer_skvrny(v: f32) -> f32 {
+    mez(v, 0.001, 0.05, 0.008)
+}
+fn polomer(v: f32) -> f32 {
     mez(v, 0.005, 2., 0.1)
 }
 fn uhlovy_zbytek(v: f32) -> f32 {
@@ -685,6 +733,7 @@ mod tests {
     }
     #[test]
     fn pokrocile_meze() {
+        assert_eq!(polomer_skvrny(f32::NAN), 0.008);
         let mut u = exp(0.);
         u.detail.zrno = f32::NAN;
         u.krivky_rgb.0[0][1] = 2.;
@@ -730,6 +779,47 @@ mod tests {
         assert!((prolni(&k, 5).tonovani.kola[0].sytost - 50.).abs() < 0.001);
         assert_eq!(prolni(&k, 10), k[&10]);
     }
+    #[test]
+    fn vlozeni_klice_s_maskou() {
+        for (obratit, jas, pocet) in [(true, false, 2), (false, true, 2), (true, true, 4)] {
+            let mut a = exp(0.);
+            a.masky = vec![maska(1), maska(2)];
+            a.masky[0].sila = 80.;
+            a.masky[0].upravy.expozice = 1.5;
+            let mut b = a.clone();
+            b.masky[0].obratit = obratit;
+            b.masky[0].jas = jas.then_some(RozsahJasu {
+                od: 0.2,
+                do_: 0.8,
+                mekkost: 0.1,
+            });
+            let mut k = BTreeMap::from([(0, a), (10, b)]);
+            let prispevek = |m: &MaskaSnimku| {
+                m.vaha * (0.2 + 0.6 * m.obratit) * (1. - 0.7 * m.jas_vaha) * m.upravy.expozice
+            };
+            let pred = prispevek(&masky_snimku(&k, 3)[0]);
+            let u = prolni(&k, 3);
+            assert_eq!(u.masky.len(), pocet + 1);
+            assert_eq!(u.masky[0].id, 1);
+            assert_eq!(u, prolni(&k, 3));
+            k.insert(3, u);
+            let po = masky_snimku(&k, 3).iter().map(prispevek).sum::<f32>();
+            assert!((pred - po).abs() < 0.000001);
+            assert_eq!(prolni(&k, 10), k[&10]);
+        }
+    }
+
+    #[test]
+    fn plne_masky_zaokrouhli() {
+        let mut a = exp(0.);
+        a.masky = (0..MASEK as u32).map(maska).collect();
+        let mut b = a.clone();
+        b.masky[0].obratit = true;
+        let k = BTreeMap::from([(0, a), (10, b)]);
+        assert_eq!(prolni(&k, 3).masky, k[&0].masky);
+        assert_eq!(prolni(&k, 7).masky, k[&10].masky);
+    }
+
     #[test]
     fn elipsa_a_detail() {
         let mut a = exp(0.);
