@@ -53,8 +53,13 @@ Start-Sleep 3; Snimek '1-import'
 [Windows.Forms.SendKeys]::SendWait('^e'); Start-Sleep 8; Snimek '3-export'
 $o = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
 Klik ($o.Right - 170) ($o.Bottom - 55)
-Start-Sleep 25; Snimek '4-hotovo'
-$video = Get-ChildItem ([Environment]::GetFolderPath('MyVideos')) -Filter *.mp4 -ErrorAction SilentlyContinue
+$start = Get-Date
+do {
+    Start-Sleep 2
+    $video = Get-ChildItem ([Environment]::GetFolderPath('MyVideos')) -Filter Zku*.mp4 -ErrorAction SilentlyContinue
+} until ($video -or ((Get-Date) - $start).TotalSeconds -gt 180)
+"Export trval {0:0} s, jader {1}." -f ((Get-Date) - $start).TotalSeconds, $env:NUMBER_OF_PROCESSORS
+Start-Sleep 3; Snimek '4-hotovo'
 $video | Copy-Item -Destination $ven
 $a.Refresh(); $zije = !$a.HasExited
 Stop-Process -Id $a.Id -ErrorAction SilentlyContinue; Start-Sleep 2
