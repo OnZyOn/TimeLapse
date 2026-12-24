@@ -271,29 +271,30 @@ fn main() {
             _ => panic!("DOKRESLIT=0|1"),
         };
     }
-    let plan = p.plan_stabilizace().expect(jadro::t!(
-        "Chybí plán stabilizace.",
-        "The stabilization plan is missing."
-    ));
-    println!(
-        "{}",
-        jadro::tf!(
-            "Přiblížení {:.4}×, síla {:.1} %",
-            "Zoom {:.4}×, strength {:.1} %",
-            plan.priblizeni,
-            plan.sila
-        )
-    );
-    let n = plan.zobrazeni.len() as f32;
-    let okraje = plan.okraje.iter().filter(|o| **o != [0.; 4]).count() as f32;
-    let pokryti: f32 = (0..plan.zobrazeni.len()).map(|i| plan.pokryti(i)).sum();
-    println!(
-        "Snímky s okrajem {:.2} %, průměrné pokrytí {:.2} %",
-        100. * okraje / n,
-        100. * pokryti / n
-    );
+    let plan = p.plan_stabilizace();
+    if let Some(plan) = &plan {
+        println!(
+            "{}",
+            jadro::tf!(
+                "Přiblížení {:.4}×, síla {:.1} %",
+                "Zoom {:.4}×, strength {:.1} %",
+                plan.priblizeni,
+                plan.sila
+            )
+        );
+        let n = p.snimky.len() as f32;
+        let okraje = plan.okraje.iter().filter(|o| **o != [0.; 4]).count() as f32;
+        let pokryti: f32 = (0..plan.zobrazeni.len()).map(|i| plan.pokryti(i)).sum();
+        println!(
+            "Snímky s okrajem {:.2} %, průměrné pokrytí {:.2} %",
+            100. * okraje / n,
+            100. * pokryti / n
+        );
+    } else {
+        println!("Vyrovnání vypnuto, záběr ho nepotřebuje.");
+    }
     if let Some(kam) = std::env::var_os("DATA") {
-        data(&p, &plan, Path::new(&kam));
+        data(&p, plan.as_ref().unwrap(), Path::new(&kam));
         return;
     }
     if let Some(cil) = video {
@@ -315,7 +316,7 @@ fn main() {
     cekej(&s, Uloha::Export, |u| matches!(u, Udalost::Exportovano(..)));
     println!(
         "Export {:.1} ms/snímek",
-        start.elapsed().as_secs_f32() * 1000. / n
+        start.elapsed().as_secs_f32() * 1000. / p.snimky.len() as f32
     );
     s.importuj(vec![ven]);
     let Udalost::Importovano(import) =

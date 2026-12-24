@@ -90,6 +90,9 @@ impl Strana {
             [u, v]
         }
     }
+    fn hranice(self, j: usize) -> i32 {
+        (j as i32 * self.delka + self.kroku as i32 / 2) / self.kroku as i32
+    }
     fn poloha(self, u: i32) -> f32 {
         (u as f32 + 0.5) * self.kroku as f32 / self.delka as f32
     }
@@ -307,39 +310,202 @@ impl Usek {
         prvni
     }
 }
+#[derive(Clone, Copy, Default)]
+struct Sev {
+    stred: f32,
+    polomer: f32,
+}
+impl Sev {
+    fn vaha(self, x: f32) -> f32 {
+        if self.polomer == 0. {
+            return 0.;
+        }
+        let t = (0.5 + (self.stred - x) / (2. * self.polomer)).clamp(0., 1.);
+        // Široký přechod rozložíme rovnoměrněji, aby se změna
+        // nekoncentrovala v prostředním sloupci.
+        let podil = 0.7 * prechod((self.polomer - 3.) / 6.);
+        podil * t + (1. - podil) * prechod(t)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Rozdil {
+    barva: f32,
+    prvni: f32,
+    druhy: f32,
+}
+impl Rozdil {
+    fn novy(a: Barva, b: Barva) -> Self {
+        let meritko = 1. / (0.01 + jas(a).abs() + jas(b).abs());
+        Self {
+            barva: (0..3).map(|i| (a[i] - b[i]).abs()).sum::<f32>() * meritko / 3.,
+            prvni: jas(a),
+            druhy: jas(b),
+        }
+    }
+}
+
+// Řádky podél švu, sloupce kolmo k němu. U spoje dvou zdrojů
+// preferujeme střed překryvu, u fotografie její kraj.
+fn cesta(
+    delka: usize,
+    n: usize,
+    kraj: bool,
+    vzorky: impl Fn(usize, usize) -> Option<(Barva, Barva)> + Sync,
+) -> Vec<Sev> {
+    let pole: Vec<_> = (0..delka * n)
+        .into_par_iter()
+        .map(|i| vzorky(i / n, i % n).map(|(a, b)| Rozdil::novy(a, b)))
+        .collect();
+    let stred = (n - 1) as f32 * 0.5;
+    let min = stred.min(3.);
+    let max = stred.min((n as f32 * 0.355).clamp(5., 30.));
+    let mut ceny = vec![2.; pole.len()];
+    let mut sirky = Vec::with_capacity(delka);
+    let mut limity = Vec::with_capacity(delka);
+    for (u, radek) in pole.chunks_exact(n).enumerate() {
+        let mut chyba = 0.;
+        let mut hrana = 0f32;
+        for (x, &bod) in radek.iter().enumerate() {
+            let Some(a) = bod else { continue };
+            let i = u * n + x;
+            let mut g = 0.;
+            for b in [
+                radek[x.saturating_sub(1)],
+                pole[if u == 0 { i } else { i - n }],
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let da = a.prvni - b.prvni;
+                let db = a.druhy - b.druhy;
+                let meritko =
+                    1. / (0.02 + a.prvni.abs() + a.druhy.abs() + b.prvni.abs() + b.druhy.abs());
+                g += 2. * (da - db).abs() * meritko;
+                hrana = hrana.max(da.abs().max(db.abs()) * meritko);
+            }
+            let posun = if kraj {
+                x as f32
+            } else {
+                (x as f32 - stred).abs()
+            };
+            ceny[i] = a.barva + 0.6 * g + 0.006 * posun / n as f32;
+            chyba += a.barva.min(0.2);
+        }
+        let pohyb = prechod((chyba / n as f32 - 0.012) / 0.055);
+        // Vysoký kontrast omezí šířku i po vyhlazení, jinak by se
+        // izolovaný obrys uprostřed pohybu zobrazil dvakrát.
+        let limit = min + (max - min) * (1. - prechod((hrana - 0.09) / 0.12));
+        limity.push(limit);
+        sirky.push(min + (limit - min) * pohyb);
+    }
+    // Vyhladíme šířku, aby na vlnách nekolísala bod od bodu.
+    let mut sev: Vec<_> = (0..delka)
+        .map(|u| {
+            let okoli = &sirky[u.saturating_sub(5)..(u + 6).min(delka)];
+            Sev {
+                stred: 0.,
+                polomer: (okoli.iter().sum::<f32>() / okoli.len() as f32).min(limity[u]),
+            }
+        })
+        .collect();
+    let mut pred = vec![0.; n];
+    let mut ted = vec![0.; n];
+    let mut zpet = vec![0i8; pole.len()];
+    let mez = if kraj {
+        (n as f32 - 2.).max(0.)
+    } else {
+        2. * stred
+    };
+    for (u, s) in sev.iter().enumerate() {
+        // Celé prolnutí musí ležet v pásmu. U malých fotek necháme
+        // na vnitřní straně rezervu pro zaokrouhlení.
+        let r = s.polomer;
+        let konec = mez.max(2. * r);
+        for (x, cena) in ted.iter_mut().enumerate() {
+            let i = u * n + x;
+            let mut j = x;
+            for k in [x.saturating_sub(1), (x + 1).min(n - 1)] {
+                if pred[k] < pred[j] {
+                    j = k;
+                }
+            }
+            zpet[i] = (j as isize - x as isize) as i8;
+            *cena = if (x as f32) >= r.floor() && (x as f32) <= (konec - r).ceil() {
+                pred[j] + ceny[i]
+            } else {
+                f32::INFINITY
+            };
+        }
+        std::mem::swap(&mut pred, &mut ted);
+    }
+    let mut x = pred
+        .iter()
+        .enumerate()
+        .min_by(|a, b| a.1.total_cmp(b.1))
+        .unwrap()
+        .0;
+    for u in (0..delka).rev() {
+        let r = sev[u].polomer;
+        let konec = mez.max(2. * r);
+        sev[u].stred = (x as f32).clamp(r, (konec - r).max(r));
+        x = x.wrapping_add_signed(zpet[u * n + x] as isize);
+    }
+    sev
+}
+
 struct Pas {
     str: Strana,
     useky: Vec<Usek>,
-    navazuje: Vec<bool>,
+    sev: Vec<Sev>,
+    spoje: Vec<Vec<Sev>>,
+    pasmo: i32,
 }
 impl Pas {
-    fn barva(&self, zdroje: &[Soused], p: [f64; 2], u: i32) -> Option<Vzorek> {
+    fn spoje(&self, zdroje: &[Soused], m: Mrizka, k: f64) -> Vec<Vec<Sev>> {
+        let str = self.str;
+        (1..str.kroku)
+            .into_par_iter()
+            .map(|j| {
+                let hranice = str.hranice(j);
+                cesta(
+                    (self.pasmo + str.sirka + 1) as usize,
+                    self.pasmo as usize,
+                    false,
+                    |i, x| {
+                        let u = hranice + x as i32 - self.pasmo / 2;
+                        let [x, y] = str.xy(u, i as i32 - self.pasmo);
+                        let p = m.bod(x, y, k);
+                        Some((
+                            self.useky[j - 1].barva(zdroje, p)?.0,
+                            self.useky[j].barva(zdroje, p)?.0,
+                        ))
+                    },
+                )
+            })
+            .collect()
+    }
+    fn barva(&self, zdroje: &[Soused], p: [f64; 2], u: i32, d: i32) -> Option<Vzorek> {
         let f = self
             .str
             .poloha(u)
             .clamp(0., self.useky.len() as f32 - 0.001);
-        let i = f as usize;
-        let a = self.useky[i].barva(zdroje, p);
-        let sirka = (8. * self.str.kroku as f32 / self.str.delka as f32).min(0.2);
-        let od = f.fract();
-        let (j, t) = if od < sirka && i > 0 {
-            (i - 1, od)
-        } else if od > 1. - sirka && i + 1 < self.useky.len() {
-            (i + 1, 1. - od)
-        } else {
-            return a;
-        };
-        prolnout(a, self.useky[j].barva(zdroje, p), 0.5 * (1. - t / sirka))
-    }
-    fn sev(&self, zdroje: &[Soused], p: [f64; 2], u: i32, a: Barva, t: f32) -> Barva {
-        // Zisk už je vyrovnaný v úseku. Rozdíl na hraně může být pohyb
-        // ve scéně (např. vlna), proto ho nepřenášíme do vnitřku snímku.
-        if self.navazuje[u as usize]
-            && let Some((b, _)) = self.barva(zdroje, p, u)
-        {
-            return mezi(a, b, t);
+        let j = f.round() as usize;
+        if j > 0 && j < self.useky.len() {
+            let hranice = self.str.hranice(j);
+            let x = u - hranice + self.pasmo / 2;
+            if (0..self.pasmo).contains(&x) {
+                let spoj = &self.spoje[j - 1];
+                let t =
+                    spoj[(d + self.pasmo).clamp(0, spoj.len() as i32 - 1) as usize].vaha(x as f32);
+                return prolnout(
+                    self.useky[j].barva(zdroje, p),
+                    self.useky[j - 1].barva(zdroje, p),
+                    t,
+                );
+            }
         }
-        a
+        self.useky[f as usize].barva(zdroje, p)
     }
 }
 
@@ -391,7 +557,7 @@ pub fn dopln(
     let (w, h) = (cil.sirka as i32, cil.vyska as i32);
     let (sirka, vyska) = (cil.sirka + vlevo + vpravo, cil.vyska + nahore + dole);
     let kratka = w.min(h);
-    let pasmo = 6.min((kratka / 3).max(1));
+    let pasmo = ((kratka * 15 / 1000).max(12)).min((kratka / 3).max(1));
     let mut pasy = Vec::new();
     for (osa, s) in [vlevo, nahore, vpravo, dole].into_iter().enumerate() {
         if s == 0 || kratka == 0 {
@@ -409,20 +575,56 @@ pub fn dopln(
         let mut pas = Pas {
             str,
             useky,
-            navazuje: vec![],
+            sev: vec![],
+            spoje: vec![],
+            pasmo,
         };
         if !zdroje.is_empty() {
-            pas.navazuje = (0..delka)
-                .into_par_iter()
+            pas.spoje = pas.spoje(&zdroje, m, k);
+            let navazuje: Vec<_> = (0..delka)
                 .map(|u| {
                     let [x, y] = str.xy(u, 1);
-                    pas.barva(&zdroje, m.bod(x, y, k), u).is_some()
+                    pas.barva(&zdroje, m.bod(x, y, k), u, 1).is_some()
                 })
                 .collect();
+            pas.sev = cesta(delka as usize, pasmo as usize, true, |u, h| {
+                if !navazuje[u] {
+                    return None;
+                }
+                let [x, y] = str.xy(u as i32, -(h as i32));
+                let b = pas.barva(&zdroje, m.bod(x, y, k), u as i32, -(h as i32))?.0;
+                Some((cti(cil, x as u32, y as u32), b))
+            });
+            for (s, ok) in pas.sev.iter_mut().zip(navazuje) {
+                if !ok {
+                    s.polomer = 0.;
+                }
+            }
         }
         pasy.push(pas);
     }
     over()?;
+    // V rohu vedeme řádky podél úhlopříčky. Souřadnice napříč
+    // je rozdíl vzdáleností od svislé a vodorovné strany.
+    let mut rohy: [Vec<Sev>; 4] = Default::default();
+    if !zdroje.is_empty() {
+        for a in pasy.iter().filter(|p| p.str.osa % 2 == 0) {
+            for b in pasy.iter().filter(|p| p.str.osa % 2 == 1) {
+                let delka = pasmo + 1 + a.str.sirka.max(b.str.sirka);
+                rohy[a.str.osa + b.str.osa / 2] =
+                    cesta(delka as usize, pasmo as usize, false, |i, j| {
+                        let d = i as i32 - pasmo;
+                        let delta = j as i32 - pasmo / 2;
+                        let da = d + delta.min(0);
+                        let db = d - delta.max(0);
+                        let x = a.str.xy(0, da)[0];
+                        let y = b.str.xy(0, db)[1];
+                        let p = m.bod(x, y, k);
+                        Some((b.barva(&zdroje, p, x, db)?.0, a.barva(&zdroje, p, y, da)?.0))
+                    });
+            }
+        }
+    }
     let n = sirka as usize * vyska as usize;
     let mut data = vec![[f16::ZERO; 4]; n];
     let mut jistota = vec![0; n];
@@ -470,23 +672,40 @@ pub fn dopln(
                 let d = vzd[pas.str.osa];
                 let poloha = |p: &Pas| if p.str.osa.is_multiple_of(2) { y } else { x };
                 let u = poloha(pas);
-                let roh = || {
-                    pasy.iter()
-                        .find(|p| p.str.osa % 2 != pas.str.osa % 2 && d - vzd[p.str.osa] < 6)
-                        .map(|p| (p, 0.5 * prechod(1. - (d - vzd[p.str.osa]) as f32 / 6.)))
+                let jiny = pasy
+                    .iter()
+                    .find(|p| p.str.osa % 2 != pas.str.osa % 2 && d - vzd[p.str.osa] <= pasmo);
+                let mut t = 1.;
+                if d <= 0 {
+                    t = pas.sev[u as usize].vaha(-d as f32);
+                    if let Some(b) = jiny {
+                        t = t.max(b.sev[poloha(b) as usize].vaha(-vzd[b.str.osa] as f32));
+                    }
+                    if t == 0. {
+                        continue;
+                    }
+                }
+                let vz = if zdroje.is_empty() {
+                    None
+                } else {
+                    let p = m.bod(x, y, k);
+                    let vzorek = |a: &Pas| a.barva(&zdroje, p, poloha(a), vzd[a.str.osa]);
+                    if let Some(b) = jiny
+                        && d - vzd[b.str.osa] <= pasmo / 2
+                    {
+                        let (s, v) = if pas.str.osa % 2 == 0 {
+                            (pas, b)
+                        } else {
+                            (b, pas)
+                        };
+                        let delta = vzd[s.str.osa] - vzd[v.str.osa];
+                        let roh = rohy[s.str.osa + v.str.osa / 2][(pasmo + d) as usize];
+                        prolnout(vzorek(s), vzorek(v), roh.vaha((delta + pasmo / 2) as f32))
+                    } else {
+                        vzorek(pas)
+                    }
                 };
                 let barva = if d > 0 {
-                    let vz = if zdroje.is_empty() {
-                        None
-                    } else {
-                        let p = m.bod(x, y, k);
-                        let a = pas.barva(&zdroje, p, u);
-                        if let Some((jiny, t)) = roh() {
-                            prolnout(a, jiny.barva(&zdroje, p, poloha(jiny)), t)
-                        } else {
-                            a
-                        }
-                    };
                     if let Some((b, q)) = vz {
                         jist[index] =
                             (254. * q / (1. + 3. * d as f32 / kratka as f32)).clamp(1., 254.) as u8;
@@ -495,18 +714,12 @@ pub fn dopln(
                         prodluz(cil, x, y, d)
                     }
                 } else {
-                    let a = cti(cil, x as u32, y as u32);
-                    let t = prechod(1. + d as f32 / pasmo as f32);
-                    let p = m.bod(x, y, k);
-                    let sev = |str: &Pas| str.sev(&zdroje, p, poloha(str), a, t);
-                    let b = sev(pas);
-                    if let Some((jiny, t)) = roh() {
-                        mezi(b, sev(jiny), t)
-                    } else {
-                        b
-                    }
+                    let Some((b, _)) = vz else {
+                        continue;
+                    };
+                    mezi(cti(cil, x as u32, y as u32), b, t)
                 };
-                let [r, g, b] = barva.map(|v| f16::from_f32(v.clamp(-65504., 65504.)));
+                let [r, g, b] = barva.map(|v| f16::from_f32(v.clamp(0., 65504.)));
                 let alfa = if d > 0 { f16::ONE } else { rgb[index][3] };
                 rgb[index] = [r, g, b, alfa];
             }
@@ -576,6 +789,61 @@ mod testy {
         eprintln!("{zisk}× chyba {chyba} vrstvy {vrstvy} k {k}: {psnr:.2} dB");
         psnr
     }
+    #[test]
+    fn vlny() {
+        let vlna = |x: f32, y: f32, faze: f32| {
+            let a = 0.3
+                + 0.085 * (0.32 * y + 0.063 * x + faze * (y * 0.018).sin()).sin()
+                + 0.05 * (0.17 * y - 0.046 * x + faze * (y * 0.043).cos()).cos();
+            [a; 3]
+        };
+        let cil = Obraz::z_funkce(4000, 3000, |x, y| vlna(x as f32, y as f32, 0.));
+        let b = Obraz::z_funkce(4000, 3000, |x, y| vlna(x as f32 - 50., y as f32, 3.));
+        let z = Zdroj {
+            obraz: &b,
+            matice: posuv(&cil, 50., 0.),
+        };
+        let d = dopln(&cil, vlevo(), 0., &[z], || Ok(())).unwrap();
+        // Nejsilnější sloupec v celém pásmu proti 24 sloupcům na každé straně.
+        let rozdil = |x| {
+            (16..2984)
+                .map(|y| (d.obraz.rgb(x, y)[1] - d.obraz.rgb(x - 1, y)[1]).abs())
+                .sum::<f32>()
+        };
+        let okoli = (16..40).chain(85..109).map(rozdil).sum::<f32>() / 48.;
+        let pomer = (40..85).map(rozdil).fold(0., f32::max) / okoli;
+        eprintln!("Vlny: {pomer:.3}×");
+        assert!(pomer < 1.25);
+    }
+
+    #[test]
+    fn ostra_hrana() {
+        let scena = |x: i32, y: u32| [if x < (y % 24) as i32 - 8 { 0.06 } else { 0.85 }; 3];
+        let cil = Obraz::z_funkce(W, H, |x, y| scena(x as i32, y));
+        let b = Obraz::z_funkce(W, H, |x, y| scena(x as i32 - 40, y));
+        let z = Zdroj {
+            obraz: &b,
+            matice: posuv(&cil, 40., 0.),
+        };
+        let d = dopln(&cil, vlevo(), 0., &[z], || Ok(())).unwrap();
+        for y in 0..H {
+            for x in 0..60 {
+                assert_eq!(d.obraz.rgb(x, y), b.rgb(x, y));
+            }
+        }
+    }
+
+    #[test]
+    fn posunuta_hrana_zuzi_sev() {
+        let sev = cesta(32, 45, true, |u, x| {
+            let a = if u == 16 && x >= 8 { 0.95 } else { 0.1 };
+            let b = if u == 16 && x >= 11 { 0.95 } else { 0.15 };
+            Some(([a; 3], [b; 3]))
+        });
+        assert!(sev[0].polomer >= 12.);
+        assert_eq!(sev[16].polomer, 3.);
+    }
+
     #[test]
     fn posun() {
         assert!(pokus(1., 0., false, 0.) >= 38.);

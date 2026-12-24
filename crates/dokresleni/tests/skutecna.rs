@@ -264,6 +264,15 @@ fn plne() {
         let start = Instant::now();
         let mut d = dopln(&a, k, zk, &[z], || Ok(())).unwrap();
         eprintln!("{id} {k:?} {:?}", start.elapsed());
+        let mut roh = b"P6\n600 600\n255\n".to_vec();
+        for y in d.obraz.vyska - 600..d.obraz.vyska {
+            for x in 0..600 {
+                for c in &d.obraz.data[(y * d.obraz.sirka + x) as usize][..3] {
+                    roh.push((255. * lut[c.to_bits() as usize]) as u8);
+                }
+            }
+        }
+        fs::write(out.join(format!("{id}-roh.ppm")), roh).unwrap();
         for faze in ["cil", "dopln", "sit"] {
             if faze == "sit" {
                 let start = Instant::now();
@@ -276,7 +285,13 @@ fn plne() {
                 (&d.obraz, vlevo, nahore)
             };
             if faze != "cil" {
-                let sev = |s| if s > 0 { 6 } else { 0 };
+                let sev = |s| {
+                    if s > 0 {
+                        (w.min(h) * 15 / 1000).max(12)
+                    } else {
+                        0
+                    }
+                };
                 for y in sev(nahore)..h - sev(dole) {
                     let i = (y * w + sev(vlevo)) as usize;
                     let j = ((t + y) * o.sirka + l + sev(vlevo)) as usize;
