@@ -1,4 +1,6 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 use eframe::{egui, egui_wgpu};
+#[cfg(unix)]
 use std::sync::Arc;
 use timelapse::{
     aplikace::*,
@@ -12,6 +14,7 @@ fn main() -> eframe::Result {
     let k_vymene = KVymene::default();
     let k = k_vymene.clone();
     let mut wgpu = egui_wgpu::WgpuConfiguration::default();
+    #[cfg(unix)]
     if let egui_wgpu::WgpuSetup::CreateNew(s) = &mut wgpu.wgpu_setup {
         // Fotografie a mezivýsledky jsou větší než výchozí meze egui.
         s.device_descriptor = Arc::new(|a| wgpu::DeviceDescriptor {
@@ -21,16 +24,40 @@ fn main() -> eframe::Result {
         });
         s.power_preference = wgpu::PowerPreference::HighPerformance;
     }
+    #[cfg(windows)]
+    {
+        let (instance, adapter) = obraz::Motor::adapter().map_err(egui_wgpu::WgpuError::from)?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("TimeLapse"),
+            required_limits: adapter.limits(),
+            ..Default::default()
+        }))
+        .map_err(egui_wgpu::WgpuError::from)?;
+        wgpu.wgpu_setup = egui_wgpu::WgpuSetupExisting {
+            instance,
+            adapter,
+            device,
+            queue,
+        }
+        .into();
+    }
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("TimeLapse")
+        .with_inner_size([1512., 920.])
+        .with_min_inner_size([1100., 700.]);
+    #[cfg(unix)]
+    let viewport = viewport
+        .with_fullsize_content_view(true)
+        .with_titlebar_shown(false)
+        .with_title_shown(false)
+        .with_icon(egui::IconData::default());
+    #[cfg(windows)]
+    let viewport = viewport.with_icon(
+        eframe::icon_data::from_png_bytes(include_bytes!("../../../balicek/ikona.png"))
+            .unwrap_or_default(),
+    );
     let volby = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("TimeLapse")
-            .with_inner_size([1512., 920.])
-            .with_min_inner_size([1100., 700.])
-            .with_fullsize_content_view(true)
-            .with_titlebar_shown(false)
-            .with_title_shown(false)
-            // Prázdná ikona znamená, že platí ta z balíčku aplikace, ne výchozí z eframe.
-            .with_icon(egui::IconData::default()),
+        viewport,
         wgpu_options: wgpu,
         centered: true,
         ..Default::default()
@@ -41,6 +68,8 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             nabidka::vytvor(&cc.egui_ctx);
             let mut aplikace = Aplikace::nova(cc, prostredi, k);
+            #[cfg(windows)]
+            aktualizace::uklid_starou();
             let args: Vec<_> = std::env::args_os().skip(1).collect();
             if args.iter().any(|a| a == "--po-aktualizaci") {
                 aplikace.argumenty_aktualizace = Some(args);

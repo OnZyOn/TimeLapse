@@ -6,7 +6,9 @@ use crate::soubory::*;
 use crate::vzhled::*;
 use eframe::egui::{Align2, Rect, Sense, Ui, WidgetInfo, accesskit::Role, pos2, vec2};
 use jadro::*;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use stroj::Uloha;
 
 #[derive(Default)]
@@ -286,12 +288,16 @@ fn nazev_exportu(s: &str, format: Format) -> String {
     }
 }
 
+#[cfg(windows)]
+pub use crate::windows::{otevri, ukaz_ve_finderu};
+#[cfg(unix)]
 pub fn ukaz_ve_finderu(p: &Path) {
     let _ = std::process::Command::new("/usr/bin/open")
         .arg("-R")
         .arg(p)
         .spawn();
 }
+#[cfg(unix)]
 pub fn otevri(p: &Path) {
     let _ = std::process::Command::new("/usr/bin/open").arg(p).spawn();
 }
@@ -444,10 +450,14 @@ impl Aplikace {
             ui.add_space(8.);
             ui.horizontal(|ui| {
                 let w = (ui.available_width() - 8.) / 2.;
-                if Tl::nove(jadro::t!("Ukázat ve Finderu", "Show in Finder"))
-                    .sirka(w)
-                    .ukaz(ui)
-                    .clicked()
+                if Tl::nove(if cfg!(windows) {
+                    jadro::t!("Zobrazit v Průzkumníku", "Show in File Explorer")
+                } else {
+                    jadro::t!("Ukázat ve Finderu", "Show in Finder")
+                })
+                .sirka(w)
+                .ukaz(ui)
+                .clicked()
                 {
                     ukaz_ve_finderu(&c);
                 }
@@ -536,6 +546,12 @@ impl Aplikace {
                         && matches!(e.format, Format::H264 | Format::Hevc10)
                     {
                         jadro::t!("16K umí jen ProRes.", "16K needs ProRes.").to_owned()
+                    } else if cfg!(windows) {
+                        jadro::tf!(
+                            "Kodér v tomto počítači neumí {} v rozlišení {w} × {h}.",
+                            "This PC can’t encode {} at {w} × {h}.",
+                            nazev_formatu(e.format)
+                        )
                     } else {
                         jadro::tf!(
                             "Kodér v tomto Macu neumí {} v rozlišení {w} × {h}.",

@@ -1,6 +1,9 @@
 use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+        return;
+    }
     let vystup = PathBuf::from(env::var_os("OUT_DIR").expect("Chybí OUT_DIR"));
     println!("cargo:rerun-if-changed=swift");
     let mut zdroje: Vec<_> = fs::read_dir("swift")

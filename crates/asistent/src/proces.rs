@@ -1,11 +1,12 @@
 use super::*;
+#[cfg(unix)]
+use std::os::{
+    fd::AsRawFd,
+    unix::{fs::PermissionsExt, process::CommandExt},
+};
 use std::{
     env, fs,
     io::{self, Read, Write},
-    os::{
-        fd::AsRawFd,
-        unix::{fs::PermissionsExt, process::CommandExt},
-    },
     path::PathBuf,
     process::{Command, ExitStatus, Stdio},
     sync::atomic::Ordering::Relaxed,
@@ -18,9 +19,13 @@ const CEKANI: Duration = Duration::from_secs(300);
 
 pub(super) fn cesty() -> Vec<PathBuf> {
     let mut cesty: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect();
+    #[cfg(windows)]
+    windows::dopln(&mut cesty);
+    #[cfg(unix)]
     if let Some(domov) = env::var_os("HOME").map(PathBuf::from) {
         cesty.extend([domov.join(".local/bin"), domov.join(".npm-global/bin")]);
     }
+    #[cfg(unix)]
     cesty.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
     cesty.retain(|p| p.is_absolute());
     cesty
@@ -32,11 +37,22 @@ pub(super) fn prikaz(s: Sluzba, cesty: &[PathBuf]) -> Option<Command> {
         Sluzba::ChatGpt => "codex",
         Sluzba::Lokalni => "ollama",
     };
+    #[cfg(windows)]
+    let cesta = cesty
+        .iter()
+        .flat_map(|p| ["exe", "cmd"].map(|pripona| p.join(jmeno).with_extension(pripona)))
+        .find(|p| p.is_file())?;
+    #[cfg(unix)]
     let cesta = cesty.iter().map(|p| p.join(jmeno)).find(|p| {
         fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     })?;
+    #[cfg(windows)]
+    let mut c = windows::prikaz(cesta, cesty);
+    #[cfg(unix)]
     let mut c = Command::new(cesta);
     c.env_clear();
+    #[cfg(windows)]
+    windows::prostredi(&mut c);
     for k in [
         "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "TERM",
     ] {
@@ -49,11 +65,15 @@ pub(super) fn prikaz(s: Sluzba, cesty: &[PathBuf]) -> Option<Command> {
 }
 
 fn docasna() -> io::Result<tempfile::TempDir> {
+    #[cfg(windows)]
+    return tempfile::tempdir();
+    #[cfg(unix)]
     tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()
 }
 
+#[cfg(unix)]
 fn nastav_neblokujici(fd: &impl AsRawFd) -> io::Result<()> {
     // Mění se pouze příznaky otevřeného konce roury v rodiči.
     let fd = fd.as_raw_fd();
@@ -110,8 +130,9 @@ fn spust_v(
         return Err(Chyba::Zruseno);
     }
     let zacatek = Instant::now();
+    #[cfg(unix)]
+    c.process_group(0);
     let mut proces = c
-        .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -124,13 +145,27 @@ fn spust_v(
             ))
         };
         let dovnitr = proces.stdin.take().ok_or_else(chyba)?;
-        let mut ven = proces.stdout.take().ok_or_else(chyba)?;
-        let mut chyby = proces.stderr.take().ok_or_else(chyba)?;
-        nastav_neblokujici(&dovnitr)?;
-        nastav_neblokujici(&ven)?;
-        nastav_neblokujici(&chyby)?;
-        let mut roura = Some(dovnitr);
-        let mut vstup = vstup;
+        #[cfg(windows)]
+        let (mut ven, mut chyby) = {
+            let vstup = vstup.to_vec();
+            thread::spawn(move || {
+                let mut w = dovnitr;
+                let _ = w.write_all(&vstup);
+            });
+            (
+                windows::roura(proces.stdout.take().ok_or_else(chyba)?),
+                windows::roura(proces.stderr.take().ok_or_else(chyba)?),
+            )
+        };
+        #[cfg(unix)]
+        let (mut ven, mut chyby, mut roura, mut vstup) = {
+            let ven = proces.stdout.take().ok_or_else(chyba)?;
+            let chyby = proces.stderr.take().ok_or_else(chyba)?;
+            nastav_neblokujici(&dovnitr)?;
+            nastav_neblokujici(&ven)?;
+            nastav_neblokujici(&chyby)?;
+            (ven, chyby, Some(dovnitr), vstup)
+        };
         let mut data = Vec::new();
         let mut err = Vec::new();
         loop {
@@ -144,9 +179,11 @@ fn spust_v(
                 )
                 .into());
             }
+            #[cfg(unix)]
             if vstup.is_empty() {
                 roura = None;
             }
+            #[cfg(unix)]
             if let Some(w) = &mut roura {
                 let cast = &vstup[..vstup.len().min(64 * 1024)];
                 match w.write(cast) {
@@ -184,6 +221,9 @@ fn spust_v(
         }
     })();
     if vysledek.is_err() {
+        #[cfg(windows)]
+        windows::ukonci(&mut proces);
+        #[cfg(unix)]
         // Záporné PID označuje novou procesní skupinu založenou při spuštění.
         unsafe {
             libc::kill(-(proces.id() as i32), libc::SIGKILL);
@@ -456,6 +496,7 @@ fn zeptej_v(
     let t = docasna()?;
     let pracovni = t.path().join("prace");
     fs::create_dir(&pracovni)?;
+    #[cfg(unix)]
     fs::set_permissions(&pracovni, fs::Permissions::from_mode(0o700))?;
     c.current_dir(&pracovni);
     let schema = schema().to_string();
@@ -639,7 +680,7 @@ fn chyba_odpovedi(s: Sluzba, v: &Vystup) -> Chyba {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     const JSON: &str = r#"{"vysvetleni":"Platný návrh","oblasti":null,"deflicker":null,"klice":null,"geometrie":null,"export":null,"hdr_delka":null}"#;

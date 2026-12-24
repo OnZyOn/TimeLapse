@@ -471,7 +471,13 @@ impl Aplikace {
                     Ikona::Hotovo,
                     HOTOVO,
                     if s == Sluzba::Lokalni {
-                        t!("Připraveno, běží v tomto Macu", "Ready, runs on this Mac")
+                        t!(
+                            crate::platforma(
+                                "Připraveno, běží v tomto Macu",
+                                "Připraveno, běží v tomto počítači"
+                            ),
+                            crate::platforma("Ready, runs on this Mac", "Ready, runs on this PC")
+                        )
                     } else {
                         t!("Přihlášeno", "Signed in")
                     },
@@ -726,8 +732,14 @@ impl Aplikace {
             odstavec(
                 ui,
                 jadro::t!(
-                    "Fotky ani zadání neopustí tento Mac.",
-                    "Photos and requests never leave this Mac."
+                    crate::platforma(
+                        "Fotky ani zadání neopustí tento Mac.",
+                        "Fotky ani zadání neopustí tento počítač."
+                    ),
+                    crate::platforma(
+                        "Photos and requests never leave this Mac.",
+                        "Photos and requests never leave this PC."
+                    )
                 ),
             );
             if !vidi {
@@ -761,7 +773,10 @@ impl Aplikace {
                 if souhlas {
                     jadro::t!(
                         "Originály se neodesílají. Návrh nejdřív uvidíte a sami rozhodnete, zda ho použít.",
-                        "Originals stay on your Mac. Review the suggestion before deciding whether to apply it."
+                        crate::platforma(
+                            "Originals stay on your Mac. Review the suggestion before deciding whether to apply it.",
+                            "Originals stay on your PC. Review the suggestion before deciding whether to apply it."
+                        )
                     )
                 } else {
                     jadro::t!(

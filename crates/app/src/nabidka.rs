@@ -1,10 +1,15 @@
 //! Česká nabídka v horní liště macOS. Položky jen předají příkaz, provede ho okno.
 use crate::aplikace::{Aplikace, Dalsi, Krok};
 use crate::dialogy::Dialog;
+#[cfg(unix)]
 use objc2::rc::Retained;
+#[cfg(unix)]
 use objc2::runtime::{AnyObject, NSObject};
+#[cfg(unix)]
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+#[cfg(unix)]
 use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
+#[cfg(unix)]
 use objc2_foundation::NSString;
 use std::sync::Mutex;
 
@@ -24,6 +29,41 @@ pub enum Prikaz {
     Zkratky,
 }
 impl Prikaz {
+    fn popis(self) -> (&'static str, &'static str, bool) {
+        match self {
+            Self::OAplikaci => (
+                jadro::t!("O aplikaci TimeLapse", "About TimeLapse"),
+                "",
+                false,
+            ),
+            Self::Aktualizace => (
+                jadro::t!("Zkontrolovat aktualizace…", "Check for Updates…"),
+                "",
+                false,
+            ),
+            Self::Nastaveni => (jadro::t!("Nastavení…", "Settings…"), ",", false),
+            Self::Ukoncit => (jadro::t!("Ukončit TimeLapse", "Quit TimeLapse"), "q", false),
+            Self::Novy => (
+                jadro::t!("Nový projekt z fotografií…", "New Project from Photos…"),
+                "n",
+                false,
+            ),
+            Self::Otevrit => (jadro::t!("Otevřít projekt…", "Open Project…"), "o", false),
+            Self::Ulozit => (jadro::t!("Uložit", "Save"), "s", false),
+            Self::UlozitJako => (jadro::t!("Uložit jako…", "Save As…"), "s", true),
+            Self::Snimek => (
+                jadro::t!("Uložit tento snímek…", "Save This Frame…"),
+                "",
+                false,
+            ),
+            Self::Zavrit => (jadro::t!("Zavřít projekt", "Close Project"), "w", false),
+            Self::Zkratky => (
+                jadro::t!("Klávesové zkratky", "Keyboard Shortcuts"),
+                "",
+                false,
+            ),
+        }
+    }
     const VSE: [Self; 11] = [
         Self::OAplikaci,
         Self::Aktualizace,
@@ -38,11 +78,13 @@ impl Prikaz {
         Self::Zkratky,
     ];
 }
+#[cfg(unix)]
 thread_local! {
     static CIL: std::cell::RefCell<Option<Retained<Cil>>> = const { std::cell::RefCell::new(None) };
     static SNIMEK: std::cell::RefCell<Option<Retained<NSMenuItem>>> = const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(unix)]
 pub(crate) fn nastav_snimek(bezi: bool) {
     SNIMEK.with_borrow(|p| {
         if let Some(i) = p
@@ -56,6 +98,7 @@ pub(crate) fn nastav_snimek(bezi: bool) {
 }
 
 static FRONTA: Mutex<Vec<Prikaz>> = Mutex::new(vec![]);
+#[cfg(unix)]
 static OKNO: Mutex<Option<eframe::egui::Context>> = Mutex::new(None);
 
 pub fn prikazy() -> Vec<Prikaz> {
@@ -65,6 +108,7 @@ pub fn prikazy() -> Vec<Prikaz> {
         .unwrap_or_default()
 }
 
+#[cfg(unix)]
 define_class!(
     // SAFETY: NSObject nemá zvláštní požadavky na podtřídy a třída nedrží data.
     #[unsafe(super(NSObject))]
@@ -90,6 +134,7 @@ define_class!(
 );
 
 /// Nahradí hlavní nabídku. Mimo hlavní vlákno (v testech) nic nedělá.
+#[cfg(unix)]
 pub fn vytvor(ctx: &eframe::egui::Context) {
     let Some(m) = MainThreadMarker::new() else {
         return;
@@ -108,7 +153,8 @@ pub fn vytvor(ctx: &eframe::egui::Context) {
         hlavni.addItem(&p);
         n
     };
-    let polozka = |n: &NSMenu, s: &str, k: &str, shift: bool, p: Prikaz| {
+    let polozka = |n: &NSMenu, p: Prikaz| {
+        let (s, k, shift) = p.popis();
         // SAFETY: selektor prikaz: třída Cil má a cíl žije po celou dobu běhu.
         unsafe {
             let i = NSMenuItem::initWithTitle_action_keyEquivalent(
@@ -145,28 +191,10 @@ pub fn vytvor(ctx: &eframe::egui::Context) {
     let cara = |n: &NSMenu| n.addItem(&NSMenuItem::separatorItem(m));
 
     let a = nabidka("TimeLapse");
-    polozka(
-        &a,
-        jadro::t!("O aplikaci TimeLapse", "About TimeLapse"),
-        "",
-        false,
-        Prikaz::OAplikaci,
-    );
-    polozka(
-        &a,
-        jadro::t!("Zkontrolovat aktualizace…", "Check for Updates…"),
-        "",
-        false,
-        Prikaz::Aktualizace,
-    );
+    polozka(&a, Prikaz::OAplikaci);
+    polozka(&a, Prikaz::Aktualizace);
     cara(&a);
-    polozka(
-        &a,
-        jadro::t!("Nastavení…", "Settings…"),
-        ",",
-        false,
-        Prikaz::Nastaveni,
-    );
+    polozka(&a, Prikaz::Nastaveni);
     cara(&a);
     systemova(
         &a,
@@ -187,53 +215,17 @@ pub fn vytvor(ctx: &eframe::egui::Context) {
         sel!(unhideAllApplications:),
     );
     cara(&a);
-    polozka(
-        &a,
-        jadro::t!("Ukončit TimeLapse", "Quit TimeLapse"),
-        "q",
-        false,
-        Prikaz::Ukoncit,
-    );
+    polozka(&a, Prikaz::Ukoncit);
 
     let s = nabidka(jadro::t!("Soubor", "File"));
-    polozka(
-        &s,
-        jadro::t!("Nový projekt z fotografií…", "New Project from Photos…"),
-        "n",
-        false,
-        Prikaz::Novy,
-    );
-    polozka(
-        &s,
-        jadro::t!("Otevřít projekt…", "Open Project…"),
-        "o",
-        false,
-        Prikaz::Otevrit,
-    );
+    polozka(&s, Prikaz::Novy);
+    polozka(&s, Prikaz::Otevrit);
     cara(&s);
-    polozka(&s, jadro::t!("Uložit", "Save"), "s", false, Prikaz::Ulozit);
-    polozka(
-        &s,
-        jadro::t!("Uložit jako…", "Save As…"),
-        "s",
-        true,
-        Prikaz::UlozitJako,
-    );
-    polozka(
-        &s,
-        jadro::t!("Uložit tento snímek…", "Save This Frame…"),
-        "",
-        false,
-        Prikaz::Snimek,
-    );
+    polozka(&s, Prikaz::Ulozit);
+    polozka(&s, Prikaz::UlozitJako);
+    polozka(&s, Prikaz::Snimek);
     cara(&s);
-    polozka(
-        &s,
-        jadro::t!("Zavřít projekt", "Close Project"),
-        "w",
-        false,
-        Prikaz::Zavrit,
-    );
+    polozka(&s, Prikaz::Zavrit);
 
     let o = nabidka(jadro::t!("Okno", "Window"));
     systemova(
@@ -244,13 +236,7 @@ pub fn vytvor(ctx: &eframe::egui::Context) {
     );
     systemova(&o, jadro::t!("Zvětšit", "Zoom"), "", sel!(performZoom:));
     let n = nabidka(jadro::t!("Nápověda", "Help"));
-    polozka(
-        &n,
-        jadro::t!("Klávesové zkratky", "Keyboard Shortcuts"),
-        "",
-        false,
-        Prikaz::Zkratky,
-    );
+    polozka(&n, Prikaz::Zkratky);
 
     NSApplication::sharedApplication(m).setMainMenu(Some(&hlavni));
     nastav_snimek(bezi);
@@ -291,4 +277,64 @@ impl Aplikace {
             _ => {}
         }
     }
+}
+
+#[cfg(windows)]
+pub fn vytvor(_: &eframe::egui::Context) {}
+
+#[cfg(windows)]
+pub(crate) fn lista(ui: &mut eframe::egui::Ui, export: bool) {
+    use eframe::egui;
+    let vse = &Prikaz::VSE;
+    egui::Panel::top("nabidka").resizable(false).show(ui, |ui| {
+        egui::MenuBar::new().ui(ui, |ui| {
+            let mut menu = |nazev: &str, polozky: &[Prikaz]| {
+                ui.menu_button(nazev, |ui| {
+                    for &p in polozky {
+                        let (text, k, shift) = p.popis();
+                        let mut b = egui::Button::new(text);
+                        if !k.is_empty() {
+                            b = b.shortcut_text(format!(
+                                "Ctrl+{}{}",
+                                if shift { "Shift+" } else { "" },
+                                k.to_uppercase()
+                            ));
+                        }
+                        let r = ui.add_enabled(!(export && p == Prikaz::Snimek), b);
+                        if !r.enabled() {
+                            r.on_disabled_hover_text(crate::panely::export::ceka_na_export());
+                        } else if r.clicked() {
+                            if let Ok(mut f) = FRONTA.lock() {
+                                f.push(p);
+                            }
+                            ui.close();
+                        }
+                    }
+                });
+            };
+            menu("TimeLapse", &vse[..4]);
+            menu(jadro::t!("Soubor", "File"), &vse[4..10]);
+            ui.menu_button(jadro::t!("Okno", "Window"), |ui| {
+                if ui.button(jadro::t!("Minimalizovat", "Minimize")).clicked() {
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    ui.close();
+                }
+                if ui.button(jadro::t!("Zvětšit", "Zoom")).clicked() {
+                    let m = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::Maximized(!m));
+                    ui.close();
+                }
+            });
+            ui.menu_button(jadro::t!("Nápověda", "Help"), |ui| {
+                if ui.button(Prikaz::Zkratky.popis().0).clicked() {
+                    if let Ok(mut f) = FRONTA.lock() {
+                        f.push(Prikaz::Zkratky);
+                    }
+                    ui.close();
+                }
+            });
+        });
+    });
 }

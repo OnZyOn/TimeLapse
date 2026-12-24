@@ -3,9 +3,7 @@ use super::*;
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpStream},
-    os::unix::process::CommandExt,
-    path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{Mutex, Once, atomic::Ordering::Relaxed},
     thread,
     time::{Duration, Instant},
@@ -15,11 +13,20 @@ pub const DOPORUCENY: &str = "gemma4:e4b";
 const ADRESA: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 11434);
 const LIMIT: usize = 2 * 1024 * 1024;
+#[cfg(unix)]
+use std::{os::unix::process::CommandExt, path::Path, process::Command};
+#[cfg(unix)]
 const APLIKACE: &str = "/Applications/Ollama.app";
 const KROK: Duration = Duration::from_millis(75);
 static MODELY: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
 static START: Once = Once::new();
 
+fn aplikace() -> bool {
+    #[cfg(unix)]
+    return Path::new(APLIKACE).is_dir();
+    #[cfg(windows)]
+    return false;
+}
 fn chyba() -> Chyba {
     jadro::t!(
         "Ollama neodpověděla nebo vrátila neplatnou odpověď.",
@@ -294,9 +301,7 @@ pub(crate) fn stav(stop: &AtomicBool) -> Stav {
             if !stop.load(Relaxed) {
                 MODELY.lock().unwrap().clear();
             }
-            if Path::new(APLIKACE).is_dir()
-                || proces::prikaz(Sluzba::Lokalni, &proces::cesty()).is_some()
-            {
+            if aplikace() || proces::prikaz(Sluzba::Lokalni, &proces::cesty()).is_some() {
                 Stav::Nebezi
             } else {
                 Stav::Chybi
@@ -360,20 +365,27 @@ pub fn spust_lokalni(stop: &AtomicBool) -> Vysledek<()> {
     if uz_bezi {
         return Ok(());
     }
-    let mut c = if Path::new(APLIKACE).is_dir() {
-        let mut c = Command::new("/usr/bin/open");
-        c.env_clear().args(["-g", "-a", "Ollama"]);
-        c
-    } else {
+    let prikaz = || {
         let mut c = proces::prikaz(Sluzba::Lokalni, &proces::cesty()).ok_or_else(chyba)?;
         c.arg("serve");
         if let Some(v) = std::env::var_os("OLLAMA_MODELS") {
             c.env("OLLAMA_MODELS", v);
         }
-        c
+        Ok::<_, Chyba>(c)
     };
+    #[cfg(unix)]
+    let mut c = if aplikace() {
+        let mut c = Command::new("/usr/bin/open");
+        c.env_clear().args(["-g", "-a", "Ollama"]);
+        c
+    } else {
+        prikaz()?
+    };
+    #[cfg(unix)]
+    c.process_group(0);
+    #[cfg(windows)]
+    let mut c = prikaz()?;
     let mut dite = c
-        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -399,6 +411,9 @@ fn docekej_startu(
             thread::sleep(KROK.min(do_kdy.saturating_duration_since(Instant::now())));
         }
     }
+    #[cfg(windows)]
+    windows::ukonci(dite);
+    #[cfg(unix)]
     let _ = dite.kill();
     let _ = dite.wait();
     if stop.load(Relaxed) {
@@ -837,6 +852,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn start_ukonci_dite_pri_zruseni_i_vyprseni() {
         for zruseno in [true, false] {
             let mut dite = Command::new("/bin/sleep").arg("30").spawn().unwrap();

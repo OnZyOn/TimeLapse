@@ -1,6 +1,7 @@
 use super::*;
 use zip::{ZipWriter, write::SimpleFileOptions};
 
+#[cfg(unix)]
 fn balicek(cesta: &Path, id: &str, verze: &str) {
     fs::create_dir_all(cesta.join("Contents/MacOS")).unwrap();
     fs::copy("/usr/bin/true", cesta.join("Contents/MacOS/TimeLapse")).unwrap();
@@ -28,6 +29,7 @@ fn balicek(cesta: &Path, id: &str, verze: &str) {
     );
 }
 
+#[cfg(unix)]
 fn zip_balicek(d: &Path, id: &str, verze: &str) -> PathBuf {
     let app = d.join("TimeLapse.app");
     balicek(&app, id, verze);
@@ -45,6 +47,7 @@ fn zip_balicek(d: &Path, id: &str, verze: &str) -> PathBuf {
     zip
 }
 
+#[cfg(unix)]
 fn nabidka(zip: &Path) -> Nova {
     let data = fs::read(zip).unwrap();
     Nova {
@@ -59,6 +62,7 @@ fn nabidka(zip: &Path) -> Nova {
     }
 }
 
+#[cfg(unix)]
 fn priprav_test(cil: &Path, n: &Nova, zip: &Path) -> Vysledek<Pripravena> {
     priprav_v(
         cil,
@@ -73,6 +77,7 @@ fn priprav_test(cil: &Path, n: &Nova, zip: &Path) -> Vysledek<Pripravena> {
 }
 
 #[test]
+#[cfg(unix)]
 fn vymena_a_navrat() {
     let d = tempfile::tempdir().unwrap();
     let cil = d.path().join("Původní aplikace.app");
@@ -112,6 +117,7 @@ fn vymena_a_navrat() {
 }
 
 #[test]
+#[cfg(unix)]
 fn odmitne_balicek() {
     for (id, cislo) in [("cz.onzy.cizi", "2.0.0"), ("cz.onzy.timelapse", "3.0.0")] {
         let d = tempfile::tempdir().unwrap();
@@ -153,10 +159,14 @@ fn odmitne_nebezpecny_zip() {
         let zip = d.path().join("test.zip");
         let mut w = ZipWriter::new(File::create(&zip).unwrap());
         if symlink {
-            w.add_symlink("TimeLapse.app/cesta", "/tmp", SimpleFileOptions::default())
-                .unwrap();
+            w.add_symlink(
+                format!("{BALICEK}/cesta"),
+                "/tmp",
+                SimpleFileOptions::default(),
+            )
+            .unwrap();
         } else {
-            w.start_file("TimeLapse.app/../unik", SimpleFileOptions::default())
+            w.start_file(format!("{BALICEK}/../unik"), SimpleFileOptions::default())
                 .unwrap();
         }
         w.finish().unwrap();
@@ -169,14 +179,17 @@ fn cte_vydani() {
     let data = serde_json::json!({
         "tag_name":"v2.0.0","html_url":"https://github.com/OnZyOn/TimeLapse/releases/tag/v2.0.0",
         "body":"Nová verze","assets":[{
-            "name":"TimeLapse-2.0.0-macOS.zip","size":10,"digest": format!("sha256:{}", "a".repeat(64)),
-            "browser_download_url":"https://github.com/OnZyOn/TimeLapse/releases/download/v2.0.0/TimeLapse-2.0.0-macOS.zip"
+            "name":format!("TimeLapse-2.0.0-{SYSTEM}.zip"),"size":10,"digest": format!("sha256:{}", "a".repeat(64)),
+            "browser_download_url":format!("https://github.com/OnZyOn/TimeLapse/releases/download/v2.0.0/TimeLapse-2.0.0-{SYSTEM}.zip")
         }]
     });
     let precti = |d: &Value, v| vydani(d.to_string().as_bytes(), v).unwrap();
     assert!(precti(&data, "1.0.0").unwrap().lze_nainstalovat());
     assert!(precti(&data, "2.0.0+local").is_none());
     assert!(precti(&data, "3.0.0").is_none());
+    let mut jine = data.clone();
+    jine["assets"][0]["name"] = Value::from("TimeLapse-2.1.0-Windows.zip");
+    assert!(!precti(&jine, "1.0.0").unwrap().lze_nainstalovat());
     let mut zmena = data;
     zmena["assets"][0]["digest"] = Value::Null;
     assert!(!precti(&zmena, "1.0.0").unwrap().lze_nainstalovat());
@@ -185,6 +198,7 @@ fn cte_vydani() {
 }
 
 #[test]
+#[cfg(unix)]
 fn pomaly_start_a_zachovana_zaloha() {
     let d = tempfile::tempdir().unwrap();
     let cil = d.path().join("Stara.app");
@@ -219,6 +233,7 @@ fn pomaly_start_a_zachovana_zaloha() {
 }
 
 #[test]
+#[cfg(unix)]
 fn potvrzeni_jen_na_platne_ceste_a_bez_prepsani() {
     let d = tempfile::tempdir().unwrap();
     let slozka = d.path().join(".timelapse-Ab1234");
@@ -248,6 +263,7 @@ fn potvrzeni_jen_na_platne_ceste_a_bez_prepsani() {
 }
 
 #[test]
+#[cfg(unix)]
 fn uklid_jen_stare_docasne_slozky_bez_zalohy() {
     let d = tempfile::tempdir().unwrap();
     let stara = d.path().join(".timelapse-St1234");
@@ -269,4 +285,33 @@ fn uklid_jen_stare_docasne_slozky_bez_zalohy() {
     for cesta in [jina, zaloha, drivejsi, odkaz] {
         assert!(cesta.exists());
     }
+}
+
+#[test]
+fn overi_otisk_a_obsah_archivu() {
+    use std::io::Write;
+    let d = tempfile::tempdir().unwrap();
+    let mut w = ZipWriter::new(io::Cursor::new(Vec::new()));
+    let jmeno = format!("{BALICEK}/TimeLapse.exe");
+    w.start_file(&jmeno, SimpleFileOptions::default()).unwrap();
+    w.write_all(b"program").unwrap();
+    let data = w.finish().unwrap().into_inner();
+    let mut s = Soubor {
+        url: String::new(),
+        velikost: data.len() as u64,
+        sha: format!("{:x}", Sha256::digest(&data)),
+    };
+    let over = |s: &Soubor| {
+        over_stazeni(
+            &d,
+            s,
+            &Prubeh::default(),
+            &AtomicBool::new(false),
+            |_, p| Ok(fs::write(p, &data)?),
+        )
+    };
+    let mut zip = zip::ZipArchive::new(File::open(over(&s).unwrap()).unwrap()).unwrap();
+    assert_eq!(zip.by_name(&jmeno).unwrap().size(), 7);
+    s.sha = "0".repeat(64);
+    assert!(over(&s).is_err());
 }

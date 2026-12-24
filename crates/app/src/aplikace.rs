@@ -609,17 +609,20 @@ impl Aplikace {
         }
     }
     pub fn vyber_projekt(&mut self) {
-        if let Some(c) = rfd::FileDialog::new()
-            .set_title(jadro::t!(
-                "Vyberte projekt TimeLapse",
-                "Choose a TimeLapse project"
-            ))
+        let dialog = rfd::FileDialog::new().set_title(jadro::t!(
+            "Vyberte projekt TimeLapse",
+            "Choose a TimeLapse project"
+        ));
+        #[cfg(windows)]
+        let cesta = dialog.pick_folder();
+        #[cfg(unix)]
+        let cesta = dialog
             .add_filter(
                 jadro::t!("Projekt TimeLapse", "TimeLapse project"),
                 &["timelapse"],
             )
-            .pick_file_or_folder()
-        {
+            .pick_file_or_folder();
+        if let Some(c) = cesta {
             if je_projekt(&c) {
                 self.prejdi(Dalsi::Otevrit(c));
             } else {
@@ -1533,6 +1536,15 @@ impl Aplikace {
         if self.dialog.is_some() || egui::Popup::is_any_open(&ctx) {
             return;
         }
+        #[cfg(windows)]
+        for (k, p) in [
+            (Key::W, crate::nabidka::Prikaz::Zavrit),
+            (Key::Q, crate::nabidka::Prikaz::Ukoncit),
+        ] {
+            if zkratka(P, k) {
+                return self.prikaz(p);
+            }
+        }
         if zkratka(P, Key::O) {
             return self.vyber_projekt();
         }
@@ -1662,14 +1674,17 @@ impl Aplikace {
 
     fn horni_lista(&mut self, ui: &mut Ui) {
         let r = ui.max_rect();
-        let tazeni = ui.interact(r, ui.scope_id().with("okno"), Sense::click_and_drag());
-        if tazeni.drag_started() {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-        }
-        if tazeni.double_clicked() {
-            let m = ui.input(|i| i.viewport().maximized.unwrap_or(false));
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::Maximized(!m));
+        #[cfg(unix)]
+        {
+            let tazeni = ui.interact(r, ui.scope_id().with("okno"), Sense::click_and_drag());
+            if tazeni.drag_started() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+            if tazeni.double_clicked() {
+                let m = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Maximized(!m));
+            }
         }
         let y = r.center().y;
 
@@ -1740,7 +1755,10 @@ impl Aplikace {
         u.spacing_mut().item_spacing.x = 4.;
         if IkonaTl::nova(
             Ikona::Nastaveni,
-            jadro::t!("Nastavení (⌘,)", "Settings (⌘,)"),
+            jadro::t!(
+                crate::platforma("Nastavení (⌘,)", "Nastavení (Ctrl+,)"),
+                crate::platforma("Settings (⌘,)", "Settings (Ctrl+,)")
+            ),
         )
         .ukaz(&mut u)
         .clicked()
@@ -1758,26 +1776,44 @@ impl Aplikace {
             self.dialog = Some(Dialog::Ucty);
         }
         if self.otevreny.is_some() {
-            if IkonaTl::nova(Ikona::Ulozit, jadro::t!("Uložit (⌘S)", "Save (⌘S)"))
-                .ukaz(&mut u)
-                .clicked()
+            if IkonaTl::nova(
+                Ikona::Ulozit,
+                jadro::t!(
+                    crate::platforma("Uložit (⌘S)", "Uložit (Ctrl+S)"),
+                    crate::platforma("Save (⌘S)", "Save (Ctrl+S)")
+                ),
+            )
+            .ukaz(&mut u)
+            .clicked()
             {
                 self.uloz(false);
             }
             let (z, v) = self.otevreny.as_ref().map_or((false, false), |o| {
                 (o.historie.lze_zpet(), o.historie.lze_vpred())
             });
-            if IkonaTl::nova(Ikona::Vpred, jadro::t!("Vpřed (⇧⌘Z)", "Redo (⇧⌘Z)"))
-                .povoleno(v)
-                .ukaz(&mut u)
-                .clicked()
+            if IkonaTl::nova(
+                Ikona::Vpred,
+                jadro::t!(
+                    crate::platforma("Vpřed (⇧⌘Z)", "Vpřed (Ctrl+Shift+Z)"),
+                    crate::platforma("Redo (⇧⌘Z)", "Redo (Ctrl+Shift+Z)")
+                ),
+            )
+            .povoleno(v)
+            .ukaz(&mut u)
+            .clicked()
             {
                 self.zpet(true);
             }
-            if IkonaTl::nova(Ikona::Zpet, jadro::t!("Zpět (⌘Z)", "Undo (⌘Z)"))
-                .povoleno(z)
-                .ukaz(&mut u)
-                .clicked()
+            if IkonaTl::nova(
+                Ikona::Zpet,
+                jadro::t!(
+                    crate::platforma("Zpět (⌘Z)", "Zpět (Ctrl+Z)"),
+                    crate::platforma("Undo (⌘Z)", "Undo (Ctrl+Z)")
+                ),
+            )
+            .povoleno(z)
+            .ukaz(&mut u)
+            .clicked()
             {
                 self.zpet(false);
             }
@@ -1923,8 +1959,14 @@ impl Aplikace {
                     (_, false) => jadro::t!("Ukládá se…", "Saving…"),
                     (Some(_), true) => jadro::t!("Všechny změny jsou uložené", "All changes saved"),
                     (None, true) => jadro::t!(
-                        "Rozpracovaný projekt, uložte ho klávesami ⌘S",
-                        "Unsaved project. Press ⌘S to save"
+                        crate::platforma(
+                            "Rozpracovaný projekt, uložte ho klávesami ⌘S",
+                            "Rozpracovaný projekt, uložte ho klávesami Ctrl+S"
+                        ),
+                        crate::platforma(
+                            "Unsaved project. Press ⌘S to save",
+                            "Unsaved project. Press Ctrl+S to save"
+                        )
                     ),
                 };
                 ukaz(&mut u, s, TEXT3);
@@ -2203,7 +2245,14 @@ impl eframe::App for Aplikace {
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        #[cfg(unix)]
         frame.set_traffic_lights_position(ui.ctx(), egui::Rangef::new(0., LISTA), 18.);
+        #[cfg(windows)]
+        {
+            let _ = frame;
+            crate::nabidka::lista(ui, self.uloha(Uloha::Export).is_some());
+        }
+        #[cfg(unix)]
         crate::nabidka::nastav_snimek(self.uloha(Uloha::Export).is_some());
         for p in crate::nabidka::prikazy() {
             if self.smi_zavrit {

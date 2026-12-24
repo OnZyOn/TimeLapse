@@ -848,7 +848,13 @@ impl Aplikace {
         ui.add_space(4.);
         let mut j = self.nastaveni.jazyk;
         let volby = [
-            (None, t!("Podle macOS", "Same as macOS")),
+            (
+                None,
+                t!(
+                    crate::platforma("Podle macOS", "Podle Windows"),
+                    crate::platforma("Same as macOS", "Same as Windows")
+                ),
+            ),
             (Some(Jazyk::Cestina), "Čeština"),
             (Some(Jazyk::Anglictina), "English"),
         ];
@@ -965,8 +971,14 @@ impl Aplikace {
             odstavec(
                 ui,
                 t!(
-                    "Fotky ani zadání neopustí tento Mac.",
-                    "Photos and requests never leave this Mac."
+                    crate::platforma(
+                        "Fotky ani zadání neopustí tento Mac.",
+                        "Fotky ani zadání neopustí tento počítač."
+                    ),
+                    crate::platforma(
+                        "Photos and requests never leave this Mac.",
+                        "Photos and requests never leave this PC."
+                    )
                 ),
             );
         } else {
@@ -1017,8 +1029,14 @@ impl Aplikace {
             ui,
             t!("Účty", "Accounts"),
             Some(t!(
-                "Claude a ChatGPT používají vaše předplatné, přihlásíte se na jejich oficiální stránce i účtem Google. Aplikace nikdy nevidí heslo ani přístupový klíč. Lokální AI běží v tomto Macu bez účtu.",
-                "Claude and ChatGPT use your subscription. You sign in on their official pages, with Google if you like. TimeLapse never sees your password or access key. Local AI runs on this Mac without an account."
+                crate::platforma(
+                    "Claude a ChatGPT používají vaše předplatné, přihlásíte se na jejich oficiální stránce i účtem Google. Aplikace nikdy nevidí heslo ani přístupový klíč. Lokální AI běží v tomto Macu bez účtu.",
+                    "Claude a ChatGPT používají vaše předplatné, přihlásíte se na jejich oficiální stránce i účtem Google. Aplikace nikdy nevidí heslo ani přístupový klíč. Lokální AI běží v tomto počítači bez účtu."
+                ),
+                crate::platforma(
+                    "Claude and ChatGPT use your subscription. You sign in on their official pages, with Google if you like. TimeLapse never sees your password or access key. Local AI runs on this Mac without an account.",
+                    "Claude and ChatGPT use your subscription. You sign in on their official pages, with Google if you like. TimeLapse never sees your password or access key. Local AI runs on this PC without an account."
+                )
             )),
         );
         for s in [Sluzba::Claude, Sluzba::ChatGpt, Sluzba::Lokalni] {
@@ -1071,6 +1089,17 @@ impl Aplikace {
                     .clicked()
                 {
                     co = Co::Zavrit;
+                }
+                #[cfg(windows)]
+                if matches!(self.akt, Akt::Chyba(_))
+                    && tl(t!("Otevřít stránku vydání", "Open release page"))
+                        .ukaz(ui)
+                        .clicked()
+                {
+                    otevri(std::path::Path::new(&format!(
+                        "https://github.com/{}/releases/latest",
+                        crate::aplikace::REPOZITAR
+                    )));
                 }
                 if tl(t!("Zkusit znovu", "Try again")).ukaz(ui).clicked() {
                     self.zkontroluj_aktualizace(true);
@@ -1231,7 +1260,7 @@ impl Aplikace {
         );
         ui.add_space(16.);
         ui.vertical_centered(|ui| {
-            odstavec(ui, t!("Z fotografií udělá hladký časosběr bez blikání. Vše se počítá v tomto Macu a originály zůstávají beze změny.", "Turn photos into a smooth, flicker-free timelapse. Processing happens on this Mac and preserves your originals."));
+            odstavec(ui, t!(crate::platforma("Z fotografií udělá hladký časosběr bez blikání. Vše se počítá v tomto Macu a originály zůstávají beze změny.","Z fotografií udělá hladký časosběr bez blikání. Vše se počítá v tomto počítači a originály zůstávají beze změny."), crate::platforma("Turn photos into a smooth, flicker-free timelapse. Processing happens on this Mac and preserves your originals.","Turn photos into a smooth, flicker-free timelapse. Processing happens on this PC and preserves your originals.")));
             ui.add_space(12.);
             odstavec(ui, t!("Vytvořil OnZy · © 2026", "Created by OnZy · © 2026"));
         });
@@ -1280,24 +1309,48 @@ fn dialog_zkratek(ui: &mut Ui) -> Co {
     titulek(ui, t!("Klávesové zkratky", "Keyboard shortcuts"), None);
     let l = [
         (
-            "⌘N",
+            crate::platforma("⌘N", "Ctrl+N"),
             t!("Nový projekt z fotografií", "New project from photos"),
         ),
-        ("⌘O", t!("Otevřít projekt", "Open project")),
-        ("⌘S", t!("Uložit", "Save")),
-        ("⇧⌘S", t!("Uložit jako", "Save As")),
-        ("⌘W", t!("Zavřít projekt", "Close project")),
-        ("⌘Z", t!("Zpět", "Undo")),
-        ("⇧⌘Z", t!("Vpřed", "Redo")),
-        ("⌘C", t!("Kopírovat úpravy", "Copy edits")),
-        ("⌘V", t!("Vložit úpravy", "Paste edits")),
-        ("⌘A", t!("Vybrat vše v tabulce", "Select all in table")),
-        ("⌘E", "Export"),
         (
-            t!("⌘1 až ⌘5", "⌘1 to ⌘5"),
+            crate::platforma("⌘O", "Ctrl+O"),
+            t!("Otevřít projekt", "Open project"),
+        ),
+        (crate::platforma("⌘S", "Ctrl+S"), t!("Uložit", "Save")),
+        (
+            crate::platforma("⇧⌘S", "Ctrl+Shift+S"),
+            t!("Uložit jako", "Save As"),
+        ),
+        (
+            crate::platforma("⌘W", "Ctrl+W"),
+            t!("Zavřít projekt", "Close project"),
+        ),
+        (crate::platforma("⌘Z", "Ctrl+Z"), t!("Zpět", "Undo")),
+        (crate::platforma("⇧⌘Z", "Ctrl+Shift+Z"), t!("Vpřed", "Redo")),
+        (
+            crate::platforma("⌘C", "Ctrl+C"),
+            t!("Kopírovat úpravy", "Copy edits"),
+        ),
+        (
+            crate::platforma("⌘V", "Ctrl+V"),
+            t!("Vložit úpravy", "Paste edits"),
+        ),
+        (
+            crate::platforma("⌘A", "Ctrl+A"),
+            t!("Vybrat vše v tabulce", "Select all in table"),
+        ),
+        (crate::platforma("⌘E", "Ctrl+E"), "Export"),
+        (
+            t!(
+                crate::platforma("⌘1 až ⌘5", "Ctrl+1 až Ctrl+5"),
+                crate::platforma("⌘1 to ⌘5", "Ctrl+1 to Ctrl+5")
+            ),
             t!("Přejít na krok", "Go to step"),
         ),
-        ("⌘,", t!("Nastavení", "Settings")),
+        (
+            crate::platforma("⌘,", "Ctrl+,"),
+            t!("Nastavení", "Settings"),
+        ),
     ];
     let p = [
         (
@@ -1305,7 +1358,10 @@ fn dialog_zkratek(ui: &mut Ui) -> Co {
             t!("Přehrát nebo pozastavit", "Play or pause"),
         ),
         ("← →", t!("O snímek", "Move one frame")),
-        ("⇧← ⇧→", t!("O 10 snímků", "Move 10 frames")),
+        (
+            crate::platforma("⇧← ⇧→", "Shift+← Shift+→"),
+            t!("O 10 snímků", "Move 10 frames"),
+        ),
         ("↑ ↓", t!("Na sousední klíč", "Previous or next keyframe")),
         ("Home End", t!("Na začátek, na konec", "Go to start or end")),
         ("K", t!("Přidat nebo smazat klíč", "Add or delete keyframe")),
@@ -1319,11 +1375,17 @@ fn dialog_zkratek(ui: &mut Ui) -> Co {
         ),
         ("Z", t!("Celek nebo 100 %", "Fit or 100 %")),
         (
-            t!("⌘ + klik", "⌘-click"),
+            t!(
+                crate::platforma("⌘ + klik", "Ctrl + klik"),
+                crate::platforma("⌘-click", "Ctrl-click")
+            ),
             t!("Přidat nebo odebrat fotku", "Toggle photo selection"),
         ),
         (
-            t!("⇧ + klik", "⇧-click"),
+            t!(
+                crate::platforma("⇧ + klik", "Shift + klik"),
+                crate::platforma("⇧-click", "Shift-click")
+            ),
             t!("Vybrat rozsah", "Select range"),
         ),
         ("Esc", t!("Zrušit výběr", "Deselect")),

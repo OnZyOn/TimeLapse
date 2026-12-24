@@ -1,13 +1,28 @@
+#[cfg(unix)]
+use std::{
+    ffi::OsStr,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    time::{Instant, SystemTime},
+};
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::*;
+const SYSTEM: &str = if cfg!(windows) { "Windows" } else { "macOS" };
+const BALICEK: &str = if cfg!(windows) {
+    "TimeLapse"
+} else {
+    "TimeLapse.app"
+};
 use jadro::{Chyba, Vysledek};
 use semver::Version;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fs::{self, File},
     io,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -15,7 +30,7 @@ use std::{
         atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
     },
     thread,
-    time::{Duration, Instant, SystemTime},
+    time::Duration,
 };
 use tempfile::TempDir;
 
@@ -71,12 +86,13 @@ fn vydani(data: &[u8], stavajici: &str) -> Vysledek<Option<Nova>> {
     if !nova.pre.is_empty() || nova.cmp_precedence(&verze(stavajici)?).is_le() {
         return Ok(None);
     }
-    let nazev = format!("TimeLapse-{nova}-macOS.zip");
+    let nazev = format!("TimeLapse-{nova}-{SYSTEM}.zip");
     let soubor = v["assets"].as_array().into_iter().flatten().find_map(|a| {
         let url = a["browser_download_url"].as_str()?;
         let velikost = a["size"].as_u64()?;
         let sha = a["digest"].as_str()?.strip_prefix("sha256:")?;
         (a["name"] == nazev
+            && (!cfg!(windows) || url.rsplit('/').next() == Some(nazev.as_str()))
             && github(url)
             && (1..=MAX_ZIP).contains(&velikost)
             && sha.len() == 64
@@ -104,7 +120,15 @@ fn vydani(data: &[u8], stavajici: &str) -> Vysledek<Option<Nova>> {
 }
 
 fn curl(url: &str, verze: &str, cil: &Path, max: u64, sekund: &str) -> Command {
+    #[cfg(unix)]
     let mut c = Command::new("/usr/bin/curl");
+    #[cfg(windows)]
+    let mut c = {
+        use std::os::windows::process::CommandExt;
+        let mut c = Command::new(r"C:\Windows\System32\curl.exe");
+        c.creation_flags(0x08000000);
+        c
+    };
     c.args([
         "-q",
         "--silent",
@@ -277,7 +301,8 @@ fn over_zip(cesta: &Path, cisty: &Path, stop: &AtomicBool) -> Vysledek<()> {
         let jmeno = std::str::from_utf8(polozka.name_raw()).map_err(|_| chyba())?;
         let cesta = jmeno.strip_suffix('/').unwrap_or(jmeno);
         let slozka = polozka.is_dir();
-        if (!cesta.starts_with("TimeLapse.app/") && !(cesta == "TimeLapse.app" && slozka))
+        if (!(cesta.split_once('/').is_some_and(|(k, _)| k == BALICEK)
+            || cesta == BALICEK && slozka))
             || cesta.contains('\\')
             || cesta.chars().any(char::is_control)
             || cesta
@@ -319,6 +344,44 @@ fn over_zip(cesta: &Path, cisty: &Path, stop: &AtomicBool) -> Vysledek<()> {
     Ok(())
 }
 
+fn over_stazeni(
+    docasna: &TempDir,
+    s: &Soubor,
+    p: &Prubeh,
+    stop: &AtomicBool,
+    stahni: impl FnOnce(&Soubor, &Path) -> Vysledek<()>,
+) -> Vysledek<PathBuf> {
+    let zip = docasna.path().join("aktualizace.zip");
+    p.0.podil.store(0, Relaxed);
+    p.0.faze.store(1, Relaxed);
+    stahni(s, &zip)?;
+    zruseni(stop)?;
+    p.0.faze.store(2, Relaxed);
+    let mut soubor = File::open(&zip)?;
+    if soubor.metadata()?.len() != s.velikost {
+        return Err(jadro::t!(
+            "Stažený soubor má nesprávnou velikost.",
+            "The downloaded file has the wrong size."
+        )
+        .into());
+    }
+    let mut sha = Sha256::new();
+    io::copy(&mut soubor, &mut sha)?;
+    if format!("{:x}", sha.finalize()) != s.sha {
+        return Err(jadro::t!(
+            "Kontrolní součet aktualizace nesouhlasí.",
+            "The update checksum doesn’t match."
+        )
+        .into());
+    }
+    let cisty = docasna.path().join("overeno.zip");
+    over_zip(&zip, &cisty, stop)?;
+    zruseni(stop)?;
+    p.0.faze.store(3, Relaxed);
+    Ok(cisty)
+}
+
+#[cfg(unix)]
 fn over_balicek(app: &Path, cislo: &str) -> Vysledek<()> {
     let plist = app.join("Contents/Info.plist");
     for (klic, hodnota) in [
@@ -358,6 +421,7 @@ fn over_balicek(app: &Path, cislo: &str) -> Vysledek<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn identita(app: &Path) -> Vysledek<(u64, u64)> {
     let m = fs::symlink_metadata(app)?;
     if !m.is_dir() {
@@ -370,16 +434,22 @@ fn identita(app: &Path) -> Vysledek<(u64, u64)> {
     Ok((m.dev(), m.ino()))
 }
 
+#[cfg(unix)]
 const PREDPONA_SLOZKY: &str = ".timelapse-";
+#[cfg(unix)]
 const PREDPONA_POTVRZENI: &str = "spusteno-";
+#[cfg(unix)]
 const DELKA_PRIPONY: usize = 6;
+#[cfg(unix)]
 const ZALOHA: &str = "puvodni-verze";
 
+#[cfg(unix)]
 fn pripona<'a>(nazev: &'a OsStr, predpona: &str) -> Option<&'a str> {
     let cast = nazev.to_str()?.strip_prefix(predpona)?;
     (cast.len() == DELKA_PRIPONY && cast.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(cast)
 }
 
+#[cfg(unix)]
 fn vlastni_slozka(cesta: &Path) -> Option<fs::Metadata> {
     pripona(cesta.file_name()?, PREDPONA_SLOZKY)?;
     let m = fs::symlink_metadata(cesta).ok()?;
@@ -387,6 +457,7 @@ fn vlastni_slozka(cesta: &Path) -> Option<fs::Metadata> {
     (m.is_dir() && m.uid() == unsafe { libc::geteuid() }).then_some(m)
 }
 
+#[cfg(unix)]
 fn uklid(rodic: &Path, ted: SystemTime) {
     let Ok(slozky) = fs::read_dir(rodic) else {
         return;
@@ -415,6 +486,7 @@ fn uklid(rodic: &Path, ted: SystemTime) {
 }
 
 /// Potvrdí spuštění aktualizace po vykreslení okna.
+#[cfg(unix)]
 pub fn potvrd_spusteni(mut args: impl Iterator<Item = OsString>) {
     if args.find(|a| a == "--po-aktualizaci").is_none() {
         return;
@@ -433,6 +505,7 @@ pub fn potvrd_spusteni(mut args: impl Iterator<Item = OsString>) {
     }
 }
 
+#[cfg(unix)]
 pub struct Pripravena {
     docasna: TempDir,
     cil: PathBuf,
@@ -441,6 +514,7 @@ pub struct Pripravena {
     verze: String,
 }
 
+#[cfg(unix)]
 pub fn priprav(n: &Nova, p: &Prubeh, stop: &AtomicBool) -> Vysledek<Pripravena> {
     let exe = std::env::current_exe()?;
     let app = exe
@@ -456,6 +530,7 @@ pub fn priprav(n: &Nova, p: &Prubeh, stop: &AtomicBool) -> Vysledek<Pripravena> 
     priprav_v(app, n, p, stop, |s, cil| stahni(s, &n.verze, cil, p, stop))
 }
 
+#[cfg(unix)]
 fn priprav_v(
     app: &Path,
     n: &Nova,
@@ -480,33 +555,7 @@ fn priprav_v(
         .prefix(PREDPONA_SLOZKY)
         .rand_bytes(DELKA_PRIPONY)
         .tempdir_in(&rodic)?;
-    let zip = docasna.path().join("aktualizace.zip");
-    p.0.podil.store(0, Relaxed);
-    p.0.faze.store(1, Relaxed);
-    stahni(s, &zip)?;
-    zruseni(stop)?;
-    p.0.faze.store(2, Relaxed);
-    let mut soubor = File::open(&zip)?;
-    if soubor.metadata()?.len() != s.velikost {
-        return Err(jadro::t!(
-            "Stažený soubor má nesprávnou velikost.",
-            "The downloaded file has the wrong size."
-        )
-        .into());
-    }
-    let mut sha = Sha256::new();
-    io::copy(&mut soubor, &mut sha)?;
-    if format!("{:x}", sha.finalize()) != s.sha {
-        return Err(jadro::t!(
-            "Kontrolní součet aktualizace nesouhlasí.",
-            "The update checksum doesn’t match."
-        )
-        .into());
-    }
-    let cisty = docasna.path().join("overeno.zip");
-    over_zip(&zip, &cisty, stop)?;
-    zruseni(stop)?;
-    p.0.faze.store(3, Relaxed);
+    let cisty = over_stazeni(&docasna, s, p, stop, stahni)?;
     let slozka = docasna.path().join("nove");
     if !Command::new("/usr/bin/ditto")
         .args(["-x", "-k"])
@@ -537,6 +586,7 @@ fn priprav_v(
     })
 }
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 #[cfg(target_os = "macos")]
@@ -557,6 +607,7 @@ fn vymen(a: &Path, b: &Path) -> Vysledek<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn bezi(app: &Path) -> Vysledek<bool> {
     let exe = app.join("Contents/MacOS/TimeLapse").canonicalize()?;
     let vystup = Command::new("/usr/bin/pgrep")
@@ -588,6 +639,7 @@ fn bezi(app: &Path) -> Vysledek<bool> {
     Ok(false)
 }
 
+#[cfg(unix)]
 fn pockej(potvrzeni: &Path, cas: Duration) -> bool {
     let konec = Instant::now() + cas;
     loop {
@@ -602,6 +654,7 @@ fn pockej(potvrzeni: &Path, cas: Duration) -> bool {
     }
 }
 
+#[cfg(unix)]
 impl Pripravena {
     pub fn vymen_a_spust(self) -> Vysledek<()> {
         self.spust(

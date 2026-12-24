@@ -18,14 +18,32 @@ const KOD: &str = include_str!("shadery/editor.wgsl");
 const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 impl Motor {
+    #[cfg(windows)]
+    pub fn adapter() -> Result<(Instance, Adapter), RequestAdapterError> {
+        let mut popis = InstanceDescriptor::new_without_display_handle();
+        popis.backends = Backends::DX12 | Backends::VULKAN;
+        let instance = Instance::new(popis);
+        let zkus = |force_fallback_adapter| {
+            pollster::block_on(instance.request_adapter(&RequestAdapterOptions {
+                force_fallback_adapter,
+                power_preference: PowerPreference::HighPerformance,
+                ..Default::default()
+            }))
+        };
+        let adapter = zkus(false).or_else(|_| zkus(true))?;
+        Ok((instance, adapter))
+    }
     pub fn samostatny() -> Vysledek<Self> {
-        let a = pollster::block_on(Instance::default().request_adapter(&Default::default()))
-            .map_err(|e| {
-                jadro::tf!(
-                    "Grafický adaptér není dostupný: {e}",
-                    "No graphics adapter is available: {e}"
-                )
-            })?;
+        #[cfg(windows)]
+        let a = Self::adapter().map(|(_, a)| a);
+        #[cfg(unix)]
+        let a = pollster::block_on(Instance::default().request_adapter(&Default::default()));
+        let a = a.map_err(|e| {
+            jadro::tf!(
+                "Grafický adaptér není dostupný: {e}",
+                "No graphics adapter is available: {e}"
+            )
+        })?;
         let (d, q) = pollster::block_on(a.request_device(&DeviceDescriptor {
             required_limits: a.limits(),
             ..Default::default()

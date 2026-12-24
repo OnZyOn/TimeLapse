@@ -117,8 +117,14 @@ impl Aplikace {
             odstavec(
                 ui,
                 t!(
-                    "Fotky označíte klepnutím s ⌘ v pásu nebo tabulce.",
-                    "⌘-click photos in the filmstrip or table to select them."
+                    crate::platforma(
+                        "Fotky označíte klepnutím s ⌘ v pásu nebo tabulce.",
+                        "Fotky označíte klepnutím s Ctrl v pásu nebo tabulce."
+                    ),
+                    crate::platforma(
+                        "⌘-click photos in the filmstrip or table to select them.",
+                        "Ctrl-click photos in the filmstrip or table to select them."
+                    )
                 ),
             );
             if Tl::nove(t!("Vybrat vzorové automaticky", "Pick automatically"))

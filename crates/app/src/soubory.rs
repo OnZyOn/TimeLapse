@@ -14,9 +14,16 @@ pub struct Prostredi {
 }
 impl Prostredi {
     pub fn vychozi() -> Self {
+        #[cfg(unix)]
         let domov = PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/tmp".into()));
         Self {
+            #[cfg(windows)]
+            data: crate::windows::slozka("APPDATA"),
+            #[cfg(windows)]
+            mezipamet: crate::windows::slozka("LOCALAPPDATA").join("Cache"),
+            #[cfg(unix)]
             data: domov.join("Library/Application Support/TimeLapse"),
+            #[cfg(unix)]
             mezipamet: domov.join("Library/Caches/cz.onzy.timelapse"),
             offline: std::env::var_os("TIMELAPSE_OFFLINE").is_some_and(|v| v != "0"),
         }
@@ -175,7 +182,10 @@ pub fn bezpecny_nazev(s: &str) -> String {
     let s: String = s
         .chars()
         .map(|c| {
-            if matches!(c, '/' | ':' | '\0') {
+            if matches!(c, '/' | ':' | '\0')
+                || cfg!(windows)
+                    && (c.is_control() || matches!(c, '\\' | '<' | '>' | '"' | '|' | '?' | '*'))
+            {
                 '-'
             } else {
                 c
@@ -183,6 +193,8 @@ pub fn bezpecny_nazev(s: &str) -> String {
         })
         .collect();
     let s = s.trim().trim_start_matches('.').to_owned();
+    #[cfg(windows)]
+    let s = crate::windows::nazev(s.trim_end_matches(['.', ' ']));
     if s.is_empty() {
         jadro::t!("Časosběr", "Timelapse").into()
     } else {

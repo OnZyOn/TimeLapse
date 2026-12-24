@@ -389,6 +389,7 @@ fn skutecne_fotky() {
 }
 
 #[test]
+#[cfg(unix)]
 fn chyba_zapisu_zastavi_ukonceni_i_prechod() {
     use std::os::unix::fs::PermissionsExt;
     struct Prava(PathBuf, std::fs::Permissions);

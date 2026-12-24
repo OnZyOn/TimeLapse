@@ -168,8 +168,14 @@ impl Aplikace {
                     odstavec(
                         ui,
                         t!(
-                            "Chybějící okraj se doplní ze sousedních snímků, zbytek domaluje vlastní AI v tomto Macu. Obraz zůstane celý.",
-                            "Missing edges come from neighboring frames and the app’s own AI on this Mac paints the rest. The picture stays whole."
+                            crate::platforma(
+                                "Chybějící okraj se doplní ze sousedních snímků, zbytek domaluje vlastní AI v tomto Macu. Obraz zůstane celý.",
+                                "Chybějící okraj se doplní ze sousedních snímků, zbytek domaluje vlastní AI v tomto počítači. Obraz zůstane celý."
+                            ),
+                            crate::platforma(
+                                "Missing edges come from neighboring frames and the app’s own AI on this Mac paints the rest. The picture stays whole.",
+                                "Missing edges come from neighboring frames and the app’s own AI on this PC paints the rest. The picture stays whole."
+                            )
                         ),
                     );
                     let snimky = pocet(n, ["snímku", "snímcích", "snímcích"], ["frame", "frames"]);

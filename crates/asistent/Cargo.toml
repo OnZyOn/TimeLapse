@@ -10,7 +10,9 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tempfile.workspace = true
-libc.workspace = true
 image.workspace = true
 
 [dev-dependencies]
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

@@ -754,7 +754,10 @@ impl Aplikace {
         ui.spacing_mut().item_spacing.x = 4.;
         if IkonaTl::nova(
             Ikona::Kopirovat,
-            jadro::t!("Kopírovat úpravy (⌘C)", "Copy edits (⌘C)"),
+            jadro::t!(
+                crate::platforma("Kopírovat úpravy (⌘C)", "Kopírovat úpravy (Ctrl+C)"),
+                crate::platforma("Copy edits (⌘C)", "Copy edits (Ctrl+C)")
+            ),
         )
         .velikost(36.)
         .ukaz(ui)
@@ -764,7 +767,10 @@ impl Aplikace {
         }
         if IkonaTl::nova(
             Ikona::Vlozit,
-            jadro::t!("Vložit úpravy (⌘V)", "Paste edits (⌘V)"),
+            jadro::t!(
+                crate::platforma("Vložit úpravy (⌘V)", "Vložit úpravy (Ctrl+V)"),
+                crate::platforma("Paste edits (⌘V)", "Paste edits (Ctrl+V)")
+            ),
         )
         .velikost(36.)
         .povoleno(self.schranka.is_some())

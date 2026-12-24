@@ -72,8 +72,12 @@ fn rez(data: &[u8], vaha: u16) -> Option<u32> {
 /// Když v systému chybí, zůstane písmo vestavěné v egui.
 fn pisma() -> egui::FontDefinitions {
     let mut f = egui::FontDefinitions::default();
+    #[cfg(windows)]
+    let zaloha = f.families[&FontFamily::Proportional].clone();
+    #[cfg(unix)]
     let mut zaloha = f.families[&FontFamily::Proportional].clone();
     // Znaky kláves ⌘ ⇧ a šipky v Helvetice nejsou.
+    #[cfg(unix)]
     for (k, soubor) in ["LucidaGrande.ttc", "Apple Symbols.ttf"]
         .into_iter()
         .enumerate()
@@ -84,11 +88,22 @@ fn pisma() -> egui::FontDefinitions {
             zaloha.insert(k, soubor.into());
         }
     }
+    #[cfg(unix)]
     let soubor = std::fs::read("/System/Library/Fonts/HelveticaNeue.ttc").unwrap_or_default();
     for (rodina, jmeno, vaha) in [
         (FontFamily::Proportional, "Základní", 400),
         (FontFamily::Name(TUCNE.into()), "Střední", 500),
     ] {
+        #[cfg(windows)]
+        let soubor = {
+            let nacti = |j: &str| std::fs::read(std::path::Path::new(r"C:\Windows\Fonts").join(j));
+            if vaha == 400 {
+                nacti("segoeui.ttf")
+            } else {
+                nacti("seguisb.ttf").or_else(|_| nacti("segoeuib.ttf"))
+            }
+            .unwrap_or_default()
+        };
         let mut poradi = zaloha.clone();
         if let Some(i) = rez(&soubor, vaha) {
             let mut d = egui::FontData::from_owned(soubor.clone());

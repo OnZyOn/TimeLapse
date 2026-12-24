@@ -8,6 +8,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::ram;
+#[cfg(unix)]
 pub fn ram() -> u64 {
     static RAM: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *RAM.get_or_init(|| {

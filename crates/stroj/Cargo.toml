@@ -19,6 +19,11 @@ serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 wgpu.workspace = true
-libc.workspace = true
 image.workspace = true
 dokresleni.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_SystemInformation"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

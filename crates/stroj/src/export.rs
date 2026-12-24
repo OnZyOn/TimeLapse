@@ -4,10 +4,21 @@ use obraz::Vystup;
 use rayon::prelude::*;
 use std::fs;
 use std::ops::Range;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
-use std::{collections::VecDeque, ffi::CString, sync::mpsc::sync_channel};
+use std::{collections::VecDeque, sync::mpsc::sync_channel};
+
+#[cfg(windows)]
+use crate::windows::{identita, vydat};
+#[cfg(unix)]
+use std::ffi::CString;
+#[cfg(unix)]
+fn identita(p: &Path) -> std::io::Result<(u64, u64)> {
+    let m = p.metadata()?;
+    Ok((m.dev(), m.ino()))
+}
 
 const PREDPONA: &str = ".timelapse-";
 
@@ -20,8 +31,8 @@ fn zaznam(cache: &Path, tmp: &Path) -> std::io::Result<tempfile::NamedTempFile> 
         .tempfile_in(cache)?;
     f.as_file().try_lock()?;
     let cesta = tmp.canonicalize()?;
-    let m = cesta.metadata()?;
-    serde_json::to_writer(&mut f, &(m.dev(), m.ino(), cesta))?;
+    let (disk, id) = identita(&cesta)?;
+    serde_json::to_writer(&mut f, &(disk, id, cesta))?;
     f.flush()?;
     Ok(f)
 }
@@ -59,7 +70,7 @@ pub(super) fn uklid(cache: &Path) {
         }
         if let Ok(m) = fs::symlink_metadata(&cesta)
             && m.is_dir()
-            && (m.dev(), m.ino()) == (disk, id)
+            && identita(&cesta).ok() == Some((disk, id))
             && fs::remove_dir_all(&cesta).is_ok()
         {
             let _ = fs::remove_file(e.path());
@@ -171,10 +182,12 @@ fn velikost(p: &Projekt, i: usize, n: &NastaveniExportu) -> Option<(u32, u32)> {
 pub(super) fn rozmery(p: &Projekt, n: &NastaveniExportu) -> Option<(u32, u32)> {
     velikost(p, p.snimky.iter().position(|s| !s.vynechan)?, n)
 }
+#[cfg(unix)]
 fn cesta(c: &Path) -> Vysledek<CString> {
     CString::new(c.as_os_str().as_encoded_bytes())
         .map_err(|_| jadro::t!("Neplatná cesta.", "Invalid path.").into())
 }
+#[cfg(unix)]
 fn vydat(od: &Path, kam: &Path) -> Vysledek<()> {
     let (a, b) = (cesta(od)?, cesta(kam)?);
     // Oba řetězce platí po dobu volání. Výhradní přejmenování chrání i souběžně vzniklý cíl.
@@ -189,6 +202,7 @@ fn vydat(od: &Path, kam: &Path) -> Vysledek<()> {
 }
 // exFAT neumí RENAME_EXCL. Každé jméno obsadíme výhradně, včetně snímků
 // v nové složce, do které už mezitím může zapisovat i někdo jiný.
+#[cfg(unix)]
 fn vydat_bez_priznaku(od: &Path, kam: &Path) -> std::io::Result<()> {
     if fs::symlink_metadata(od)?.is_dir() {
         fs::create_dir(kam)?;
@@ -207,6 +221,7 @@ fn vydat_bez_priznaku(od: &Path, kam: &Path) -> std::io::Result<()> {
         presun_soubor(od, kam)
     }
 }
+#[cfg(unix)]
 fn presun_soubor(od: &Path, kam: &Path) -> std::io::Result<()> {
     let _rezervace = fs::File::create_new(kam)?;
     if let Err(e) = fs::rename(od, kam) {
@@ -232,6 +247,7 @@ fn dokonci_vydani(tmp: tempfile::TempDir, od: &Path, kam: &Path) -> Vysledek<()>
 }
 
 #[test]
+#[cfg(unix)]
 fn vydani_na_exfat() {
     let d = tempfile::tempdir().unwrap();
     let od = d.path().join("zdroj");
@@ -256,12 +272,8 @@ fn vydani_na_exfat() {
 }
 
 fn misto(c: &Path, n: usize, w: u32, h: u32, f: Format) -> Vysledek<()> {
-    let c = cesta(c)?;
-    let mut stat = std::mem::MaybeUninit::uninit();
-    // Systém vyplní strukturu pouze při úspěchu.
-    if unsafe { libc::statvfs(c.as_ptr(), stat.as_mut_ptr()) } == 0 {
-        let a = unsafe { stat.assume_init() };
-        let volno = a.f_bavail as f64 * a.f_frsize as f64;
+    if let Some(volno) = crate::mezipamet::volne_misto(c) {
+        let volno = volno as f64;
         let odhad = n as f64
             * w as f64
             * h as f64
@@ -737,7 +749,7 @@ fn nahrady_jen_v_exportovanem_useku() {
 }
 
 fn vydat_snimek(p: &Projekt, zbytek: &[PathBuf], od: &Path, cil: &Path) -> Vysledek<()> {
-    let cil_meta = match cil.metadata() {
+    let cil_meta = match identita(cil) {
         Ok(m) => Some(m),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
@@ -750,11 +762,9 @@ fn vydat_snimek(p: &Projekt, zbytek: &[PathBuf], od: &Path, cil: &Path) -> Vysle
         .chain(zbytek)
     {
         if cesta == cil
-            || cil_meta.as_ref().is_some_and(|m| {
-                cesta
-                    .metadata()
-                    .is_ok_and(|f| (f.dev(), f.ino()) == (m.dev(), m.ino()))
-            })
+            || cil_meta
+                .as_ref()
+                .is_some_and(|m| identita(cesta).is_ok_and(|f| f == *m))
         {
             return Err(jadro::t!(
                 "Zdrojovou fotku nelze přepsat. Zvolte jiný název.",
@@ -1133,6 +1143,7 @@ fn prolnuti_a_okraje() {
 
 const DEKODERY: usize = 6;
 /// Paměť pro zdrojové i výsledné snímky. Víc než 2,5 GB už export nezrychlí.
+#[cfg(unix)]
 fn rozpocet() -> u64 {
     static R: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *R.get_or_init(|| {
@@ -1154,6 +1165,10 @@ fn rozpocet() -> u64 {
             1_000_000_000
         }
     })
+}
+#[cfg(windows)]
+fn rozpocet() -> u64 {
+    (crate::ram() / 8).min(2_500_000_000)
 }
 struct Sousedni {
     limit: u64,
@@ -1598,6 +1613,7 @@ mod testy_proudu {
         Davka::nova(i, [(w, 4000); 3].into_iter())
     }
     #[test]
+    #[cfg(unix)]
     fn rozpocet() {
         let male = [davka(0, 6000), davka(1, 6000)];
         let velke = [davka(0, 15000), davka(1, 15000)];
@@ -1799,4 +1815,19 @@ mod testy_proudu {
         });
         assert!(e.to_string().contains("pracovního vlákna"));
     }
+}
+
+#[test]
+fn vydani_neprepise_cil() {
+    let d = tempfile::tempdir().unwrap();
+    let a = d.path().join("příprava");
+    let b = d.path().join("hotovo");
+    fs::write(&a, b"novy").unwrap();
+    fs::write(&b, b"stary").unwrap();
+    assert!(vydat(&a, &b).is_err());
+    assert_eq!(fs::read(&b).unwrap(), b"stary");
+    assert_eq!(fs::read(&a).unwrap(), b"novy");
+    fs::remove_file(&b).unwrap();
+    vydat(&a, &b).unwrap();
+    assert_eq!(fs::read(b).unwrap(), b"novy");
 }

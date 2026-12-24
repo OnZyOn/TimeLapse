@@ -22,7 +22,10 @@ impl Misto {
         }
     }
 }
-fn volne_misto(cesta: &Path) -> Option<u64> {
+#[cfg(windows)]
+pub(super) use crate::windows::volne_misto;
+#[cfg(unix)]
+pub(super) fn volne_misto(cesta: &Path) -> Option<u64> {
     let c = std::ffi::CString::new(cesta.as_os_str().as_encoded_bytes()).ok()?;
     let mut udaje = std::mem::MaybeUninit::uninit();
     if unsafe { libc::statvfs(c.as_ptr(), udaje.as_mut_ptr()) } != 0 {
@@ -291,6 +294,7 @@ fn uklid_po_padu() {
         f.set_modified(stare).unwrap();
     }
     fs::write(d.cesta.join(".tmpABC123"), b"x").unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(d.cesta.join("nova.tl"), d.cesta.join(".tmpABC124")).unwrap();
     let zapis = d.cesta.join(".stroj-abcd12");
     fs::write(&zapis, b"zapis").unwrap();
@@ -298,6 +302,7 @@ fn uklid_po_padu() {
     assert!(zapis.exists());
     assert!(!d.cesta.join(".tmpaB1234").exists());
     assert!(!d.cesta.join(".stroj-abc123").exists());
+    #[cfg(unix)]
     assert!(d.cesta.join(".tmpABC124").is_symlink());
     assert!(d.cesta.join(".tmpcizi").exists() && d.cesta.join(".stroj-abc123.bak").exists());
     assert_eq!(d.bajty.load(Relaxed), 4);
