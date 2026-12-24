@@ -107,7 +107,11 @@ impl Aplikace {
                 .collect();
             p.korekce.clear();
             p.snimky = snimky;
+            if let Some(s) = &mut p.stabilizace {
+                s.mereni = None;
+            }
         });
+        self.zrus_mereni_pohybu();
         self.pohled.snimek = (self.pohled.snimek * nove / stare).min(nove - 1);
         self.pohled.osa_od = 0.;
         self.pohled.osa_n = nove as f64;

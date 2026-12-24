@@ -13,7 +13,7 @@ impl Aplikace {
         let aktivni = p
             .stabilizace
             .as_ref()
-            .is_some_and(|s| s.zapnuto && s.mereni.is_some());
+            .is_some_and(|s| s.zapnuto && p.pohyb_zmeren());
         if sekce_se_stavem(
             ui,
             "Dron",
@@ -25,7 +25,7 @@ impl Aplikace {
                 self.obsah_dronu(ui);
             },
         ) {
-            self.stroj.zrus(Uloha::Stabilizace);
+            self.zrus_mereni_pohybu();
             self.panel.rezim_dronu = RezimStabilizace::default();
             self.uprav(|p| p.stabilizace = None);
         }
@@ -35,16 +35,25 @@ impl Aplikace {
         if self.prubeh_ui(ui, Uloha::Stabilizace, t!("Zrušit", "Cancel")) {
             return;
         }
-        let puvodni = self.projekt().and_then(|p| p.stabilizace.as_ref());
+        let Some(p) = self.projekt() else { return };
+        let puvodni = p.stabilizace.as_ref();
         let vychozi = Stabilizace::default();
         let mut s = puvodni.cloned().unwrap_or_default();
         let w = ui.available_width();
-        let zmereno = s.mereni.is_some();
+        let zmereno = p.pohyb_zmeren();
         if zmereno {
             zaskrtnuti(
                 ui,
                 &mut s.zapnuto,
                 t!("Vyrovnání zapnuté", "Stabilization on"),
+            );
+        } else if puvodni.is_some() {
+            odstavec(
+                ui,
+                t!(
+                    "Snímky se změnily, změřte pohyb znovu.",
+                    "The frames changed. Measure motion again."
+                ),
             );
         } else {
             odstavec(
@@ -71,7 +80,7 @@ impl Aplikace {
             w,
         );
 
-        if let Some(m) = &s.mereni {
+        if let Some(m) = s.mereni.as_ref().filter(|_| zmereno) {
             let procenta = Rozsah {
                 jednotka: " %",
                 ..Rozsah::KLADNY
@@ -161,7 +170,12 @@ impl Aplikace {
                     }
                 }
             }
-            let odhady = m.pozy.iter().filter(|p| p.odhad).count();
+            let odhady = m
+                .pozy
+                .iter()
+                .zip(&p.snimky)
+                .filter(|(p, s)| p.odhad && !s.vynechan)
+                .count();
             if odhady > 0 {
                 let snimky = pocet(odhady, ["snímek", "snímky", "snímků"], ["frame", "frames"]);
                 let sloveso = match odhady {
@@ -172,7 +186,7 @@ impl Aplikace {
                 odstavec(
                     ui,
                     tf!(
-                        "{snimky} {sloveso} změřit, pohyb se dopočítal ze sousedů.",
+                        "{snimky} {sloveso} změřit. Pohyb se dopočítal ze sousedů.",
                         "{snimky} could not be measured. Motion was estimated from neighboring frames."
                     ),
                 );
