@@ -1,0 +1,22 @@
+[package]
+name = "stroj"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+jadro.workspace = true
+deflicker.workspace = true
+obraz.workspace = true
+apple.workspace = true
+asistent.workspace = true
+half.workspace = true
+bytemuck.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+wgpu.workspace = true
+libc.workspace = true
+image.workspace = true

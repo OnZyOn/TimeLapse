@@ -1,0 +1,650 @@
+//! Krok Deflicker: spuštění, výsledek a všechna nastavení odstranění blikání.
+use crate::aplikace::Aplikace;
+use crate::ikony::{self, Ikona};
+use crate::prvky::*;
+use crate::vzhled::*;
+use eframe::egui::{
+    self, Align2, Color32, Rect, Sense, Ui, WidgetInfo, accesskit::Role, pos2, vec2,
+};
+use stroj::Uloha;
+
+/// Řádek seznamu s popisem vlevo a tlačítkem smazání vpravo. Vrací (klepnutí, smazání).
+fn polozka_seznamu(
+    ui: &mut Ui,
+    klic: impl std::hash::Hash + Copy + std::fmt::Debug,
+    ikona: Ikona,
+    barva: Color32,
+    s: &str,
+    smazat: Option<&str>,
+    vybrana: bool,
+) -> (bool, bool) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::hover());
+    let o = ui.interact(r, ui.scope_id().with(klic), Sense::click());
+    let p = ui.painter();
+    if vybrana || o.hovered() {
+        p.rect_filled(
+            r,
+            RADIUS as f32,
+            if vybrana {
+                PRVEK
+            } else {
+                PRVEK.gamma_multiply(0.5)
+            },
+        );
+    }
+    ikony::kresli(
+        p,
+        ikony::stred(Rect::from_center_size(
+            pos2(r.left() + 16., r.center().y),
+            vec2(20., 20.),
+        )),
+        ikona,
+        barva,
+    );
+    text_do(
+        p,
+        pos2(r.left() + 34., r.center().y),
+        Align2::LEFT_CENTER,
+        s,
+        zaklad(),
+        TEXT,
+        r.width() - 72.,
+    );
+    o.widget_info(|| WidgetInfo::selected(Role::ListItem, true, vybrana, s));
+    let mut smaz = false;
+    if let Some(d) = smazat {
+        let c = Rect::from_center_size(pos2(r.right() - 16., r.center().y), vec2(RADEK, RADEK));
+        let mut u = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("smazat", format!("{klic:?}")))
+                .max_rect(c),
+        );
+        smaz = IkonaTl::nova(Ikona::Krizek, d)
+            .barva(TEXT2)
+            .ukaz(&mut u)
+            .clicked();
+    }
+    (o.clicked() && !smaz, smaz)
+}
+
+impl Aplikace {
+    /// Průběh úlohy s možností zrušení.
+    pub(super) fn prubeh_ui(&mut self, ui: &mut Ui, u: Uloha, popis_zruseni: &str) -> bool {
+        let Some(q) = self.uloha(u) else { return false };
+        nadpis(ui, &q.popis);
+        ui.add_space(4.);
+        pruh(ui, q.podil());
+        ui.add_space(8.);
+        let zbyva = q.zbyva().map_or("Odhaduje se zbývající čas…".into(), |d| {
+            format!("Zbývá asi {}", trvani(d.as_secs_f64().max(1.).round()))
+        });
+        udaj(
+            ui,
+            &zbyva,
+            &format!(
+                "{} z {}",
+                cislo(q.hotovo as f64, 0),
+                cislo(q.celkem as f64, 0)
+            ),
+        );
+        ui.add_space(8.);
+        let w = ui.available_width();
+        if Tl::nove(popis_zruseni)
+            .ikona(Ikona::Krizek)
+            .sirka(w)
+            .ukaz(ui)
+            .clicked()
+        {
+            self.stroj.zrus(u);
+        }
+        true
+    }
+
+    pub(super) fn panel_deflicker(&mut self, ui: &mut Ui) {
+        let plati = self.deflicker_plati();
+        let w = ui.available_width();
+        if !self.prubeh_ui(ui, Uloha::Deflicker, "Zrušit odstranění blikání") {
+            if plati == Some(false) {
+                zprava(
+                    ui,
+                    Ikona::Varovani,
+                    VAROVANI,
+                    "Úpravy se změnily, spusťte znovu. Dosavadní výsledek nemusí sedět.",
+                );
+                ui.add_space(8.);
+            }
+            let popis = if plati == Some(true) {
+                "Odstranit blikání znovu"
+            } else {
+                "Odstranit blikání"
+            };
+            let t = if plati == Some(true) {
+                Tl::nove(popis)
+            } else {
+                Tl::hlavni(popis)
+            };
+            if t.ikona(Ikona::Skok)
+                .vyska(36.)
+                .sirka(w)
+                .povoleno(self.n() > 1)
+                .ukaz(ui)
+                .clicked()
+            {
+                self.deflickeruj();
+            }
+            if plati.is_none() {
+                ui.add_space(8.);
+                odstavec(
+                    ui,
+                    "Změří jas po všech úpravách, vyrovná skoky expozice a vyhladí blikání. Fotografie se nemění a krok jde vrátit.",
+                );
+            }
+        }
+        let Some(o) = &self.otevreny else { return };
+        let mut d = o.p.deflicker.clone();
+        let pred = d.clone();
+        let bok = o.bok.clone();
+        let (i, n) = (self.pohled.snimek, o.n());
+        let krivky = self.krivky.clone();
+        if plati.is_some() {
+            ui.add_space(12.);
+            if let (Some(a), Some(b)) = (bok.rms_pred, bok.rms_po) {
+                vysledek(ui, a, b);
+                ui.add_space(8.);
+                udaj(ui, "Provedených průchodů", &bok.pruchody.to_string());
+            }
+            if !krivky.skoky.is_empty() && d.skoky {
+                udaj(
+                    ui,
+                    "Vyrovnaných skoků expozice",
+                    &krivky.skoky.len().to_string(),
+                );
+            }
+            vypinac(ui, "Používat korekci", &mut d.zapnuto);
+        }
+        let prepaly: Vec<f32> = krivky
+            .prepaly
+            .iter()
+            .copied()
+            .filter(|x| x.is_finite())
+            .collect();
+        let podil = prepaly.iter().sum::<f32>() / prepaly.len().max(1) as f32;
+        if podil > 0.2 {
+            ui.add_space(8.);
+            zprava(
+                ui,
+                Ikona::Varovani,
+                VAROVANI,
+                &format!(
+                    "V měřené části je {} % přepalů, takže měření blikání tam není spolehlivé. Snižte expozici nebo zvolte jinou oblast.",
+                    cislo(podil as f64 * 100., 0)
+                ),
+            );
+        }
+        ui.add_space(12.);
+
+        let zaklad_ = jadro::NastaveniDeflickeru::default();
+        let zm = (d.perioda, d.sila, d.limit, d.pruchody)
+            != (
+                zaklad_.perioda,
+                zaklad_.sila,
+                zaklad_.limit,
+                zaklad_.pruchody,
+            );
+        if sekce(ui, "Vyhlazení", true, zm, |ui| {
+            posuvnik(
+                ui,
+                "Hladkost",
+                &mut d.perioda,
+                Rozsah {
+                    od: 5.,
+                    do_: 300.,
+                    vychozi: 30.,
+                    krok: 1.,
+                    znamenko: false,
+                    jednotka: "\u{a0}sn.",
+                    logaritmicky: true,
+                    ..Rozsah::STO
+                },
+            );
+            odstavec(
+                ui,
+                format!(
+                    "Změny jasu kratší než asi {} se vyhladí, pomalejší zůstanou. Vyšší hodnota znamená klidnější obraz.",
+                    pocet(d.perioda as usize, "snímek", "snímky", "snímků")
+                ),
+            );
+            ui.add_space(6.);
+            let mut sila = d.sila * 100.;
+            if posuvnik(
+                ui,
+                "Síla",
+                &mut sila,
+                Rozsah {
+                    vychozi: 100.,
+                    jednotka: "\u{a0}%",
+                    ..Rozsah::KLADNY
+                },
+            ) {
+                d.sila = sila / 100.;
+            }
+            posuvnik(
+                ui,
+                "Limit korekce",
+                &mut d.limit,
+                Rozsah {
+                    od: 0.1,
+                    do_: 3.,
+                    vychozi: 1.,
+                    krok: 0.1,
+                    desetin: 1,
+                    znamenko: false,
+                    jednotka: "\u{a0}EV",
+                    ..Rozsah::STO
+                },
+            );
+            let mut pr = d.pruchody as f32;
+            if posuvnik(
+                ui,
+                "Max. průchodů",
+                &mut pr,
+                Rozsah {
+                    od: 1.,
+                    do_: 6.,
+                    vychozi: 6.,
+                    znamenko: false,
+                    ..Rozsah::STO
+                },
+            ) {
+                d.pruchody = pr as u8;
+            }
+        }) {
+            (d.perioda, d.sila, d.limit, d.pruchody) = (
+                zaklad_.perioda,
+                zaklad_.sila,
+                zaklad_.limit,
+                zaklad_.pruchody,
+            );
+        }
+
+        if sekce(ui, "Měřené oblasti", true, !d.oblasti.is_empty(), |ui| {
+            if d.oblasti.is_empty() {
+                odstavec(
+                    ui,
+                    "Měří se celý snímek. Pro přesnější výsledek tažením přes náhled vyznačte klidnou část, třeba oblohu.",
+                );
+            }
+            let mut smazat = None;
+            for (k, a) in d.oblasti.iter().enumerate() {
+                let plocha = (a[2] - a[0]) * (a[3] - a[1]) * 100.;
+                let s = format!(
+                    "Oblast {} · {}\u{a0}% snímku",
+                    k + 1,
+                    cislo(plocha as f64, 0)
+                );
+                let vybrana = self.pohled.oblast == Some(k);
+                let (klep, smaz) = polozka_seznamu(
+                    ui,
+                    ("oblast", k),
+                    Ikona::Oblast,
+                    if vybrana { MODRA_SVETLA } else { TEXT2 },
+                    &s,
+                    Some("Smazat oblast"),
+                    vybrana,
+                );
+                if klep {
+                    self.pohled.oblast = Some(k);
+                }
+                if smaz {
+                    smazat = Some(k);
+                }
+            }
+            if let Some(k) = smazat {
+                d.oblasti.remove(k);
+                self.pohled.oblast = None;
+            }
+        }) {
+            d.oblasti.clear();
+            self.pohled.oblast = None;
+        }
+
+        if sekce(
+            ui,
+            "Skoky a barvy",
+            true,
+            !d.skoky || d.barva || !d.dlouhodoba.is_empty(),
+            |ui| {
+                vypinac(ui, "Vyrovnat skoky expozice", &mut d.skoky).on_hover_text(
+                    "Plynule rozloží změny času, clony a ISO, které jste během focení udělali.",
+                );
+                vypinac(ui, "Vyhladit teplotu a odstín", &mut d.barva);
+                let mut e = bod_krivky(&d.dlouhodoba, i);
+                if ui
+                    .add_enabled_ui(d.skoky, |ui| {
+                        posuvnik(
+                            ui,
+                            "Jas zde",
+                            &mut e,
+                            Rozsah {
+                                od: -3.,
+                                do_: 3.,
+                                krok: 0.05,
+                                desetin: 2,
+                                jednotka: "\u{a0}EV",
+                                ..Rozsah::STO
+                            },
+                        )
+                    })
+                    .inner
+                {
+                    d.dlouhodoba.insert(i, e);
+                }
+                odstavec(
+                    ui,
+                    "Přidá bod dlouhodobé křivky jasu na současný snímek. Mezi body se jas mění plynule.",
+                );
+                ui.add_space(6.);
+                let mut smazat = None;
+                for (&k, e) in &d.dlouhodoba {
+                    let s = format!("Snímek {} · {}\u{a0}EV", k + 1, se_znamenkem(*e as f64, 2));
+                    let (klep, smaz) = polozka_seznamu(
+                        ui,
+                        ("dlouhodoba", k),
+                        Ikona::KlicPlny,
+                        TEXT2,
+                        &s,
+                        Some("Smazat bod jasu"),
+                        k == i,
+                    );
+                    if klep {
+                        self.jdi(k);
+                    }
+                    if smaz {
+                        smazat = Some(k);
+                    }
+                }
+                if let Some(k) = smazat {
+                    d.dlouhodoba.remove(&k);
+                }
+            },
+        ) {
+            d.skoky = true;
+            d.barva = false;
+            d.dlouhodoba.clear();
+        }
+
+        let zm = !d.chranene.is_empty() || !d.strihy.is_empty() || !d.rucni_skoky.is_empty();
+        if sekce(ui, "Úseky a střihy", false, zm, |ui| {
+            odstavec(
+                ui,
+                "V chráněném úseku se nic nevyhlazuje. Hodí se pro blesky, ohňostroj nebo mrak přes slunce.",
+            );
+            ui.add_space(8.);
+            let w = ui.available_width();
+            match self.panel.usek_od {
+                None => {
+                    if Tl::nove("Chránit od tohoto snímku")
+                        .ikona(Ikona::Ochrana)
+                        .sirka(w)
+                        .ukaz(ui)
+                        .clicked()
+                    {
+                        self.panel.usek_od = Some(i);
+                    }
+                }
+                Some(od) => {
+                    zprava(
+                        ui,
+                        Ikona::Ochrana,
+                        HOTOVO,
+                        &format!(
+                            "Úsek začíná na snímku {}. Přejděte na poslední snímek úseku.",
+                            od + 1
+                        ),
+                    );
+                    ui.add_space(8.);
+                    ui.horizontal(|ui| {
+                        let w = (w - 8.) / 2.;
+                        if Tl::nove("Zrušit").sirka(w).ukaz(ui).clicked() {
+                            self.panel.usek_od = None;
+                        }
+                        if Tl::hlavni("Ukončit zde").sirka(w).ukaz(ui).clicked() {
+                            d.chranene.push(meze_useku(od, i, n));
+                            slouc(&mut d.chranene);
+                            self.panel.usek_od = None;
+                        }
+                    });
+                }
+            }
+            ui.add_space(8.);
+            let mut strih = d.strihy.contains(&i);
+            let mut skok = d.rucni_skoky.contains(&i);
+            ui.add_enabled_ui(i > 0, |ui| {
+                if vypinac(ui, "Od tohoto snímku nový záběr", &mut strih).changed() {
+                    prepni(&mut d.strihy, i);
+                }
+                if vypinac(ui, "Tady se změnila expozice", &mut skok)
+                    .on_hover_text(
+                        "Pro fotografie bez údajů o expozici, kde skok nejde najít automaticky.",
+                    )
+                    .changed()
+                {
+                    prepni(&mut d.rucni_skoky, i);
+                }
+            });
+            ui.add_space(4.);
+            let mut jdi = None;
+            let mut smaz_usek = None;
+            for (k, [a, b]) in d.chranene.iter().enumerate() {
+                let s = format!("Chráněno {} až {}", a + 1, b + 1);
+                let (klep, smaz) = polozka_seznamu(
+                    ui,
+                    ("usek", k),
+                    Ikona::Ochrana,
+                    HOTOVO,
+                    &s,
+                    Some("Zrušit ochranu"),
+                    false,
+                );
+                if klep {
+                    jdi = Some(*a);
+                }
+                if smaz {
+                    smaz_usek = Some(k);
+                }
+            }
+            if let Some(k) = smaz_usek {
+                d.chranene.remove(k);
+            }
+            for (seznam, ikona, s, zrus) in [
+                (
+                    &mut d.strihy,
+                    Ikona::Strih,
+                    "Nový záběr od snímku",
+                    "Zrušit střih",
+                ),
+                (
+                    &mut d.rucni_skoky,
+                    Ikona::Skok,
+                    "Změna expozice na snímku",
+                    "Zrušit skok",
+                ),
+            ] {
+                let mut pryc = None;
+                for &k in seznam.iter() {
+                    let (klep, smaz) = polozka_seznamu(
+                        ui,
+                        (s, k),
+                        ikona,
+                        TEXT2,
+                        &format!("{s} {}", k + 1),
+                        Some(zrus),
+                        k == i,
+                    );
+                    if klep {
+                        jdi = Some(k);
+                    }
+                    if smaz {
+                        pryc = Some(k);
+                    }
+                }
+                if let Some(k) = pryc {
+                    seznam.retain(|x| *x != k);
+                }
+            }
+            if let Some(k) = jdi {
+                self.jdi(k);
+            }
+        }) {
+            d.chranene.clear();
+            d.strihy.clear();
+            d.rucni_skoky.clear();
+        }
+
+        if !krivky.nejiste.is_empty() {
+            let mut jdi = None;
+            sekce(ui, "Nejisté snímky", false, false, |ui| {
+                odstavec(
+                    ui,
+                    "Tady se obraz mezi snímky změnil tak, že měření nemusí být přesné. Zkontrolujte je, případně je vynechte.",
+                );
+                ui.add_space(4.);
+                for &k in krivky.nejiste.iter().filter(|k| **k < n).take(100) {
+                    if polozka_seznamu(
+                        ui,
+                        ("nejisty", k),
+                        Ikona::Varovani,
+                        VAROVANI,
+                        &format!("Snímek {}", k + 1),
+                        None,
+                        k == i,
+                    )
+                    .0
+                    {
+                        jdi = Some(k);
+                    }
+                }
+                if krivky.nejiste.len() > 100 {
+                    odstavec(ui, format!("A dalších {}.", krivky.nejiste.len() - 100));
+                }
+            });
+            if let Some(k) = jdi {
+                self.jdi(k);
+            }
+        }
+        if d != pred {
+            self.uprav(|p| p.deflicker = d);
+        }
+    }
+}
+
+/// Dvě čísla vedle sebe: blikání před a po.
+fn vysledek(ui: &mut Ui, pred: f64, po: f64) {
+    let (r, o) = ui.allocate_exact_size(vec2(ui.available_width(), 64.), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(r, RADIUS as f32, PRVEK.gamma_multiply(0.55));
+    let x = [r.left() + 14., r.center().x + 14.];
+    for (x, s, v, b) in [
+        (x[0], "Blikání před", pred, TEXT2),
+        (x[1], "Blikání po", po, HOTOVO),
+    ] {
+        text(
+            p,
+            pos2(x, r.top() + 19.),
+            Align2::LEFT_CENTER,
+            s,
+            male(),
+            TEXT2,
+        );
+        let t = text(
+            p,
+            pos2(x, r.top() + 42.),
+            Align2::LEFT_CENTER,
+            &cislo(v, 3),
+            tucne(18.),
+            b,
+        );
+        text(
+            p,
+            pos2(t.right() + 5., r.top() + 43.5),
+            Align2::LEFT_CENTER,
+            "EV",
+            male(),
+            TEXT2,
+        );
+    }
+    ikony::kresli(
+        p,
+        pos2(r.center().x - 8., r.top() + 42.),
+        Ikona::Vpravo,
+        TEXT3,
+    );
+    o.widget_info(|| {
+        WidgetInfo::labeled(
+            Role::Label,
+            true,
+            format!("Blikání před {} EV, po {} EV", cislo(pred, 3), cislo(po, 3)),
+        )
+    });
+    o.on_hover_text("Průměrná odchylka jasu od plynulé křivky (RMS). Pod 0,01 EV ji oko nepozná.");
+}
+fn prepni(v: &mut Vec<usize>, i: usize) {
+    match v.binary_search(&i) {
+        Ok(k) => {
+            v.remove(k);
+        }
+        Err(k) => v.insert(k, i),
+    }
+}
+/// Seřadí úseky a spojí ty, které se překrývají nebo na sebe navazují.
+fn slouc(v: &mut Vec<[usize; 2]>) {
+    v.sort_unstable();
+    let mut o: Vec<[usize; 2]> = vec![];
+    for u in v.drain(..) {
+        match o.last_mut() {
+            Some(p) if u[0] <= p[1] + 1 => p[1] = p[1].max(u[1]),
+            _ => o.push(u),
+        }
+    }
+    *v = o;
+}
+/// Hodnota dlouhodobé křivky na snímku: přímka mezi body, za krajními body krajní hodnota.
+fn bod_krivky(b: &std::collections::BTreeMap<usize, f32>, i: usize) -> f32 {
+    match (b.range(..=i).next_back(), b.range(i..).next()) {
+        (Some((a, x)), Some((c, y))) if c > a => x + (y - x) * (i - a) as f32 / (c - a) as f32,
+        (Some((_, x)), _) | (_, Some((_, x))) => *x,
+        _ => 0.,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn useky_a_body() {
+        let mut v = vec![[10, 20], [0, 3], [15, 30], [4, 6]];
+        slouc(&mut v);
+        assert_eq!(v, [[0, 6], [10, 30]]);
+        let mut s = vec![5];
+        prepni(&mut s, 2);
+        prepni(&mut s, 5);
+        assert_eq!(s, [2]);
+        let b = [(10, 0.), (20, 1.)].into();
+        assert_eq!(
+            (bod_krivky(&b, 0), bod_krivky(&b, 15), bod_krivky(&b, 99)),
+            (0., 0.5, 1.)
+        );
+    }
+}
+
+fn meze_useku(od: usize, do_: usize, n: usize) -> [usize; 2] {
+    let posledni = n.saturating_sub(1);
+    [od.min(do_).min(posledni), od.max(do_).min(posledni)]
+}
+
+#[test]
+fn meze_chraneneho_useku() {
+    assert_eq!(meze_useku(89, 15, 30), [15, 29]);
+    assert_eq!(meze_useku(12, 4, 30), [4, 12]);
+    assert_eq!(meze_useku(80, 89, 30), [29, 29]);
+}

@@ -1,0 +1,655 @@
+use super::*;
+use std::{
+    env, fs,
+    io::{self, Read, Write},
+    os::{
+        fd::AsRawFd,
+        unix::{fs::PermissionsExt, process::CommandExt},
+    },
+    path::PathBuf,
+    process::{Command, ExitStatus, Stdio},
+    sync::atomic::Ordering::Relaxed,
+    thread,
+    time::{Duration, Instant},
+};
+
+const LIMIT: usize = 2 * 1024 * 1024;
+const CEKANI: Duration = Duration::from_secs(300);
+
+fn cesty() -> Vec<PathBuf> {
+    let mut cesty: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect();
+    if let Some(domov) = env::var_os("HOME").map(PathBuf::from) {
+        cesty.extend([domov.join(".local/bin"), domov.join(".npm-global/bin")]);
+    }
+    cesty.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
+    cesty.retain(|p| p.is_absolute());
+    cesty
+}
+
+fn prikaz(s: Sluzba, cesty: &[PathBuf]) -> Option<Command> {
+    let jmeno = match s {
+        Sluzba::Claude => "claude",
+        Sluzba::ChatGpt => "codex",
+    };
+    let cesta = cesty.iter().map(|p| p.join(jmeno)).find(|p| {
+        fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    })?;
+    let mut c = Command::new(cesta);
+    c.env_clear();
+    for k in [
+        "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "TERM",
+    ] {
+        if let Some(v) = env::var_os(k) {
+            c.env(k, v);
+        }
+    }
+    c.env("PATH", env::join_paths(cesty).ok()?);
+    Some(c)
+}
+
+fn docasna() -> io::Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+}
+
+fn nastav_neblokujici(fd: &impl AsRawFd) -> io::Result<()> {
+    // Mění se pouze příznaky otevřeného konce roury v rodiči.
+    let fd = fd.as_raw_fd();
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn cti(mut r: impl Read, data: &mut Vec<u8>, zbyva: usize) -> Vysledek<bool> {
+    let mut buf = [0; 8192];
+    let mut nacteno = 0;
+    while nacteno < 64 * 1024 {
+        match r.read(&mut buf) {
+            Ok(0) => return Ok(true),
+            Ok(n) if nacteno + n <= zbyva => {
+                data.extend_from_slice(&buf[..n]);
+                nacteno += n;
+            }
+            Ok(_) => return Err("Odpověď asistenta překročila 2 MB.".into()),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(false)
+}
+
+struct Vystup {
+    stav: ExitStatus,
+    ven: Vec<u8>,
+    chyby: Vec<u8>,
+}
+
+fn spust(c: &mut Command, vstup: &[u8], stop: &AtomicBool, cas: Duration) -> Vysledek<Vystup> {
+    if stop.load(Relaxed) {
+        return Err(Chyba::Zruseno);
+    }
+    let zacatek = Instant::now();
+    let mut proces = c
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let vysledek = (|| {
+        let chyba = || Chyba::from("Nepodařilo se připojit k asistentovi.");
+        let dovnitr = proces.stdin.take().ok_or_else(chyba)?;
+        let mut ven = proces.stdout.take().ok_or_else(chyba)?;
+        let mut chyby = proces.stderr.take().ok_or_else(chyba)?;
+        nastav_neblokujici(&dovnitr)?;
+        nastav_neblokujici(&ven)?;
+        nastav_neblokujici(&chyby)?;
+        let mut roura = Some(dovnitr);
+        let mut vstup = vstup;
+        let mut data = Vec::new();
+        let mut err = Vec::new();
+        loop {
+            if stop.load(Relaxed) {
+                return Err(Chyba::Zruseno);
+            }
+            if zacatek.elapsed() >= cas {
+                return Err("Asistent neodpověděl v časovém limitu.".into());
+            }
+            if vstup.is_empty() {
+                roura = None;
+            }
+            if let Some(w) = &mut roura {
+                let cast = &vstup[..vstup.len().min(64 * 1024)];
+                match w.write(cast) {
+                    Ok(n) => vstup = &vstup[n..],
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                        ) => {}
+                    Err(e) if e.kind() == io::ErrorKind::BrokenPipe => roura = None,
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            let zbyva = LIMIT - data.len() - err.len();
+            let konec = cti(&mut ven, &mut data, zbyva)?;
+            let zbyva = LIMIT - data.len() - err.len();
+            let konec_err = cti(&mut chyby, &mut err, zbyva)?;
+            if konec
+                && konec_err
+                && let Some(stav) = proces.try_wait()?
+            {
+                return Ok(Vystup {
+                    stav,
+                    ven: data,
+                    chyby: err,
+                });
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    })();
+    if vysledek.is_err() {
+        // Záporné PID označuje novou procesní skupinu založenou při spuštění.
+        unsafe {
+            libc::kill(-(proces.id() as i32), libc::SIGKILL);
+        }
+        let _ = proces.wait();
+    }
+    vysledek
+}
+
+fn prihlasen(s: Sluzba, v: &Vystup) -> bool {
+    if !v.stav.success() {
+        return false;
+    }
+    match s {
+        Sluzba::Claude => serde_json::from_slice::<Value>(&v.ven)
+            .is_ok_and(|v| v["loggedIn"] == true && v["authMethod"] == "claude.ai"),
+        Sluzba::ChatGpt => [&v.ven, &v.chyby].iter().any(|b| {
+            String::from_utf8_lossy(b)
+                .lines()
+                .any(|l| l.trim() == "Logged in using ChatGPT")
+        }),
+    }
+}
+
+fn stav_v(s: Sluzba, cesty: &[PathBuf], stop: &AtomicBool) -> Vysledek<Stav> {
+    let Some(mut c) = prikaz(s, cesty) else {
+        return Ok(Stav::Chybi);
+    };
+    let d = docasna()?;
+    c.current_dir(d.path());
+    match s {
+        Sluzba::Claude => c.args(["--safe-mode", "auth", "status", "--json"]),
+        Sluzba::ChatGpt => c.args(["login", "status"]),
+    };
+    let v = spust(&mut c, b"", stop, Duration::from_secs(10))?;
+    Ok(if prihlasen(s, &v) {
+        Stav::Prihlasen(s.nazev().into())
+    } else {
+        Stav::Neprihlasen
+    })
+}
+
+pub fn stav(s: Sluzba) -> Stav {
+    stav_v(s, &cesty(), &AtomicBool::new(false)).unwrap_or(Stav::Neprihlasen)
+}
+
+/// Modely nabízené v oficiálním nástroji ChatGPT. Čte místní katalog, dotaz nikam neposílá.
+pub(crate) fn modely_chatgpt() -> Option<Vec<Model>> {
+    let mut c = prikaz(Sluzba::ChatGpt, &cesty())?;
+    let d = docasna().ok()?;
+    c.current_dir(d.path()).args(["debug", "models"]);
+    let v = spust(
+        &mut c,
+        b"",
+        &AtomicBool::new(false),
+        Duration::from_secs(10),
+    )
+    .ok()?;
+    seznam_modelu(&v.ven)
+}
+fn seznam_modelu(json: &[u8]) -> Option<Vec<Model>> {
+    let v: serde_json::Value = serde_json::from_slice(json).ok()?;
+    let m = v["models"]
+        .as_array()?
+        .iter()
+        .filter(|m| m["visibility"] == "list")
+        .filter_map(|m| {
+            Some(Model {
+                id: Some(m["slug"].as_str()?.into()),
+                nazev: m["display_name"]
+                    .as_str()?
+                    .replace('-', " ")
+                    .replacen(' ', "-", 1),
+            })
+        })
+        .collect();
+    Some(m)
+}
+#[test]
+fn katalog_modelu() {
+    let m = seznam_modelu(
+        br#"{"models":[{"slug":"gpt-6-sol","display_name":"GPT-6-Sol","visibility":"list"},{"slug":"x","display_name":"X","visibility":"hide"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(m.len(), 1);
+    assert_eq!(m[0].nazev, "GPT-6 Sol");
+    assert!(seznam_modelu(b"nesmysl").is_none());
+}
+
+fn chybi(s: Sluzba) -> Chyba {
+    format!("Nástroj {} není nainstalovaný.", s.nazev()).into()
+}
+fn neprihlasen(s: Sluzba) -> Chyba {
+    format!("Přihlaste se k předplatnému služby {}.", s.nazev()).into()
+}
+
+pub fn prihlas(s: Sluzba, stop: &AtomicBool) -> Vysledek<()> {
+    let cesty = cesty();
+    let mut c = prikaz(s, &cesty).ok_or_else(|| chybi(s))?;
+    let d = docasna()?;
+    c.current_dir(d.path());
+    match s {
+        Sluzba::Claude => c.args(["--safe-mode", "auth", "login", "--claudeai"]),
+        Sluzba::ChatGpt => c.arg("login"),
+    };
+    if spust(&mut c, b"", stop, CEKANI)?.stav.success()
+        && matches!(stav_v(s, &cesty, stop)?, Stav::Prihlasen(_))
+    {
+        Ok(())
+    } else {
+        Err(neprihlasen(s))
+    }
+}
+
+fn base64(data: &[u8]) -> String {
+    const ABECEDA: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut ven = String::with_capacity(data.len().div_ceil(3) * 4);
+    for b in data.chunks(3) {
+        let a = b[0];
+        let druhy = b.get(1).copied().unwrap_or(0);
+        let treti = b.get(2).copied().unwrap_or(0);
+        ven.push(ABECEDA[(a >> 2) as usize] as char);
+        ven.push(ABECEDA[(((a & 3) << 4) | (druhy >> 4)) as usize] as char);
+        ven.push(if b.len() > 1 {
+            ABECEDA[(((druhy & 15) << 2) | (treti >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        ven.push(if b.len() > 2 {
+            ABECEDA[(treti & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    ven
+}
+
+fn priprav_nahledy(d: &Dotaz) -> Vysledek<Vec<Vec<u8>>> {
+    use image::{ImageFormat, ImageReader, Limits, codecs::jpeg::JpegEncoder};
+    if d.nahledy.len() > 8 {
+        return Err("Asistent může dostat nejvýše osm náhledů.".into());
+    }
+    d.nahledy
+        .iter()
+        .map(|(i, data)| {
+            let chyba = || Chyba::from("Asistent dostal neplatný náhled.");
+            if *i >= d.prehled.snimku || data.len() > LIMIT {
+                return Err(chyba());
+            }
+            let mut ctecka = ImageReader::with_format(io::Cursor::new(data), ImageFormat::Jpeg);
+            let mut meze = Limits::default();
+            meze.max_image_width = Some(4096);
+            meze.max_image_height = Some(4096);
+            meze.max_alloc = Some(64 * 1024 * 1024);
+            ctecka.limits(meze);
+            let obraz = ctecka.decode().map_err(|_| chyba())?.thumbnail(768, 768);
+            let mut data = Vec::new();
+            JpegEncoder::new_with_quality(&mut data, 85)
+                .encode_image(&obraz)
+                .map_err(|_| chyba())?;
+            Ok(data)
+        })
+        .collect()
+}
+
+pub fn zeptej(s: Sluzba, model: Option<&str>, d: &Dotaz, stop: &AtomicBool) -> Vysledek<Navrh> {
+    zeptej_v(s, model, d, stop, &cesty(), CEKANI)
+}
+
+fn zeptej_v(
+    s: Sluzba,
+    model: Option<&str>,
+    d: &Dotaz,
+    stop: &AtomicBool,
+    cesty: &[PathBuf],
+    cas: Duration,
+) -> Vysledek<Navrh> {
+    match stav_v(s, cesty, stop)? {
+        Stav::Chybi => return Err(chybi(s)),
+        Stav::Neprihlasen => return Err(neprihlasen(s)),
+        Stav::Prihlasen(_) => (),
+    }
+    let mut c = prikaz(s, cesty).ok_or_else(|| chybi(s))?;
+    let t = docasna()?;
+    let pracovni = t.path().join("prace");
+    fs::create_dir(&pracovni)?;
+    fs::set_permissions(&pracovni, fs::Permissions::from_mode(0o700))?;
+    c.current_dir(&pracovni);
+    let schema = schema().to_string();
+    let mut prehled = d.prehled.clone();
+    if prehled.krivka.len() > 200 {
+        let n = prehled.krivka.len();
+        prehled.krivka = (0..200)
+            .map(|i| prehled.krivka[i * (n - 1) / 199])
+            .collect();
+    }
+    let prompt = format!(
+        "{POPIS}\nSchéma: {schema}\nZadání: {}\nPřehled: {}\nIndexy náhledů v pořadí: {}",
+        d.zadani,
+        serde_json::to_string(&prehled)?,
+        json!(d.nahledy.iter().map(|(i, _)| i).collect::<Vec<_>>())
+    );
+    let nahledy = priprav_nahledy(d)?;
+    let vstup = match s {
+        Sluzba::Claude => {
+            c.args([
+                "--print",
+                "--safe-mode",
+                "--restricted",
+                "--tools",
+                "",
+                "--strict-mcp-config",
+                "--mcp-config",
+                r#"{"mcpServers":{}}"#,
+                "--setting-sources",
+                "",
+                "--no-session-persistence",
+                "--no-chrome",
+                "--disable-slash-commands",
+                "--permission-mode",
+                "dontAsk",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--json-schema",
+                &schema,
+            ]);
+            let mut obsah = vec![json!({"type":"text","text":prompt})];
+            obsah.extend(nahledy.iter().map(|b| {
+                json!({"type":"image","source":{
+                "type":"base64","media_type":"image/jpeg","data":base64(b)}})
+            }));
+            format!(
+                "{}\n",
+                json!({"type":"user","message":{"role":"user","content":obsah},
+                "parent_tool_use_id":null,"session_id":""})
+            )
+        }
+        Sluzba::ChatGpt => {
+            let cesta = t.path().join("schema.json");
+            fs::write(&cesta, &schema)?;
+            c.args([
+                "--no-daemon",
+                "--ask-for-approval",
+                "never",
+                "exec",
+                "--ephemeral",
+                "--ignore-user-config",
+                "--ignore-rules",
+                "--skip-git-repo-check",
+                "--sandbox",
+                "read-only",
+                "--no-subagents",
+                "--disable",
+                "shell_tool",
+                "--disable",
+                "plugins",
+                "--disable",
+                "hooks",
+                "--disable",
+                "multi_agent_v2",
+                "--enable",
+                "skip_host_skill_discovery",
+                "-c",
+                "forced_login_method=\"chatgpt\"",
+                "-c",
+                "model_provider=\"openai\"",
+                "-c",
+                "mcp_servers={}",
+                "-c",
+                "web_search=\"disabled\"",
+                "--color",
+                "never",
+                "--output-schema",
+            ])
+            .arg(cesta);
+            for (i, b) in nahledy.iter().enumerate() {
+                let cesta = t.path().join(format!("{i}.jpg"));
+                fs::write(&cesta, b)?;
+                c.arg("--image").arg(cesta);
+            }
+            prompt
+        }
+    };
+    if let Some(m) = model.filter(|v| !v.is_empty()) {
+        c.arg(format!("--model={m}"));
+    }
+    let v = spust(&mut c, vstup.as_bytes(), stop, cas)?;
+    if s == Sluzba::Claude {
+        let mut vysledek = None;
+        for radek in v.ven.split(|b| *b == b'\n') {
+            if let Ok(o) = serde_json::from_slice::<Value>(radek)
+                && o["type"] == "result"
+            {
+                vysledek = Some(o);
+            }
+        }
+        if let Some(mut o) = vysledek
+            && v.stav.success()
+            && o["is_error"] != true
+        {
+            return odpoved(o["structured_output"].take(), d.prehled.snimku);
+        }
+    } else if v.stav.success() {
+        return odpoved(
+            serde_json::from_slice(&v.ven).map_err(|_| "Asistent vrátil neplatnou odpověď.")?,
+            d.prehled.snimku,
+        );
+    }
+    Err(chyba_odpovedi(s, &v))
+}
+
+fn chyba_odpovedi(s: Sluzba, v: &Vystup) -> Chyba {
+    let zprava = [v.chyby.as_slice(), v.ven.as_slice()]
+        .map(|b| String::from_utf8_lossy(b).to_ascii_lowercase());
+    let obsahuje = |slova: &[&str]| zprava.iter().any(|z| slova.iter().any(|w| z.contains(w)));
+    if obsahuje(&[
+        "rate limit",
+        "usage limit",
+        "hit your limit",
+        "too many requests",
+        "rate_limit",
+        "429",
+    ]) {
+        "Asistent dosáhl limitu předplatného. Zkuste to později.".into()
+    } else if obsahuje(&[
+        "not logged in",
+        "please login",
+        "please run /login",
+        "unauthorized",
+        "401",
+    ]) {
+        neprihlasen(s)
+    } else if v.stav.success() {
+        "Asistent vrátil neplatnou odpověď.".into()
+    } else {
+        "Asistent dotaz nedokončil.".into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const JSON: &str = r#"{"vysvetleni":"Platný návrh","oblasti":null,"deflicker":null,"klice":null,"geometrie":null,"export":null,"hdr_delka":null}"#;
+
+    fn soubor(cesta: &std::path::Path, obsah: &str) {
+        fs::write(cesta, format!("#!/bin/sh\n{obsah}\n")).unwrap();
+        fs::set_permissions(cesta, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    fn dotaz() -> Dotaz {
+        Dotaz {
+            zadani: "SOUKROMYZAZNAM".into(),
+            prehled: Prehled::default(),
+            nahledy: vec![],
+        }
+    }
+    fn nastroj(d: &tempfile::TempDir, s: Sluzba, telo: &str) -> Vec<PathBuf> {
+        let (jmeno, stav, over) = match s {
+            Sluzba::Claude => (
+                "claude",
+                r#"echo '{"loggedIn":true,"authMethod":"claude.ai"}'"#,
+                r#"[ "$1" = "--print" ] || exit 5
+                for flag in '--tools' '--strict-mcp-config' '--setting-sources' '--no-session-persistence' '--json-schema'; do
+                    printf '%s\n' "$@" | /usr/bin/grep -Fxq -- "$flag" || exit 6
+                done
+                [ "$4" = "--tools" ] && [ -z "$5" ] || exit 7"#,
+            ),
+            Sluzba::ChatGpt => (
+                "codex",
+                "echo 'Logged in using ChatGPT'",
+                r#"for flag in '--ephemeral' '--ignore-user-config' 'read-only' 'shell_tool' 'mcp_servers={}' 'web_search="disabled"' '--output-schema'; do
+                    printf '%s\n' "$@" | /usr/bin/grep -Fxq -- "$flag" || exit 6
+                done"#,
+            ),
+        };
+        soubor(
+            &d.path().join(jmeno),
+            &format!(
+                r#"
+            for arg in "$@"; do case "$arg" in *SOUKROMYZAZNAM*) exit 4;; esac; done
+            [ -z "${{OPENAI_API_KEY+x}}${{ANTHROPIC_API_KEY+x}}${{ANTHROPIC_AUTH_TOKEN+x}}" ] || exit 3
+            case " $* " in *" status "*) {stav}; exit;; esac
+            {over}
+            /usr/bin/grep -q SOUKROMYZAZNAM || exit 8
+            {telo}
+        "#
+            ),
+        );
+        vec![d.path().into(), "/usr/bin".into(), "/bin".into()]
+    }
+
+    #[test]
+    fn obe_sluzby() {
+        for s in [Sluzba::Claude, Sluzba::ChatGpt] {
+            let d = docasna().unwrap();
+            let text = if s == Sluzba::Claude {
+                format!(r#"{{"type":"result","is_error":false,"structured_output":{JSON}}}"#)
+            } else {
+                JSON.to_owned()
+            };
+            let mut dotaz = dotaz();
+            dotaz.prehled.snimku = 1;
+            let mut jpeg = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+                .encode_image(&image::RgbImage::new(4, 4))
+                .unwrap();
+            dotaz.nahledy.push((0, jpeg));
+            let obraz = match s {
+                Sluzba::Claude => "",
+                Sluzba::ChatGpt => {
+                    r#"for arg in "$@"; do case "$arg" in *.jpg) [ -s "$arg" ] || exit 9; obraz=ano;; esac; done
+                    [ "$obraz" = ano ] || exit 10"#
+                }
+            };
+            let cesty = nastroj(&d, s, &format!("{obraz}\nprintf '%s\\n' '{text}'"));
+            assert_eq!(
+                zeptej_v(
+                    s,
+                    Some("model"),
+                    &dotaz,
+                    &AtomicBool::new(false),
+                    &cesty,
+                    Duration::from_secs(3)
+                )
+                .unwrap()
+                .vysvetleni,
+                "Platný návrh"
+            );
+        }
+    }
+
+    #[test]
+    fn chybne_odpovedi() {
+        for (telo, zprava) in [
+            ("echo poruseno", "neplatnou odpověď"),
+            ("exit 23", "nedokončil"),
+            ("echo 'rate limit' >&2; exit 1", "limitu předplatného"),
+            (
+                "/bin/dd if=/dev/zero bs=1024 count=2050 2>/dev/null",
+                "2 MB",
+            ),
+        ] {
+            let d = docasna().unwrap();
+            let cesty = nastroj(&d, Sluzba::ChatGpt, telo);
+            let e = zeptej_v(
+                Sluzba::ChatGpt,
+                None,
+                &dotaz(),
+                &AtomicBool::new(false),
+                &cesty,
+                Duration::from_secs(10),
+            )
+            .unwrap_err();
+            assert!(e.to_string().contains(zprava), "{e}");
+        }
+    }
+
+    #[test]
+    fn zastavi_skupinu() {
+        for zrusit in [false, true] {
+            let d = docasna().unwrap();
+            let pid = d.path().join("pid");
+            let mut c = Command::new("/bin/sh");
+            c.current_dir(d.path())
+                .args(["-c", "/bin/sleep 30 & echo $! > pid; wait"]);
+            let stop = AtomicBool::new(false);
+            thread::scope(|t| {
+                if zrusit {
+                    t.spawn(|| {
+                        let zacatek = Instant::now();
+                        while !pid.exists() && zacatek.elapsed() < Duration::from_secs(1) {
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                        stop.store(true, Relaxed);
+                    });
+                }
+                let e = spust(&mut c, b"", &stop, Duration::from_millis(400))
+                    .err()
+                    .unwrap();
+                assert_eq!(matches!(e, Chyba::Zruseno), zrusit);
+            });
+            let pid: libc::pid_t = fs::read_to_string(pid).unwrap().trim().parse().unwrap();
+            let zacatek = Instant::now();
+            loop {
+                // Signál nula ověří, zda má potomek stále přidělené PID.
+                if unsafe { libc::kill(pid, 0) } == -1
+                    && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+                {
+                    break;
+                }
+                assert!(
+                    zacatek.elapsed() < Duration::from_secs(2),
+                    "Potomek stále běží."
+                );
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}

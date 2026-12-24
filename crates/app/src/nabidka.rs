@@ -1,0 +1,217 @@
+//! Česká nabídka v horní liště macOS. Položky jen předají příkaz, provede ho okno.
+use crate::aplikace::{Aplikace, Dalsi, Krok};
+use crate::dialogy::Dialog;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, NSObject};
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
+use objc2_foundation::NSString;
+use std::sync::Mutex;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(isize)]
+pub enum Prikaz {
+    OAplikaci = 1,
+    Aktualizace,
+    Nastaveni,
+    Ukoncit,
+    Novy,
+    Otevrit,
+    Ulozit,
+    UlozitJako,
+    Snimek,
+    Zavrit,
+    Zkratky,
+}
+impl Prikaz {
+    const VSE: [Self; 11] = [
+        Self::OAplikaci,
+        Self::Aktualizace,
+        Self::Nastaveni,
+        Self::Ukoncit,
+        Self::Novy,
+        Self::Otevrit,
+        Self::Ulozit,
+        Self::UlozitJako,
+        Self::Snimek,
+        Self::Zavrit,
+        Self::Zkratky,
+    ];
+}
+thread_local! {
+    static SNIMEK: std::cell::RefCell<Option<Retained<NSMenuItem>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn nastav_snimek(bezi: bool) {
+    SNIMEK.with_borrow(|p| {
+        if let Some(i) = p
+            && i.isEnabled() == bezi
+        {
+            i.setEnabled(!bezi);
+            let text = bezi.then(|| NSString::from_str(crate::panely::export::CEKA_NA_EXPORT));
+            i.setToolTip(text.as_deref());
+        }
+    });
+}
+
+static FRONTA: Mutex<Vec<Prikaz>> = Mutex::new(vec![]);
+static OKNO: Mutex<Option<eframe::egui::Context>> = Mutex::new(None);
+
+pub fn prikazy() -> Vec<Prikaz> {
+    FRONTA
+        .lock()
+        .map(|mut f| std::mem::take(&mut *f))
+        .unwrap_or_default()
+}
+
+define_class!(
+    // SAFETY: NSObject nemá zvláštní požadavky na podtřídy a třída nedrží data.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    struct Cil;
+
+    impl Cil {
+        #[unsafe(method(prikaz:))]
+        fn prikaz(&self, polozka: &NSMenuItem) {
+            let t = polozka.tag();
+            if let Some(p) = Prikaz::VSE.into_iter().find(|p| *p as isize == t)
+                && let Ok(mut f) = FRONTA.lock()
+            {
+                f.push(p);
+            }
+            if let Ok(o) = OKNO.lock()
+                && let Some(c) = &*o
+            {
+                c.request_repaint();
+            }
+        }
+    }
+);
+
+/// Nahradí hlavní nabídku. Mimo hlavní vlákno (v testech) nic nedělá.
+pub fn vytvor(ctx: &eframe::egui::Context) {
+    let Some(m) = MainThreadMarker::new() else {
+        return;
+    };
+    if let Ok(mut o) = OKNO.lock() {
+        *o = Some(ctx.clone());
+    }
+    // SAFETY: init z NSObject.
+    let cil: Retained<Cil> = unsafe { msg_send![Cil::alloc(m), init] };
+    let hlavni = NSMenu::new(m);
+    let nabidka = |nazev: &str| {
+        let n = NSMenu::initWithTitle(NSMenu::alloc(m), &NSString::from_str(nazev));
+        let p = NSMenuItem::new(m);
+        p.setSubmenu(Some(&n));
+        hlavni.addItem(&p);
+        n
+    };
+    let polozka = |n: &NSMenu, s: &str, k: &str, shift: bool, p: Prikaz| {
+        // SAFETY: selektor prikaz: třída Cil má a cíl žije po celou dobu běhu.
+        unsafe {
+            let i = NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(m),
+                &NSString::from_str(s),
+                Some(sel!(prikaz:)),
+                &NSString::from_str(k),
+            );
+            if shift {
+                i.setKeyEquivalentModifierMask(
+                    NSEventModifierFlags::Command | NSEventModifierFlags::Shift,
+                );
+            }
+            i.setTarget(Some(&*(Retained::as_ptr(&cil).cast::<AnyObject>())));
+            i.setTag(p as isize);
+            n.addItem(&i);
+            if p == Prikaz::Snimek {
+                n.setAutoenablesItems(false);
+                SNIMEK.replace(Some(i));
+            }
+        }
+    };
+    let systemova = |n: &NSMenu, s: &str, k: &str, a: objc2::runtime::Sel| {
+        // SAFETY: standardní akce NSApplication a NSWindow, cíl najde řetězec odpovědí.
+        unsafe {
+            n.addItem(&NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(m),
+                &NSString::from_str(s),
+                Some(a),
+                &NSString::from_str(k),
+            ));
+        }
+    };
+    let cara = |n: &NSMenu| n.addItem(&NSMenuItem::separatorItem(m));
+
+    let a = nabidka("TimeLapse");
+    polozka(&a, "O aplikaci TimeLapse", "", false, Prikaz::OAplikaci);
+    polozka(
+        &a,
+        "Zkontrolovat aktualizace…",
+        "",
+        false,
+        Prikaz::Aktualizace,
+    );
+    cara(&a);
+    polozka(&a, "Nastavení…", ",", false, Prikaz::Nastaveni);
+    cara(&a);
+    systemova(&a, "Skrýt TimeLapse", "h", sel!(hide:));
+    systemova(&a, "Skrýt ostatní", "", sel!(hideOtherApplications:));
+    systemova(&a, "Zobrazit vše", "", sel!(unhideAllApplications:));
+    cara(&a);
+    polozka(&a, "Ukončit TimeLapse", "q", false, Prikaz::Ukoncit);
+
+    let s = nabidka("Soubor");
+    polozka(&s, "Nový projekt z fotografií…", "n", false, Prikaz::Novy);
+    polozka(&s, "Otevřít projekt…", "o", false, Prikaz::Otevrit);
+    cara(&s);
+    polozka(&s, "Uložit", "s", false, Prikaz::Ulozit);
+    polozka(&s, "Uložit jako…", "s", true, Prikaz::UlozitJako);
+    polozka(&s, "Uložit tento snímek…", "", false, Prikaz::Snimek);
+    cara(&s);
+    polozka(&s, "Zavřít projekt", "w", false, Prikaz::Zavrit);
+
+    let o = nabidka("Okno");
+    systemova(&o, "Minimalizovat", "m", sel!(performMiniaturize:));
+    systemova(&o, "Zvětšit", "", sel!(performZoom:));
+    let n = nabidka("Nápověda");
+    polozka(&n, "Klávesové zkratky", "", false, Prikaz::Zkratky);
+
+    NSApplication::sharedApplication(m).setMainMenu(Some(&hlavni));
+    // Nabídka drží cíl jen slabě, proto se nechá žít do konce běhu.
+    std::mem::forget(cil);
+}
+
+impl Aplikace {
+    pub fn prikaz(&mut self, p: Prikaz) {
+        // Otevřený dialog se nejdřív musí vyřešit. Ukončení projde vždy.
+        if self.dialog.is_some() && p != Prikaz::Ukoncit {
+            return;
+        }
+        let ma = self.otevreny.is_some();
+        match p {
+            Prikaz::OAplikaci => self.dialog = Some(Dialog::OAplikaci),
+            Prikaz::Aktualizace => {
+                self.zkontroluj_aktualizace(true);
+                self.dialog = Some(Dialog::Aktualizace);
+            }
+            Prikaz::Nastaveni => self.dialog = Some(Dialog::Nastaveni),
+            Prikaz::Ukoncit => self.prejdi(Dalsi::UkonceniAplikace),
+            Prikaz::Novy => self.vyber_fotografie(),
+            Prikaz::Otevrit => self.vyber_projekt(),
+            Prikaz::Ulozit if ma => {
+                self.uloz(false);
+            }
+            Prikaz::UlozitJako if ma => {
+                self.uloz(true);
+            }
+            Prikaz::Snimek if ma && self.uloha(stroj::Uloha::Export).is_none() => {
+                self.nastav_krok(Krok::Export);
+                self.uloz_tento_snimek();
+            }
+            Prikaz::Zavrit if ma => self.prejdi(Dalsi::Zavrit),
+            Prikaz::Zavrit => self.prejdi(Dalsi::UkonceniAplikace),
+            Prikaz::Zkratky => self.dialog = Some(Dialog::Zkratky),
+            _ => {}
+        }
+    }
+}

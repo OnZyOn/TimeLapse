@@ -1,0 +1,1754 @@
+//! Stav aplikace, události stroje, klávesy a rozložení okna.
+use crate::dialogy::Dialog;
+use crate::ikony::{self, Ikona};
+use crate::panely::asistent::Asist;
+use crate::prace::{Potvrzeni, Prace, Ukladac, Umi, Zapis};
+use crate::prvky::*;
+use crate::soubory::*;
+use crate::vzhled::*;
+use eframe::egui::{
+    self, Align2, Color32, Key, Modifiers, Panel, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2,
+};
+use eframe::egui_wgpu::RenderState;
+use jadro::*;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use stroj::{Prubeh, Stroj, Udalost, Uloha};
+
+pub const REPOZITAR: &str = "OnZyOn/TimeLapse";
+pub const VERZE: &str = env!("CARGO_PKG_VERSION");
+/// Místo pro ovládací tlačítka okna vlevo nahoře.
+const SEMAFOR: f32 = 84.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Krok {
+    Import,
+    Hdr,
+    Upravy,
+    Deflicker,
+    Export,
+}
+impl Krok {
+    pub const VSE: [Self; 5] = [
+        Self::Import,
+        Self::Hdr,
+        Self::Upravy,
+        Self::Deflicker,
+        Self::Export,
+    ];
+    pub fn nazev(self) -> &'static str {
+        match self {
+            Self::Import => "Import",
+            Self::Hdr => "HDR",
+            Self::Upravy => "Úpravy",
+            Self::Deflicker => "Deflicker",
+            Self::Export => "Export",
+        }
+    }
+}
+
+type StavHistorie = (Projekt, Vec<Fotka>);
+
+/// Historie projektu včetně fotografií z nedokončené série.
+#[derive(Default)]
+pub struct Historie {
+    zpet: Vec<StavHistorie>,
+    vpred: Vec<StavHistorie>,
+}
+impl Historie {
+    fn zapis(&mut self, pred: StavHistorie) {
+        self.vpred.clear();
+        if self.zpet.last() != Some(&pred) {
+            self.zpet.push(pred);
+        }
+        if self.zpet.len() > 100 {
+            self.zpet.remove(0);
+        }
+    }
+    pub fn lze_zpet(&self) -> bool {
+        !self.zpet.is_empty()
+    }
+    pub fn lze_vpred(&self) -> bool {
+        !self.vpred.is_empty()
+    }
+}
+
+/// Otevřený projekt a vše, co se k němu váže.
+pub struct Otevreny {
+    pub p: Projekt,
+    pub historie: Historie,
+    /// Složka .timelapse zvolená uživatelem. Dokud chybí, ukládá se mezi rozpracované.
+    pub cesta: Option<PathBuf>,
+    pub rozpracovana: PathBuf,
+    pub revize: u64,
+    pub zapsana_revize: u64,
+    pub ulozena_revize: u64,
+    potvrzeni: Option<Potvrzeni>,
+    /// Stav před právě probíhajícím tahem.
+    pub tah: Option<StavHistorie>,
+    /// Čas poslední změny, od kterého se počítá odklad uložení.
+    pub zmeneno: Option<f64>,
+    pub bok: Bok,
+    pub exportovano: Option<PathBuf>,
+}
+impl Otevreny {
+    pub fn slozka(&self) -> &Path {
+        self.cesta.as_deref().unwrap_or(&self.rozpracovana)
+    }
+    pub fn n(&self) -> usize {
+        self.p.snimky.len()
+    }
+}
+
+/// Co se má stát po uložení nebo zahození neuloženého projektu.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Dalsi {
+    Nic,
+    UkonceniAplikace,
+    Zavrit,
+    Otevrit(PathBuf),
+    Importovat(Vec<PathBuf>),
+    DokoncitImport(Box<Projekt>, Vec<Fotka>),
+    Restart,
+    Ukazka,
+}
+
+pub struct Pohled {
+    pub snimek: usize,
+    pub krok: Krok,
+    pub asistent: bool,
+    pub pred: bool,
+    pub prepaly: bool,
+    pub tabulka: bool,
+    /// 0 znamená přizpůsobit oknu, jinak násobek skutečných bodů fotografie.
+    pub meritko: f32,
+    /// Střed výřezu jako podíl obrazu.
+    pub stred: Vec2,
+    pub orez: Option<crate::nahled::Orez>,
+    pub oblast: Option<usize>,
+    /// Začátek a šířka viditelné části osy ve snímcích.
+    pub osa_od: f64,
+    pub osa_n: f64,
+    pub hraje: Option<(f64, usize)>,
+    pub hsl: usize,
+}
+impl Default for Pohled {
+    fn default() -> Self {
+        Self {
+            snimek: 0,
+            krok: Krok::Upravy,
+            asistent: false,
+            pred: false,
+            prepaly: false,
+            tabulka: false,
+            meritko: 0.,
+            stred: Vec2::splat(0.5),
+            orez: None,
+            oblast: None,
+            osa_od: 0.,
+            osa_n: 1.,
+            hraje: None,
+            hsl: 0,
+        }
+    }
+}
+
+pub struct Hlaska {
+    pub text: String,
+    pub chyba: bool,
+    pub konec: f64,
+}
+
+pub enum Akt {
+    Nic,
+    Kontrola {
+        prace: Prace<Result<Option<aktualizace::Nova>, String>>,
+        rucni: bool,
+    },
+    Aktualni,
+    Nova(aktualizace::Nova),
+    Priprava {
+        nova: aktualizace::Nova,
+        prubeh: aktualizace::Prubeh,
+        prace: Prace<Result<aktualizace::Pripravena, String>>,
+    },
+    Pripravena(aktualizace::Nova, Box<aktualizace::Pripravena>),
+    Chyba(String),
+}
+pub type KVymene = Arc<Mutex<Option<aktualizace::Pripravena>>>;
+
+pub struct Aplikace {
+    pub argumenty_aktualizace: Option<Vec<std::ffi::OsString>>,
+    pub ctx: egui::Context,
+    pub rs: Option<RenderState>,
+    pub stroj: Stroj,
+    pub prostredi: Prostredi,
+    pub nastaveni: Nastaveni,
+    pub otevreny: Option<Otevreny>,
+    pub pohled: Pohled,
+    pub dialog: Option<Dialog>,
+    pub hlasky: Vec<Hlaska>,
+    pub asist: Asist,
+    pub akt: Akt,
+    /// Uživatel chce restart, jakmile doběhne práce a projekt bude uložený.
+    pub restart: bool,
+    pub k_vymene: KVymene,
+    pub umi: Umi,
+    pub nahled: crate::nahled::Nahled,
+    pub osa: crate::osa::Osa,
+    pub panel: crate::panely::Panel,
+    pub importuje: bool,
+    pub ukazka: Option<Prace<Result<PathBuf, String>>>,
+    ukladac: Ukladac,
+    probuzeni: Arc<AtomicU64>,
+    /// Co má stroj právě nastavené: revize projektu a zda jde o návrh asistenta.
+    odeslano: Option<(u64, bool)>,
+    otisk_behu: Option<u64>,
+    pub krivky: Arc<stroj::Krivky>,
+    krivky_klic: (u64, u64),
+    posledni_kontrola: Option<f64>,
+    pub smi_zavrit: bool,
+    titulek: String,
+    pub schranka: Option<Upravy>,
+}
+
+impl Aplikace {
+    pub fn nova(cc: &eframe::CreationContext<'_>, prostredi: Prostredi, k_vymene: KVymene) -> Self {
+        let ctx = cc.egui_ctx.clone();
+        nastav(&ctx);
+        let rs = cc.wgpu_render_state.clone();
+        let motor = match &rs {
+            Some(r) => obraz::Motor::ze_zarizeni(r.device.clone(), r.queue.clone()),
+            None => obraz::Motor::samostatny().expect("Grafický čip není dostupný."),
+        };
+        let probuzeni = Arc::new(AtomicU64::new(0));
+        let (p, c) = (probuzeni.clone(), ctx.clone());
+        let stroj = Stroj::novy(
+            motor,
+            prostredi.mezipamet.clone(),
+            Box::new(move || {
+                p.fetch_add(1, Relaxed);
+                c.request_repaint();
+            }),
+        );
+        let nastaveni = Nastaveni::nacti(&prostredi);
+        let opustene = opustene(&prostredi);
+        let mut a = Self {
+            argumenty_aktualizace: None,
+            rs,
+            stroj,
+            asist: Asist::default(),
+            nastaveni,
+            otevreny: None,
+            pohled: Pohled::default(),
+            dialog: (!opustene.is_empty()).then_some(Dialog::Obnova(opustene)),
+            hlasky: vec![],
+            akt: Akt::Nic,
+            restart: false,
+            k_vymene,
+            umi: Umi::default(),
+            nahled: Default::default(),
+            osa: Default::default(),
+            panel: Default::default(),
+            importuje: false,
+            ukazka: None,
+            ukladac: Ukladac::novy(&ctx),
+            probuzeni,
+            odeslano: None,
+            otisk_behu: None,
+            krivky: Default::default(),
+            krivky_klic: (u64::MAX, 0),
+            posledni_kontrola: None,
+            smi_zavrit: false,
+            titulek: String::new(),
+            schranka: None,
+            prostredi,
+            ctx,
+        };
+        a.obnov_ucty();
+        a
+    }
+
+    // Projekt a historie.
+
+    pub fn cas(&self) -> f64 {
+        self.ctx.input(|i| i.time)
+    }
+    pub fn hlaska(&mut self, s: impl Into<String>) {
+        self.pridej_hlasku(s.into(), false);
+    }
+    pub fn chyba(&mut self, s: impl Into<String>) {
+        self.pridej_hlasku(s.into(), true);
+    }
+    fn pridej_hlasku(&mut self, text: String, chyba: bool) {
+        let konec = self.cas() + if chyba { 9. } else { 4. };
+        self.hlasky.retain(|h| h.text != text);
+        self.hlasky.push(Hlaska { text, chyba, konec });
+        if self.hlasky.len() > 3 {
+            self.hlasky.remove(0);
+        }
+        self.ctx.request_repaint();
+    }
+
+    /// Každá změna projektu jde tudy. Vše, co se změní do uvolnění myši, je jeden krok zpět.
+    pub fn uprav(&mut self, f: impl FnOnce(&mut Projekt)) {
+        self.uprav_se_zbytkem(|p, _| f(p));
+    }
+    pub(crate) fn uprav_se_zbytkem(&mut self, f: impl FnOnce(&mut Projekt, &mut Vec<Fotka>)) {
+        let cas = self.cas();
+        let Some(o) = &mut self.otevreny else { return };
+        if o.tah.is_none() {
+            o.tah = Some((o.p.clone(), o.bok.zbytek.clone()));
+        }
+        f(&mut o.p, &mut o.bok.zbytek);
+        o.revize += 1;
+        o.zmeneno = Some(cas);
+        self.asist.ukaz_navrh = false;
+    }
+    fn uzavri_tah(&mut self) {
+        if self.ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        if let Some(o) = &mut self.otevreny
+            && let Some(pred) = o.tah.take()
+            && (pred.0 != o.p || pred.1 != o.bok.zbytek)
+        {
+            o.historie.zapis(pred);
+        }
+    }
+    pub fn zpet(&mut self, vpred: bool) {
+        self.uzavri_tah();
+        let cas = self.cas();
+        let Some(o) = &mut self.otevreny else { return };
+        let (odkud, kam) = if vpred {
+            (&mut o.historie.vpred, &mut o.historie.zpet)
+        } else {
+            (&mut o.historie.zpet, &mut o.historie.vpred)
+        };
+        let Some((p, zbytek)) = odkud.pop() else {
+            return;
+        };
+        let zmena_skupin = !crate::panely::stejne_skupiny(&o.p, &p);
+        kam.push((
+            std::mem::replace(&mut o.p, p),
+            std::mem::replace(&mut o.bok.zbytek, zbytek),
+        ));
+        o.revize += 1;
+        o.zmeneno = Some(cas);
+        self.panel.usek_od = None;
+        if zmena_skupin {
+            self.zrus_dotaz();
+            self.zrus_navrh_po_preskupeni();
+            self.nahled.zapomen();
+            self.osa.zapomen(self.rs.as_ref());
+            self.panel.hdr = None;
+        }
+        self.pohled.orez = None;
+        self.pohled.oblast = None;
+        let n = self.n();
+        self.pohled.snimek = self.pohled.snimek.min(n.saturating_sub(1));
+        self.osa.over(&mut self.pohled, n);
+    }
+    pub fn n(&self) -> usize {
+        self.otevreny.as_ref().map_or(0, Otevreny::n)
+    }
+    pub fn projekt(&self) -> Option<&Projekt> {
+        self.otevreny.as_ref().map(|o| &o.p)
+    }
+    pub fn neulozeny(&self) -> bool {
+        self.otevreny.as_ref().is_some_and(|o| o.cesta.is_none())
+    }
+    /// Otisk všeho, na čem závisí výsledek odstranění blikání.
+    pub fn otisk(p: &Projekt) -> u64 {
+        let mut h = std::hash::DefaultHasher::new();
+        let mut d = p.deflicker.clone();
+        d.zapnuto = true;
+        serde_json::to_string(&(&p.klice, &p.geometrie, &d, p.snimky.len()))
+            .unwrap_or_default()
+            .hash(&mut h);
+        for s in &p.snimky {
+            s.reference.hash(&mut h);
+            s.jen_reference.hash(&mut h);
+            s.fotky.len().hash(&mut h);
+            for f in &s.fotky {
+                f.cesta.hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+    /// `None` = ještě nespuštěno, `Some(true)` = výsledek odpovídá úpravám.
+    pub fn deflicker_plati(&self) -> Option<bool> {
+        let o = self.otevreny.as_ref()?;
+        if o.p.korekce.is_empty() {
+            return None;
+        }
+        Some(o.bok.otisk == Some(Self::otisk(&o.p)))
+    }
+
+    pub fn otevri_projekt(&mut self, p: Projekt, cesta: Option<PathBuf>, bok: Bok) {
+        let cas = self.cas();
+        let nazev = format!("{} {}", bezpecny_nazev(&p.nazev), ted());
+        let novy = cesta.is_none();
+        let chybi = p.chybejici().len();
+        let n = p.snimky.len();
+        self.zrus_dotaz();
+        self.zahod_navrh();
+        self.asist.chyba = None;
+        self.stroj.zavri();
+        self.odeslano = None;
+        if let Some(c) = &cesta {
+            self.nastaveni.pridej_nedavny(c, &p);
+            self.nastaveni.uloz(&self.prostredi);
+        }
+        self.pohled = Pohled {
+            snimek: bok.snimek.min(n.saturating_sub(1)),
+            krok: if novy && p.snimky.iter().any(|s| s.fotky.len() > 1) {
+                Krok::Hdr
+            } else {
+                Krok::Upravy
+            },
+            osa_n: n.max(1) as f64,
+            ..Default::default()
+        };
+        self.nahled.zapomen();
+        self.osa.zapomen(self.rs.as_ref());
+        self.panel = Default::default();
+        self.otevreny = Some(Otevreny {
+            p,
+            historie: Default::default(),
+            rozpracovana: volna_cesta(&self.prostredi.rozpracovane(), &nazev, Some("timelapse")),
+            cesta,
+            revize: 1,
+            zapsana_revize: u64::from(!novy),
+            ulozena_revize: u64::from(!novy),
+            potvrzeni: None,
+            tah: None,
+            zmeneno: novy.then_some(cas),
+            bok,
+            exportovano: None,
+        });
+        if chybi > 0 {
+            self.dialog = Some(Dialog::Chybejici);
+        }
+        self.synchronizuj();
+    }
+    /// Otevře složku .timelapse. Neuložený projekt musí být vyřešený předem.
+    pub fn otevri_slozku_projektu(&mut self, cesta: &Path) {
+        match Projekt::otevri(cesta) {
+            Ok(p) => self.otevri_projekt(p, Some(cesta.into()), Bok::nacti(cesta)),
+            Err(e) => {
+                self.nastaveni
+                    .nedavne
+                    .retain(|n| n.cesta != cesta || cesta.exists());
+                self.chyba(format!("Projekt se nepodařilo otevřít. {e}"));
+            }
+        }
+    }
+    pub fn obnov(&mut self, cesta: &Path) {
+        match Projekt::otevri(cesta) {
+            Ok(p) => {
+                self.otevri_projekt(p, None, Bok::nacti(cesta));
+                // Pokračuje se ve stejné složce, aby nevznikla kopie.
+                if let Some(o) = &mut self.otevreny {
+                    o.rozpracovana = cesta.into();
+                }
+            }
+            Err(e) => self.chyba(e.to_string()),
+        }
+    }
+    pub fn zavri_projekt(&mut self) {
+        if !self.over_ulozeni(&Dalsi::Zavrit) {
+            return;
+        }
+        self.stroj.zavri();
+        self.otevreny = None;
+        self.odeslano = None;
+        self.asist.navrh = None;
+        self.asist.ukaz_navrh = false;
+        self.dialog = None;
+    }
+
+    /// Provede akci, která opouští projekt. Neuložený projekt se nejdřív nabídne k uložení.
+    pub fn prejdi(&mut self, d: Dalsi) {
+        if self.uloha(Uloha::Export).is_some() {
+            self.dialog = Some(Dialog::Prerusit(d));
+        } else if self.neulozeny() {
+            self.dialog = Some(Dialog::Neulozeno(d));
+        } else {
+            self.proved(d);
+        }
+    }
+    pub fn proved(&mut self, d: Dalsi) {
+        if !matches!(d, Dalsi::Nic | Dalsi::Zavrit) && !self.over_ulozeni(&d) {
+            return;
+        }
+        match d {
+            Dalsi::Nic => {}
+            Dalsi::UkonceniAplikace => {
+                self.smi_zavrit = true;
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Dalsi::Zavrit => self.zavri_projekt(),
+            Dalsi::Otevrit(c) => self.otevri_slozku_projektu(&c),
+            Dalsi::Importovat(c) => {
+                self.importuje = true;
+                self.stroj.importuj(c);
+            }
+            Dalsi::DokoncitImport(p, zbytek) => self.otevri_projekt(
+                *p,
+                None,
+                Bok {
+                    zbytek,
+                    ..Default::default()
+                },
+            ),
+            Dalsi::Restart => self.restart = true,
+            Dalsi::Ukazka => {
+                let ctx = self.ctx.clone();
+                self.ukazka = Some(Prace::spust(&ctx, |_| {
+                    let d = tempfile::Builder::new()
+                        .prefix("TimeLapse-ukazka-")
+                        .tempdir()
+                        .map_err(|e| e.to_string())?
+                        .keep();
+                    stroj::ukazka(&d.join("Soumrak")).map_err(|e| e.to_string())
+                }));
+            }
+        }
+    }
+    /// Soubory a složky přetažené do okna nebo vybrané v dialogu.
+    pub fn prijmi(&mut self, cesty: Vec<PathBuf>) {
+        if let Some(p) = cesty.iter().find(|c| je_projekt(c)) {
+            let p = p.clone();
+            self.prejdi(Dalsi::Otevrit(p));
+        } else if cesty.iter().any(|c| c.is_dir() || je_fotografie(c)) {
+            self.prejdi(Dalsi::Importovat(cesty));
+        } else if !cesty.is_empty() {
+            self.chyba(
+                "Tento soubor neumím otevřít. Přetáhněte složku s fotografiemi nebo projekt.",
+            );
+        }
+    }
+    pub fn vyber_fotografie(&mut self) {
+        if let Some(c) = rfd::FileDialog::new()
+            .set_title("Vyberte složku s fotografiemi")
+            .pick_folder()
+        {
+            self.prijmi(vec![c]);
+        }
+    }
+    pub fn vyber_projekt(&mut self) {
+        if let Some(c) = rfd::FileDialog::new()
+            .set_title("Vyberte projekt TimeLapse")
+            .add_filter("Projekt TimeLapse", &["timelapse"])
+            .pick_file_or_folder()
+        {
+            if je_projekt(&c) {
+                self.prejdi(Dalsi::Otevrit(c));
+            } else {
+                self.chyba("Vybraná složka není projekt TimeLapse.");
+            }
+        }
+    }
+
+    // Ukládání.
+
+    /// Uloží projekt. Napoprvé, nebo při `jinam`, se zeptá na umístění. Vrací false po zrušení.
+    pub fn uloz(&mut self, jinam: bool) -> bool {
+        let Some(o) = &self.otevreny else {
+            return false;
+        };
+        if o.cesta.is_none() || jinam {
+            return self.uloz_jinam(Dalsi::Nic);
+        }
+        self.zapis();
+        if !self.over_ulozeni(&Dalsi::Nic) {
+            return false;
+        }
+        self.hlaska("Uloženo.");
+        true
+    }
+
+    pub(crate) fn uloz_jinam(&mut self, dalsi: Dalsi) -> bool {
+        let Some(p) = self.projekt() else {
+            return false;
+        };
+        let Some(c) = rfd::FileDialog::new()
+            .set_title("Uložit projekt")
+            .set_file_name(format!("{}.timelapse", bezpecny_nazev(&p.nazev)))
+            .save_file()
+        else {
+            return false;
+        };
+        self.uloz_na_cestu(&c, dalsi)
+    }
+
+    pub fn uloz_do(&mut self, cesta: &Path) -> bool {
+        self.uloz_na_cestu(cesta, Dalsi::Nic)
+    }
+
+    pub(crate) fn uloz_na_cestu(&mut self, vybrana: &Path, dalsi: Dalsi) -> bool {
+        let mut cesta = vybrana.to_path_buf();
+        if !cesta.extension().is_some_and(|e| e == "timelapse") {
+            cesta.as_mut_os_string().push(".timelapse");
+        }
+        if cesta.exists() {
+            if !je_projekt(&cesta) && !crate::soubory::prazdna(&cesta) {
+                self.chyba("Na tomto místě už je něco jiného. Zvolte jiný název.");
+                return false;
+            }
+            if cesta != vybrana {
+                self.dialog = Some(Dialog::Nahradit(cesta, dalsi));
+                return false;
+            }
+        }
+        let Some(o) = &mut self.otevreny else {
+            return false;
+        };
+        // Nové místo převezmeme až po potvrzení obou souborů.
+        let mut projekt = o.p.clone();
+        projekt.nazev = nazev_slozky(&cesta);
+        o.bok.snimek = self.pohled.snimek;
+        let potvrzeni = self.ukladac.uloz(Zapis {
+            projekt,
+            slozka: cesta.clone(),
+            bok: serde_json::to_vec_pretty(&o.bok).unwrap_or_default(),
+            revize: o.revize,
+        });
+        if let Err(e) = potvrzeni.pockej() {
+            self.restart = false;
+            self.dialog = Some(Dialog::ChybaUlozeni(e, Some(cesta), dalsi));
+            return false;
+        }
+        if o.cesta.is_none() && o.rozpracovana != cesta {
+            smaz_rozpracovany(&self.prostredi, &o.rozpracovana);
+        }
+        o.p.nazev = nazev_slozky(&cesta);
+        o.cesta = Some(cesta.clone());
+        o.potvrzeni = None;
+        o.zmeneno = None;
+        o.ulozena_revize = o.revize;
+        o.zapsana_revize = o.revize;
+        self.nastaveni.pridej_nedavny(&cesta, &o.p);
+        self.nastaveni.uloz(&self.prostredi);
+        self.hlaska("Uloženo. Další změny se ukládají samy.");
+        self.proved(dalsi);
+        true
+    }
+    pub fn zahod_rozpracovany(&mut self) {
+        if let Some(o) = self.otevreny.take()
+            && o.cesta.is_none()
+        {
+            if let Some(p) = o.potvrzeni {
+                let _ = p.pockej();
+            }
+            smaz_rozpracovany(&self.prostredi, &o.rozpracovana);
+        }
+        self.stroj.zavri();
+        self.odeslano = None;
+    }
+    fn zapis(&mut self) {
+        let snimek = self.pohled.snimek;
+        let Some(o) = &mut self.otevreny else { return };
+        o.zmeneno = None;
+        o.zapsana_revize = o.revize;
+        o.bok.snimek = snimek;
+        o.potvrzeni = Some(self.ukladac.uloz(Zapis {
+            projekt: o.p.clone(),
+            slozka: o.slozka().into(),
+            bok: serde_json::to_vec_pretty(&o.bok).unwrap_or_default(),
+            revize: o.revize,
+        }));
+    }
+    /// Dopíše poslední změny a počká na disk. Volá se při opuštění projektu.
+    pub fn zapis_hned(&mut self) -> Result<(), String> {
+        self.uzavri_tah();
+        let Some(o) = &self.otevreny else {
+            return Ok(());
+        };
+        if o.potvrzeni.is_none() && o.ulozena_revize == o.revize {
+            return Ok(());
+        }
+        if o.zapsana_revize != o.revize || o.potvrzeni.is_none() {
+            self.zapis();
+        }
+        self.prevez_zapis(true)?;
+        if self
+            .otevreny
+            .as_ref()
+            .is_some_and(|o| o.ulozena_revize != o.revize)
+        {
+            return Err("Poslední změny nejsou uložené.".into());
+        }
+        Ok(())
+    }
+
+    fn prevez_zapis(&mut self, cekat: bool) -> Result<(), String> {
+        let Some(o) = &mut self.otevreny else {
+            return Ok(());
+        };
+        let Some(p) = &o.potvrzeni else { return Ok(()) };
+        let v = if cekat {
+            p.pockej()
+        } else if let Some(v) = p.hotovo() {
+            v
+        } else {
+            return Ok(());
+        };
+        let revize = p.revize;
+        o.potvrzeni = None;
+        if v.is_ok() {
+            o.ulozena_revize = revize;
+        } else {
+            o.zapsana_revize = 0;
+            o.zmeneno = Some(self.ctx.input(|i| i.time) + 10.);
+        }
+        v
+    }
+
+    fn over_ulozeni(&mut self, dalsi: &Dalsi) -> bool {
+        if let Err(e) = self.zapis_hned() {
+            self.restart = false;
+            self.dialog = Some(Dialog::ChybaUlozeni(e, None, dalsi.clone()));
+            return false;
+        }
+        true
+    }
+
+    // Stroj.
+
+    /// Předá stroji projekt, který má být vidět. Volá se po úpravách a před náhledem,
+    /// takže obraz odpovídá posuvníku ještě ve stejném snímku obrazovky.
+    pub fn synchronizuj(&mut self) {
+        let Some(o) = &self.otevreny else { return };
+        let navrh = self.asist.ukaz_navrh && self.asist.navrh.is_some();
+        let klic = (o.revize, navrh);
+        if self.odeslano == Some(klic) {
+            return;
+        }
+        if navrh && let Some(n) = &self.asist.navrh {
+            let mut p = o.p.clone();
+            n.pouzij(&mut p);
+            self.stroj.nastav(&p);
+        } else {
+            self.stroj.nastav(&o.p);
+        }
+        self.odeslano = Some(klic);
+    }
+    /// Mění se s každou změnou projektu i s každým výsledkem z pozadí.
+    pub fn klic_obrazu(&self) -> (u64, u64) {
+        let r = self.odeslano.map_or(0, |(r, n)| r * 2 + u64::from(n));
+        (self.probuzeni.load(Relaxed), r)
+    }
+    pub fn uloha(&self, u: Uloha) -> Option<Prubeh> {
+        self.stroj.prubeh().into_iter().find(|p| p.uloha == u)
+    }
+    pub fn deflickeruj(&mut self) {
+        if self.uloha(Uloha::Deflicker).is_some() {
+            return;
+        }
+        self.asist.ukaz_navrh = false;
+        self.synchronizuj();
+        self.otisk_behu = self.projekt().map(Self::otisk);
+        self.stroj.deflickeruj();
+    }
+    fn udalosti(&mut self) {
+        for u in self.stroj.udalosti() {
+            match u {
+                Udalost::Importovano(i) => {
+                    self.importuje = false;
+                    if i.fotky.is_empty() {
+                        self.chyba("Ve složce nejsou žádné čitelné fotografie.");
+                    } else {
+                        self.dialog = Some(Dialog::novy_import(i));
+                    }
+                }
+                Udalost::Deflicker {
+                    korekce,
+                    rms,
+                    pruchody,
+                } => {
+                    let otisk = self.otisk_behu.take();
+                    let krivky = self.stroj.krivky();
+                    if self.n() != korekce.len() {
+                        continue;
+                    }
+                    let pred = blikani_pred(&krivky, &korekce);
+                    let bez_zmeny = korekce.iter().all(|k| k.ev().abs() < 0.001);
+                    self.uprav(|p| {
+                        p.korekce = korekce;
+                        p.deflicker.zapnuto = true;
+                    });
+                    if let Some(o) = &mut self.otevreny {
+                        o.bok.otisk = otisk;
+                        o.bok.rms_pred = pred;
+                        o.bok.rms_po = Some(rms);
+                        o.bok.pruchody = pruchody;
+                    }
+                    self.hlaska(if bez_zmeny {
+                        "Sekvence nebliká, korekce není potřeba."
+                    } else {
+                        "Blikání je odstraněné."
+                    });
+                }
+                Udalost::Exportovano(c) => {
+                    self.hlaska(format!("Uloženo: {}", nazev_souboru(&c)));
+                    self.panel.export.hotovo(c.clone());
+                    if let Some(o) = &mut self.otevreny {
+                        o.exportovano = Some(c);
+                    }
+                }
+                Udalost::Upozorneni(s) => self.chyba(s),
+                Udalost::Zruseno(u) => {
+                    self.importuje &= u != Uloha::Import;
+                    self.hlaska(match u {
+                        Uloha::Import => "Import je zrušený.",
+                        Uloha::Nahledy => "Příprava náhledů je zrušená.",
+                        Uloha::Deflicker => "Odstranění blikání je zrušené.",
+                        Uloha::Export => "Export je zrušený. Neúplný soubor se smazal.",
+                    });
+                }
+                Udalost::Chyba { uloha, text } => {
+                    self.importuje &= uloha != Uloha::Import;
+                    self.chyba(text);
+                }
+            }
+        }
+        if let Err(e) = self.prevez_zapis(false) {
+            self.chyba(format!("Projekt se nepodařilo uložit. {e}"));
+        }
+        if let Some(v) = self.ukazka.as_ref().and_then(Prace::hotovo) {
+            self.ukazka = None;
+            match v {
+                Some(Ok(c)) => {
+                    self.importuje = true;
+                    self.stroj.importuj(vec![c]);
+                }
+                Some(Err(e)) => self.chyba(e),
+                None => self.chyba("Ukázku se nepodařilo vytvořit."),
+            }
+        }
+        let klic = self.klic_obrazu();
+        if klic != self.krivky_klic && self.otevreny.is_some() {
+            self.krivky_klic = klic;
+            self.krivky = self.stroj.krivky();
+        }
+    }
+
+    // Aktualizace.
+
+    pub fn zkontroluj_aktualizace(&mut self, rucni: bool) {
+        self.posledni_kontrola = Some(self.cas());
+        if matches!(
+            self.akt,
+            Akt::Kontrola { .. } | Akt::Priprava { .. } | Akt::Pripravena(..)
+        ) {
+            return;
+        }
+        if self.prostredi.offline {
+            if rucni {
+                self.akt = Akt::Chyba("Aplikace běží bez přístupu k síti.".into());
+            }
+            return;
+        }
+        let ctx = self.ctx.clone();
+        self.akt = Akt::Kontrola {
+            prace: Prace::spust(&ctx, |_| {
+                aktualizace::zkontroluj(REPOZITAR, VERZE).map_err(|e| e.to_string())
+            }),
+            rucni,
+        };
+    }
+    pub fn stahni_aktualizaci(&mut self) {
+        let Akt::Nova(n) = &self.akt else { return };
+        let (n, prubeh, ctx) = (n.clone(), aktualizace::Prubeh::default(), self.ctx.clone());
+        let (m, q) = (n.clone(), prubeh.clone());
+        self.restart = true;
+        self.akt = Akt::Priprava {
+            nova: n,
+            prubeh,
+            prace: Prace::spust(&ctx, move |stop| {
+                aktualizace::priprav(&m, &q, stop).map_err(|e| e.to_string())
+            }),
+        };
+    }
+    /// Proč se restart musí odložit.
+    pub fn brani_restartu(&self) -> Option<&'static str> {
+        if self
+            .stroj
+            .prubeh()
+            .iter()
+            .any(|p| p.uloha != Uloha::Nahledy)
+        {
+            Some("Počká se, až doběhne práce na pozadí.")
+        } else if self.neulozeny() {
+            Some("Nejdřív uložte projekt.")
+        } else if self.asist.bezi() {
+            Some("Počká se na odpověď asistenta.")
+        } else {
+            None
+        }
+    }
+    fn aktualizuj(&mut self) {
+        let cas = self.cas();
+        if self.nastaveni.kontrolovat
+            && !self.prostredi.offline
+            && self.posledni_kontrola.is_none_or(|t| cas - t > 86400.)
+        {
+            self.zkontroluj_aktualizace(false);
+        }
+        self.akt = match std::mem::replace(&mut self.akt, Akt::Nic) {
+            Akt::Kontrola { prace, rucni } => match prace.hotovo() {
+                None => Akt::Kontrola { prace, rucni },
+                Some(Some(Ok(Some(n)))) => Akt::Nova(n),
+                Some(Some(Ok(None))) if rucni => Akt::Aktualni,
+                Some(Some(Err(e))) if rucni => Akt::Chyba(e),
+                _ => Akt::Nic,
+            },
+            Akt::Priprava {
+                nova,
+                prubeh,
+                prace,
+            } => match prace.hotovo() {
+                None => {
+                    self.ctx.request_repaint_after_secs(0.1);
+                    Akt::Priprava {
+                        nova,
+                        prubeh,
+                        prace,
+                    }
+                }
+                Some(Some(Ok(p))) => Akt::Pripravena(nova, Box::new(p)),
+                Some(Some(Err(e))) => Akt::Chyba(e),
+                Some(None) => Akt::Chyba("Aktualizaci se nepodařilo připravit.".into()),
+            },
+            Akt::Pripravena(n, p) if self.restart && self.brani_restartu().is_none() => {
+                if !self.over_ulozeni(&Dalsi::Restart) {
+                    self.akt = Akt::Pripravena(n, p);
+                    return;
+                }
+                if let Ok(mut k) = self.k_vymene.lock() {
+                    *k = Some(*p);
+                }
+                self.smi_zavrit = true;
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                Akt::Nova(n)
+            }
+            a => a,
+        };
+    }
+
+    // Pohyb po sekvenci.
+
+    pub fn jdi(&mut self, i: usize) {
+        let n = self.n();
+        if n == 0 {
+            return;
+        }
+        self.pohled.snimek = i.min(n - 1);
+        self.pohled.hraje = None;
+        self.osa.ukaz(&mut self.pohled, n);
+        self.ctx.request_repaint();
+    }
+    pub fn posun(&mut self, o: isize) {
+        self.jdi(self.pohled.snimek.saturating_add_signed(o));
+    }
+    pub fn prehraj(&mut self) {
+        let cas = self.cas();
+        if self.pohled.hraje.take().is_none() && self.n() > 1 {
+            if self.pohled.snimek + 1 >= self.n() {
+                self.pohled.snimek = 0;
+            }
+            self.pohled.hraje = Some((cas, self.pohled.snimek));
+            self.pohled.orez = None;
+        }
+    }
+    fn hraj(&mut self) {
+        let (Some((od, prvni)), Some(p)) = (self.pohled.hraje, self.projekt()) else {
+            return;
+        };
+        let (fps, n) = (p.export.fps.max(1) as f64, self.n());
+        let krok = ((self.cas() - od) * fps) as usize;
+        // Vynechané snímky se přeskočí stejně jako ve výsledku.
+        let hrane: Vec<usize> = (0..n).filter(|&i| !p.snimky[i].vynechan).collect();
+        if hrane.is_empty() {
+            self.pohled.hraje = None;
+            return;
+        }
+        let zacatek = hrane.partition_point(|&i| i < prvni);
+        self.pohled.snimek = hrane[(zacatek + krok) % hrane.len()];
+        self.osa.ukaz(&mut self.pohled, n);
+        self.ctx.request_repaint_after_secs((1. / fps) as f32 / 2.);
+    }
+
+    // Klíče.
+
+    /// Který klíč se úpravou na současném snímku změní.
+    pub fn cilovy_klic(&self) -> usize {
+        match self.projekt() {
+            Some(p) if p.klice.len() > 1 => self.pohled.snimek,
+            Some(p) => p.klice.keys().next().copied().unwrap_or(0),
+            None => 0,
+        }
+    }
+    pub fn zapis_upravy(&mut self, mut u: Upravy) {
+        u.omez();
+        let k = self.cilovy_klic();
+        self.uprav(|p| {
+            p.klice.insert(k, u);
+        });
+    }
+    pub fn prepni_klic(&mut self) {
+        let i = self.pohled.snimek;
+        let Some(p) = self.projekt() else { return };
+        if p.klice.contains_key(&i) {
+            self.uprav(|p| {
+                p.klice.remove(&i);
+            });
+        } else {
+            let u = p.upravy(i);
+            self.uprav(|p| {
+                p.klice.insert(i, u);
+            });
+        }
+    }
+    pub fn sousedni_klic(&self, vpred: bool) -> Option<usize> {
+        let (p, i) = (self.projekt()?, self.pohled.snimek);
+        if vpred {
+            p.klice.range(i + 1..).next().map(|(k, _)| *k)
+        } else {
+            p.klice.range(..i).next_back().map(|(k, _)| *k)
+        }
+    }
+    pub fn kopiruj_upravy(&mut self) {
+        let Some(p) = self.projekt() else { return };
+        let u = p.upravy(self.pohled.snimek);
+        if let Ok(s) = serde_json::to_string(&u) {
+            self.ctx.copy_text(s);
+        }
+        self.schranka = Some(u);
+        self.hlaska("Úpravy jsou zkopírované.");
+    }
+    pub fn vloz_upravy(&mut self, text: Option<&str>) {
+        let u = text
+            .and_then(|s| serde_json::from_str::<Upravy>(s).ok())
+            .or_else(|| self.schranka.clone());
+        match u {
+            Some(u) => {
+                self.zapis_upravy(u);
+                self.hlaska("Úpravy jsou vložené.");
+            }
+            None => self.hlaska("Ve schránce nejsou žádné úpravy."),
+        }
+    }
+    pub fn smaz_vybrane(&mut self) {
+        if let Some(k) = self.pohled.oblast.take() {
+            self.uprav(|p| {
+                if k < p.deflicker.oblasti.len() {
+                    p.deflicker.oblasti.remove(k);
+                }
+            });
+        } else if self
+            .projekt()
+            .is_some_and(|p| p.klice.contains_key(&self.pohled.snimek))
+        {
+            self.prepni_klic();
+        }
+    }
+    pub fn nastav_krok(&mut self, k: Krok) {
+        self.pohled.krok = k;
+        self.pohled.asistent = false;
+        if k != Krok::Upravy {
+            self.pohled.orez = None;
+        }
+        if k != Krok::Deflicker {
+            self.pohled.oblast = None;
+        }
+    }
+
+    // Klávesy.
+
+    fn klavesy(&mut self) {
+        let ctx = self.ctx.clone();
+        if ctx.text_edit_focused() {
+            return;
+        }
+        const P: Modifiers = Modifiers::COMMAND;
+        const PS: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
+        let zkratka = |m, k| ctx.input_mut(|i| i.consume_key(m, k));
+        if self.dialog.is_some() || egui::Popup::is_any_open(&ctx) {
+            return;
+        }
+        if zkratka(P, Key::O) {
+            return self.vyber_projekt();
+        }
+        if zkratka(P, Key::N) || zkratka(P, Key::I) {
+            return self.vyber_fotografie();
+        }
+        if zkratka(P, Key::Comma) {
+            self.dialog = Some(Dialog::Nastaveni);
+            return;
+        }
+        if zkratka(Modifiers::NONE, Key::Questionmark)
+            || zkratka(Modifiers::SHIFT, Key::Questionmark)
+            || ctx.input(|i| {
+                i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Text(t) if t == "?"))
+            })
+        {
+            self.dialog = Some(Dialog::Zkratky);
+            return;
+        }
+        if self.otevreny.is_none() {
+            return;
+        }
+        if zkratka(PS, Key::S) {
+            self.uloz(true);
+        } else if zkratka(P, Key::S) {
+            self.uloz(false);
+        }
+        if zkratka(PS, Key::Z) {
+            self.zpet(true);
+        } else if zkratka(P, Key::Z) {
+            self.zpet(false);
+        }
+        if zkratka(P, Key::E) {
+            self.nastav_krok(Krok::Export);
+        }
+        for (i, k) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5]
+            .into_iter()
+            .enumerate()
+        {
+            if zkratka(P, k) {
+                self.nastav_krok(Krok::VSE[i]);
+            }
+        }
+        let schranka: Vec<_> = ctx.input(|i| {
+            i.events
+                .iter()
+                .filter(|e| matches!(e, egui::Event::Copy | egui::Event::Paste(_)))
+                .cloned()
+                .collect()
+        });
+        for e in schranka {
+            match e {
+                egui::Event::Copy => self.kopiruj_upravy(),
+                egui::Event::Paste(s) => self.vloz_upravy(Some(&s)),
+                _ => {}
+            }
+        }
+        // Zaměřený ovládací prvek má před zkratkami bez klávesy ⌘ přednost.
+        if ctx.memory(|m| m.focused().is_some()) {
+            return;
+        }
+        const N: Modifiers = Modifiers::NONE;
+        if zkratka(N, Key::Space) {
+            self.prehraj();
+        }
+        if zkratka(Modifiers::SHIFT, Key::ArrowLeft) {
+            self.posun(-10);
+        } else if zkratka(N, Key::ArrowLeft) {
+            self.posun(-1);
+        }
+        if zkratka(Modifiers::SHIFT, Key::ArrowRight) {
+            self.posun(10);
+        } else if zkratka(N, Key::ArrowRight) {
+            self.posun(1);
+        }
+        if zkratka(N, Key::ArrowUp)
+            && let Some(k) = self.sousedni_klic(false)
+        {
+            self.jdi(k);
+        }
+        if zkratka(N, Key::ArrowDown)
+            && let Some(k) = self.sousedni_klic(true)
+        {
+            self.jdi(k);
+        }
+        if zkratka(N, Key::Home) {
+            self.jdi(0);
+        }
+        if zkratka(N, Key::End) {
+            self.jdi(usize::MAX);
+        }
+        if zkratka(N, Key::K) {
+            self.prepni_klic();
+        }
+        if zkratka(N, Key::Delete) || zkratka(N, Key::Backspace) {
+            self.smaz_vybrane();
+        }
+        if zkratka(N, Key::Backslash) || zkratka(N, Key::B) {
+            self.pohled.pred = !self.pohled.pred;
+        }
+        if zkratka(N, Key::Z) {
+            self.pohled.meritko = if self.pohled.meritko == 0. { 1. } else { 0. };
+        }
+        if zkratka(N, Key::Escape) {
+            self.pohled.orez = None;
+            self.pohled.oblast = None;
+        }
+    }
+
+    // Rozložení.
+
+    fn horni_lista(&mut self, ui: &mut Ui) {
+        let r = ui.max_rect();
+        let tazeni = ui.interact(r, ui.scope_id().with("okno"), Sense::click_and_drag());
+        if tazeni.drag_started() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if tazeni.double_clicked() {
+            let m = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Maximized(!m));
+        }
+        let y = r.center().y;
+
+        // Kroky uprostřed okna.
+        let mut kroky = Rect::NOTHING;
+        if self.otevreny.is_some() {
+            let sirky: Vec<f32> = Krok::VSE
+                .iter()
+                .map(|k| (sirka(ui, k.nazev(), tucne(13.)) + 42.).ceil())
+                .collect();
+            const MEZERA: f32 = 20.;
+            let celkem = sirky.iter().sum::<f32>() + 4. * MEZERA;
+            let mut x = (r.center().x - celkem / 2.).round();
+            kroky = Rect::from_min_size(pos2(x, r.top()), vec2(celkem, r.height()));
+            for (i, k) in Krok::VSE.into_iter().enumerate() {
+                let c = Rect::from_min_size(pos2(x, y - 15.), vec2(sirky[i], 30.));
+                self.krok(ui, k, i, c);
+                x += sirky[i];
+                if i < 4 {
+                    ikony::kresli(
+                        ui.painter(),
+                        pos2(x + MEZERA / 2. - 2., y),
+                        Ikona::Vpravo,
+                        TEXT3,
+                    );
+                }
+                x += MEZERA;
+            }
+        }
+
+        // Název projektu vlevo.
+        let vlevo = r.left() + SEMAFOR;
+        let konec = if kroky.is_positive() {
+            kroky.left() - 16.
+        } else {
+            r.center().x
+        };
+        if let Some(o) = &self.otevreny {
+            let nazev = if o.cesta.is_some() {
+                o.p.nazev.clone()
+            } else {
+                format!("{} (neuloženo)", o.p.nazev)
+            };
+            let c = Rect::from_min_max(pos2(vlevo, y - 14.), pos2(konec, y + 14.));
+            let t = text_do(
+                ui.painter(),
+                c.left_center(),
+                Align2::LEFT_CENTER,
+                &nazev,
+                zaklad(),
+                TEXT2,
+                c.width(),
+            );
+            ui.interact(t, ui.scope_id().with("nazev"), Sense::hover())
+                .on_hover_text(o.slozka().display().to_string());
+        }
+
+        // Akce vpravo.
+        let pravo = Rect::from_min_max(
+            pos2(r.right() - 300., r.top()),
+            pos2(r.right() - 12., r.bottom()),
+        );
+        let mut u = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(pravo)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        u.spacing_mut().item_spacing.x = 4.;
+        if IkonaTl::nova(Ikona::Nastaveni, "Nastavení (⌘,)")
+            .ukaz(&mut u)
+            .clicked()
+        {
+            self.dialog = Some(Dialog::Nastaveni);
+        }
+        if IkonaTl::nova(Ikona::Ucty, "Účty Claude a ChatGPT")
+            .ukaz(&mut u)
+            .clicked()
+        {
+            self.obnov_ucty();
+            self.dialog = Some(Dialog::Ucty);
+        }
+        if self.otevreny.is_some() {
+            if IkonaTl::nova(Ikona::Ulozit, "Uložit (⌘S)")
+                .ukaz(&mut u)
+                .clicked()
+            {
+                self.uloz(false);
+            }
+            let (z, v) = self.otevreny.as_ref().map_or((false, false), |o| {
+                (o.historie.lze_zpet(), o.historie.lze_vpred())
+            });
+            if IkonaTl::nova(Ikona::Vpred, "Vpřed (⇧⌘Z)")
+                .povoleno(v)
+                .ukaz(&mut u)
+                .clicked()
+            {
+                self.zpet(true);
+            }
+            if IkonaTl::nova(Ikona::Zpet, "Zpět (⌘Z)")
+                .povoleno(z)
+                .ukaz(&mut u)
+                .clicked()
+            {
+                self.zpet(false);
+            }
+        }
+    }
+    pub fn krok_hotovy(&self, k: Krok) -> bool {
+        let Some(o) = &self.otevreny else {
+            return false;
+        };
+        match k {
+            Krok::Import => true,
+            Krok::Hdr => o.p.snimky.iter().any(Snimek::je_hdr),
+            Krok::Upravy => !o.p.klice.is_empty(),
+            Krok::Deflicker => self.deflicker_plati() == Some(true),
+            Krok::Export => o.exportovano.is_some(),
+        }
+    }
+    fn krok(&mut self, ui: &mut Ui, k: Krok, i: usize, c: Rect) {
+        let o = ui.interact(c, ui.scope_id().with(("krok", i)), Sense::click());
+        let ted = self.pohled.krok == k;
+        let hotovo = self.krok_hotovy(k);
+        let p = ui.painter();
+        if ted || o.hovered() || o.has_focus() {
+            p.rect_filled(
+                c,
+                15.,
+                if ted {
+                    PRVEK
+                } else {
+                    PRVEK.gamma_multiply(0.6)
+                },
+            );
+        }
+        let s = pos2(c.left() + 16., c.center().y);
+        let barva = if ted || o.hovered() { TEXT } else { TEXT2 };
+        if ted {
+            p.circle_filled(s, 9., MODRA);
+        } else if hotovo {
+            p.circle_filled(s, 9., HOTOVO.gamma_multiply(0.2));
+        } else {
+            p.circle_stroke(s, 8.5, Stroke::new(1., PRVEK_VYBRANY));
+        }
+        if hotovo {
+            ikony::kresli(
+                p,
+                s,
+                Ikona::Hotovo,
+                if ted { Color32::WHITE } else { HOTOVO },
+            );
+        } else {
+            let b = if ted { Color32::WHITE } else { TEXT2 };
+            text(
+                p,
+                s,
+                Align2::CENTER_CENTER,
+                &(i + 1).to_string(),
+                pismo(11.),
+                b,
+            );
+        }
+        text(
+            p,
+            pos2(c.left() + 31., c.center().y),
+            Align2::LEFT_CENTER,
+            k.nazev(),
+            if ted { tucne(13.) } else { zaklad() },
+            barva,
+        );
+        let popis = format!(
+            "{}. krok: {}{}",
+            i + 1,
+            k.nazev(),
+            if hotovo { ", hotovo" } else { "" }
+        );
+        o.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::Tab, true, ted, &popis));
+        if o.clicked() {
+            self.nastav_krok(k);
+        }
+    }
+
+    fn stavovy_radek(&mut self, ui: &mut Ui) {
+        let r = ui.max_rect().shrink2(vec2(OKRAJ, 0.));
+        let mut u = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(r)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        let ukaz = |ui: &mut Ui, s: &str, b: Color32| {
+            let w = sirka(ui, s, male());
+            let (r, o) = ui.allocate_exact_size(vec2(w, 20.), Sense::hover());
+            text(
+                ui.painter(),
+                r.left_center(),
+                Align2::LEFT_CENTER,
+                s,
+                male(),
+                b,
+            );
+            o.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, s));
+            o
+        };
+        // Úlohy s vlastním panelem se ukazují i tady, aby je bylo vidět z každého kroku.
+        let prubeh = self.stroj.prubeh();
+        for q in prubeh.iter().take(2) {
+            let nazev = match q.uloha {
+                Uloha::Import => "Čtení fotografií",
+                Uloha::Nahledy => "Příprava náhledů",
+                Uloha::Deflicker => "Odstranění blikání",
+                Uloha::Export => "Export",
+            };
+            ukaz(&mut u, nazev, TEXT2);
+            let (b, _) = u.allocate_exact_size(vec2(120., 4.), Sense::hover());
+            u.painter().rect_filled(b, 2., PRVEK_NAD);
+            u.painter().rect_filled(
+                Rect::from_min_size(
+                    b.min,
+                    vec2((b.width() * q.podil().clamp(0., 1.)).max(4.), 4.),
+                ),
+                2.,
+                MODRA,
+            );
+            ukaz(
+                &mut u,
+                &format!(
+                    "{} z {}",
+                    cislo(q.hotovo as f64, 0),
+                    cislo(q.celkem as f64, 0)
+                ),
+                TEXT2,
+            );
+            u.add_space(12.);
+        }
+        if prubeh.is_empty() {
+            if let Some(o) = &self.otevreny {
+                let s = match (&o.cesta, o.ulozena_revize == o.revize) {
+                    (_, false) => "Ukládá se…",
+                    (Some(_), true) => "Všechny změny jsou uložené",
+                    (None, true) => "Rozpracovaný projekt, uložte ho klávesami ⌘S",
+                };
+                ukaz(&mut u, s, TEXT3);
+            }
+        } else {
+            self.ctx.request_repaint_after_secs(0.1);
+        }
+        let mut v = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(r)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        ukaz(&mut v, &format!("TimeLapse {VERZE}"), TEXT3);
+        let nova = match &self.akt {
+            Akt::Nova(n) => Some(format!("Nová verze {}", n.verze)),
+            Akt::Priprava { prubeh, .. } => Some(format!(
+                "{} {}\u{a0}%",
+                prubeh.faze(),
+                (prubeh.podil() * 100.).round()
+            )),
+            Akt::Pripravena(..) => Some("Aktualizace je připravená".into()),
+            _ => None,
+        };
+        if let Some(s) = nova {
+            v.add_space(8.);
+            let o = odznak(&mut v, &s, MODRA_SVETLA).interact(Sense::click());
+            if o.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.dialog = Some(Dialog::Aktualizace);
+            }
+        }
+    }
+
+    fn hlasky_ui(&mut self, plocha: Rect) {
+        let cas = self.cas();
+        self.hlasky.retain(|h| h.konec > cas);
+        let mut y = plocha.bottom() - 16.;
+        let mut zavrit = None;
+        for (k, h) in self.hlasky.iter().enumerate().rev() {
+            self.ctx
+                .request_repaint_after_secs((h.konec - cas).max(0.05) as f32);
+            let sir = (plocha.width() - 48.).clamp(240., 460.);
+            let o = egui::Area::new(egui::Id::unique(("hlaska", k)))
+                .order(egui::Order::Foreground)
+                .fixed_pos(pos2(plocha.center().x, y))
+                .pivot(Align2::CENTER_BOTTOM)
+                .show(&self.ctx, |ui| {
+                    let mut job =
+                        egui::text::LayoutJob::simple(h.text.clone(), zaklad(), TEXT, sir - 76.);
+                    job.sections[0].format.line_height = Some(18.);
+                    let g = ui.painter().layout_job(job);
+                    let v = vec2(g.size().x + 76., g.size().y + 20.);
+                    let (r, _) = ui.allocate_exact_size(v, Sense::hover());
+                    let p = ui.painter();
+                    p.rect(
+                        r,
+                        10.,
+                        Color32::from_rgb(50, 50, 46),
+                        Stroke::new(1., PRVEK_VYBRANY),
+                        egui::StrokeKind::Inside,
+                    );
+                    let (i, b) = if h.chyba {
+                        (Ikona::Varovani, CHYBA)
+                    } else {
+                        (Ikona::Hotovo, HOTOVO)
+                    };
+                    ikony::kresli(p, pos2(r.left() + 20., r.top() + 19.), i, b);
+                    p.galley(pos2(r.left() + 38., r.top() + 10.), g, TEXT);
+                    let z = Rect::from_center_size(
+                        pos2(r.right() - 19., r.top() + 19.),
+                        Vec2::splat(24.),
+                    );
+                    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(z));
+                    let zavira = IkonaTl::nova(Ikona::Krizek, "Zavřít zprávu")
+                        .velikost(24.)
+                        .barva(TEXT2)
+                        .ukaz(&mut c)
+                        .clicked();
+                    ui.response().widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::accesskit::Role::Alert, true, &h.text)
+                    });
+                    zavira
+                });
+            if o.inner {
+                zavrit = Some(k);
+            }
+            y -= o.response.rect.height() + 8.;
+        }
+        if let Some(k) = zavrit {
+            self.hlasky.remove(k);
+        }
+    }
+
+    fn pretazeni(&mut self, ui: &mut Ui) {
+        let (nad, pustene) =
+            ui.input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.clone()));
+        if nad {
+            let r = ui.ctx().content_rect();
+            let p = ui.ctx().layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("pretazeni"),
+            ));
+            p.rect_filled(r, 0., Color32::from_black_alpha(150));
+            let c = r.shrink(24.);
+            p.rect_stroke(
+                c,
+                14.,
+                Stroke::new(2., MODRA_SVETLA),
+                egui::StrokeKind::Inside,
+            );
+            text(
+                &p,
+                c.center(),
+                Align2::CENTER_CENTER,
+                "Pusťte fotografie nebo projekt",
+                tucne(20.),
+                TEXT,
+            );
+        }
+        let cesty: Vec<PathBuf> = pustene
+            .into_iter()
+            .map(|f| f.path().to_path_buf())
+            .collect();
+        if !cesty.is_empty() {
+            self.prijmi(cesty);
+        }
+    }
+
+    fn zavirani(&mut self) {
+        if self.smi_zavrit || !self.ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        if self.uloha(Uloha::Export).is_some() || self.neulozeny() {
+            self.ctx
+                .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.prejdi(Dalsi::UkonceniAplikace);
+        } else if self.over_ulozeni(&Dalsi::UkonceniAplikace) {
+            self.smi_zavrit = true;
+        } else {
+            self.ctx
+                .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+    }
+}
+
+/// Velikost blikání před korekcí: odchylka vyrovnané křivky od cíle v EV.
+fn blikani_pred(k: &stroj::Krivky, korekce: &[Korekce]) -> Option<f64> {
+    let v: Vec<f64> = k
+        .puvodni
+        .iter()
+        .zip(&k.cil)
+        .zip(korekce)
+        .map(|((a, b), c)| (a + c.skok - b) as f64)
+        .filter(|x| x.is_finite())
+        .collect();
+    (!v.is_empty()).then(|| (v.iter().map(|x| x * x).sum::<f64>() / v.len() as f64).sqrt())
+}
+
+/// Maže jen složku uvnitř Rozpracovaných, nikdy projekt uživatele.
+fn smaz_rozpracovany(p: &Prostredi, cesta: &Path) {
+    if cesta.parent() == Some(&p.rozpracovane()) && je_projekt(cesta) {
+        let _ = std::fs::remove_dir_all(cesta);
+    }
+}
+pub fn smaz_opustene(p: &Prostredi, v: &[Nedavny]) {
+    for n in v {
+        smaz_rozpracovany(p, &n.cesta);
+    }
+}
+
+impl eframe::App for Aplikace {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.argumenty_aktualizace.is_some() {
+            if ctx.cumulative_frame_nr() < 3 {
+                ctx.request_repaint();
+            } else if let Some(args) = self.argumenty_aktualizace.take() {
+                aktualizace::potvrd_spusteni(args.into_iter());
+            }
+        }
+        if self.smi_zavrit {
+            return;
+        }
+        self.udalosti();
+        self.asistent_logika();
+        self.aktualizuj();
+        self.zavirani();
+        self.hraj();
+        let cas = self.cas();
+        if !matches!(self.dialog, Some(Dialog::ChybaUlozeni(..)))
+            && let Some(o) = &self.otevreny
+            && o.zapsana_revize != o.revize
+            && o.tah.is_none()
+            && let Some(t) = o.zmeneno
+        {
+            if cas - t >= 1. {
+                self.zapis();
+            } else {
+                self.ctx
+                    .request_repaint_after_secs((1.02 - (cas - t)) as f32);
+            }
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        frame.set_traffic_lights_position(ui.ctx(), egui::Rangef::new(0., LISTA), 18.);
+        crate::nabidka::nastav_snimek(self.uloha(Uloha::Export).is_some());
+        for p in crate::nabidka::prikazy() {
+            if self.smi_zavrit {
+                return;
+            }
+            self.prikaz(p);
+        }
+        if self.smi_zavrit {
+            return;
+        }
+        self.klavesy();
+        let ramec = |b: Color32| egui::Frame::new().fill(b);
+        Panel::top("lista")
+            .exact_size(LISTA)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(ramec(POZADI))
+            .show(ui, |ui| {
+                self.horni_lista(ui);
+                let r = ui.max_rect();
+                ui.painter()
+                    .hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1., LINKA));
+            });
+        Panel::bottom("stav")
+            .exact_size(STAVOVY)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(ramec(POZADI))
+            .show(ui, |ui| {
+                self.stavovy_radek(ui);
+                let r = ui.max_rect();
+                ui.painter()
+                    .hline(r.x_range(), r.top() + 0.5, Stroke::new(1., LINKA));
+            });
+        let mut plocha = ui.available_rect_before_wrap();
+        if self.otevreny.is_some() {
+            let w = if plocha.width() >= 1400. { 352. } else { 328. };
+            Panel::right("panel")
+                .exact_size(w)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(ramec(PANEL))
+                .show(ui, |ui| {
+                    self.pravy_panel(ui);
+                    let r = ui.max_rect();
+                    ui.painter()
+                        .vline(r.left() + 0.5, r.y_range(), Stroke::new(1., LINKA));
+                });
+            // Panel mohl změnit i počet snímků, osa se proto ptá až na nový stav.
+            self.synchronizuj();
+            let h = if plocha.height() >= 760. { 268. } else { 220. };
+            Panel::bottom("osa")
+                .default_size(h)
+                .size_range(200.0..=(plocha.height() * 0.6).max(220.))
+                .resizable(true)
+                .show_separator_line(false)
+                .frame(ramec(PANEL))
+                .show(ui, |ui| {
+                    self.casova_osa(ui);
+                    let r = ui.max_rect();
+                    ui.painter()
+                        .hline(r.x_range(), r.top() + 0.5, Stroke::new(1., LINKA));
+                });
+            self.synchronizuj();
+            plocha = ui.available_rect_before_wrap();
+            egui::CentralPanel::no_frame()
+                .frame(ramec(PLATNO))
+                .show(ui, |ui| self.nahled_ui(ui));
+        } else {
+            egui::CentralPanel::no_frame()
+                .frame(ramec(POZADI))
+                .show(ui, |ui| self.uvod(ui));
+        }
+        self.hlasky_ui(plocha);
+        self.dialogy();
+        if self.dialog.is_none() {
+            self.pretazeni(ui);
+        }
+        self.uzavri_tah();
+        let t = self
+            .projekt()
+            .map_or("TimeLapse".into(), |p| format!("{} – TimeLapse", p.nazev));
+        if t != self.titulek {
+            self.ctx
+                .send_viewport_cmd(egui::ViewportCommand::Title(t.clone()));
+            self.titulek = t;
+        }
+    }
+
+    fn on_exit(&mut self) {
+        let zacatek = std::time::Instant::now();
+        self.asist.zastav();
+        if !self.smi_zavrit
+            && let Err(e) = self.zapis_hned()
+        {
+            eprintln!("Projekt se při ukončení nepodařilo uložit. {e}");
+        }
+        // Na zápis i úklid rozpracovaného exportu je dohromady pět sekund.
+        self.stroj
+            .ukonci(std::time::Duration::from_secs(5).saturating_sub(zacatek.elapsed()));
+    }
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        POZADI.to_normalized_gamma_f32()
+    }
+}

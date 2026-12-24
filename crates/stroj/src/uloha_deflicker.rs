@@ -1,0 +1,404 @@
+use super::*;
+use deflicker::{Krivka, Mereni, Zjemneni, krivka, zmer};
+use rayon::prelude::*;
+use std::sync::LazyLock;
+
+// Tři současné přenosy přes GPU, společný limit pro graf i deflicker.
+static MERENI: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(3)
+        .build()
+        .expect("Nelze založit vlákna měření")
+});
+
+fn exif(p: &Projekt, m: &[Mereni]) -> Vec<Option<f64>> {
+    p.snimky
+        .iter()
+        .zip(m)
+        .map(|(s, a)| {
+            if a.dlazdice.is_empty() {
+                None
+            } else {
+                s.hlavni().meta.ev()
+            }
+        })
+        .collect()
+}
+fn po(p: &Projekt, k: &mut Krivky) {
+    k.po = k
+        .puvodni
+        .iter()
+        .enumerate()
+        .map(|(i, x)| x + p.korekce(i).ev())
+        .collect()
+}
+impl Verze {
+    pub(super) fn prepocitej_po(&self) {
+        let a = zam(&self.data.ram).krivky.clone();
+        let mut k = (*a).clone();
+        po(&self.p, &mut k);
+        let mut r = zam(&self.data.ram);
+        if Arc::ptr_eq(&a, &r.krivky) {
+            r.krivky = Arc::new(k)
+        }
+    }
+    fn zmer(
+        &self,
+        s: &Stroj,
+        i: usize,
+        k: Korekce,
+        over: impl Fn() -> Vysledek<()>,
+    ) -> Vysledek<Mereni> {
+        if self.p.snimky[i].vynechan {
+            return Ok(Mereni::default());
+        }
+        let vzorek = zam(&self.data.ram).vzorky[i].clone();
+        let vzorek = match vzorek {
+            Some(v) => v,
+            None => {
+                if self.pracovni(s, i).is_err() {
+                    return Ok(Mereni::default());
+                }
+                zam(&self.data.ram).vzorky[i]
+                    .clone()
+                    .ok_or("Chybí vzorek jasu.")?
+            }
+        };
+        over()?;
+        let mut q = self.param(s, i, Rezim::Po, None);
+        q.korekce = k;
+        let vstup = vzorek.obraz();
+        over()?;
+        let z = s.0.motor.nahraj(&vstup);
+        let o = s.0.motor.vykresli_linearne(&z, &q)?;
+        over()?;
+        Ok(zmer(&o, &self.p.deflicker.oblasti))
+    }
+}
+#[derive(Default)]
+struct Poradi {
+    prevzato: usize,
+    cekaji: Vec<usize>,
+    pripravene: Vec<usize>,
+}
+impl Poradi {
+    fn dopln(&mut self, a: &nahledy::Ram, bezi: bool, opar: impl Fn(usize) -> bool) {
+        if bezi && self.prevzato == a.hotove.len() {
+            return;
+        }
+        self.cekaji.extend_from_slice(&a.hotove[self.prevzato..]);
+        self.prevzato = a.hotove.len();
+        // Po přerušení přípravy může další změna znovu vyžádat měření.
+        if !bezi {
+            self.cekaji
+                .extend((0..a.stav.len()).filter(|&i| a.stav[i] == StavSnimku::Ceka));
+        }
+        self.cekaji.retain(|&i| {
+            if bezi && a.ceka_na_svetlo(i) && opar(i) {
+                return true;
+            }
+            self.pripravene.push(i);
+            false
+        });
+    }
+}
+impl Stroj {
+    pub(super) fn mer(&self, v: Verze, id: u64) {
+        let s = self.clone();
+        self.0.rizeni.spawn(move || {
+            let aktualni = || {
+                s.verze()
+                    .filter(|a| Arc::ptr_eq(&a.data, &v.data) && v.data.mereni.load(Relaxed) == id)
+                    .ok_or(Chyba::Zruseno)
+            };
+            let zverejni = |mut k: Krivky| -> Vysledek<()> {
+                let stav = zam(&s.0.stav);
+                let a = stav
+                    .v
+                    .as_ref()
+                    .filter(|a| Arc::ptr_eq(&a.data, &v.data) && v.data.mereni.load(Relaxed) == id)
+                    .ok_or(Chyba::Zruseno)?;
+                po(&a.p, &mut k);
+                zam(&v.data.ram).krivky = Arc::new(k);
+                s.bud();
+                Ok(())
+            };
+            let r = hlidej(|| {
+                for _ in 0..25 {
+                    aktualni()?;
+                    thread::sleep(Duration::from_millis(10))
+                }
+                let n = v.p.snimky.len();
+                let mut m = vec![Mereni::default(); n];
+                let mut k = Krivky {
+                    prepaly: vec![f32::NAN; n],
+                    puvodni: vec![f32::NAN; n],
+                    cil: vec![f32::NAN; n],
+                    ..Default::default()
+                };
+                let mut cas = Instant::now();
+                let mut zmena = false;
+                let mut dalsi = 0;
+                let mut poradi = Poradi::default();
+                while dalsi < n {
+                    aktualni()?;
+                    if dalsi == poradi.pripravene.len() {
+                        let bezi = zam(&s.0.stav).bezi.contains_key(&Uloha::Nahledy);
+                        poradi.dopln(&zam(&v.data.ram), bezi, |i| v.p.upravy(i).opar != 0.);
+                    }
+                    if zmena && cas.elapsed() >= Duration::from_millis(150) {
+                        zverejni(k.clone())?;
+                        cas = Instant::now();
+                        zmena = false;
+                    }
+                    if dalsi == poradi.pripravene.len() {
+                        thread::sleep(Duration::from_millis(8));
+                        continue;
+                    }
+                    let konec = (dalsi + 24).min(poradi.pripravene.len());
+                    let cast = MERENI.install(|| {
+                        poradi.pripravene[dalsi..konec]
+                            .par_iter()
+                            .map(|&i| {
+                                aktualni()?;
+                                Ok((
+                                    i,
+                                    v.zmer(&s, i, Korekce::default(), || aktualni().map(|_| ()))?,
+                                ))
+                            })
+                            .collect::<Vysledek<Vec<_>>>()
+                    })?;
+                    for (i, a) in cast {
+                        if !a.dlazdice.is_empty() {
+                            k.puvodni[i] = a.median as f32;
+                            k.prepaly[i] = a.prepaly as f32;
+                        }
+                        m[i] = a;
+                    }
+                    dalsi = konec;
+                    zmena = true;
+                }
+                aktualni()?;
+                let a = krivka(&m, &v.p.deflicker.strihy);
+                let p = aktualni()?.p;
+                k.puvodni = a.ev.iter().map(|&x| x as f32).collect();
+                k.nejiste = (0..n)
+                    .filter(|&i| a.nejisty[i] || m[i].dlazdice.is_empty())
+                    .collect();
+                k.skoky = deflicker::najdi_skoky(&a, &exif(&p, &m), &p.deflicker);
+                k.cil = deflicker::cil(&a.ev, &p.deflicker)
+                    .into_iter()
+                    .map(|x| x as f32)
+                    .collect();
+                zverejni(k)
+            });
+            if let Err(e) = r
+                && aktualni().is_ok()
+            {
+                zam(&s.0.stav).udalosti.push(Udalost::Chyba {
+                    uloha: Uloha::Nahledy,
+                    text: e.to_string(),
+                });
+                s.bud()
+            }
+        });
+    }
+    #[allow(clippy::type_complexity)]
+    pub(super) fn prehled(
+        &self,
+        s_nahledy: bool,
+    ) -> Vysledek<(asistent::Prehled, Vec<(usize, Vec<u8>)>)> {
+        let v = self.verze().ok_or("Chybí projekt.")?;
+        let p = &v.p;
+        let n = p.snimky.len();
+        let k = zam(&v.data.ram).krivky.clone();
+        let mut a = asistent::Prehled {
+            snimku: n,
+            raw: p
+                .snimky
+                .iter()
+                .filter(|s| s.fotky.get(s.reference).is_some_and(|f| je_raw(&f.cesta)))
+                .count(),
+            hdr: p.snimky.iter().filter(|s| s.je_hdr()).count(),
+            fps: p.export.fps,
+            skoky: k.skoky.clone(),
+            krivka: rozloz(n, 200)
+                .filter_map(|i| k.puvodni[i].is_finite().then_some((i, k.puvodni[i])))
+                .collect(),
+            statistiky: vec![],
+            upravy: p.upravy(n / 2),
+            deflicker: p.deflicker.clone(),
+            export: p.export.clone(),
+        };
+        let mut fotky = vec![];
+        let vyber: Vec<_> = (0..n).filter(|&i| !p.snimky[i].vynechan).collect();
+        for j in rozloz(vyber.len(), 6) {
+            let i = vyber[j];
+            let Ok(z) = v.zdroj(self, i) else { continue };
+            let q = v.param(self, i, Rezim::Po, Some(768));
+            let o = self.0.motor.vykresli_linearne(&z, &q)?;
+            let m = zmer(&o, &[]);
+            a.statistiky.push(asistent::Statistika {
+                snimek: i,
+                jas_ev: m.median as f32,
+                prepaly: m.prepaly as f32,
+            });
+            if s_nahledy {
+                let o = self.0.motor.vykresli(&z, &q)?;
+                let rgb: Vec<u8> = o
+                    .data
+                    .iter()
+                    .flat_map(|&[r, g, b, _]| [r, g, b].map(|x| (x / 257) as u8))
+                    .collect();
+                let mut b = vec![];
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut b, 80)
+                    .encode(&rgb, o.sirka, o.vyska, image::ExtendedColorType::Rgb8)
+                    .map_err(|e| Chyba::from(format!("Nelze vytvořit JPG. {e}")))?;
+                fotky.push((i, b))
+            }
+        }
+        Ok((a, fotky))
+    }
+}
+fn rozloz(n: usize, max: usize) -> impl Iterator<Item = usize> {
+    let m = n.min(max);
+    (0..m).map(move |i| i * (n - 1) / m.saturating_sub(1).max(1))
+}
+pub(super) fn klice(y: &[f32], pocet: usize) -> Vec<usize> {
+    let n = y.len();
+    if n <= 2 || pocet <= 2 {
+        return rozloz(n, pocet).collect();
+    }
+    let mut body = vec![0, n - 1];
+    let d = (n / pocet / 2).max(1);
+    let mut kandidati: Vec<_> = (1..n - 1)
+        .filter(|&i| y[i].is_finite())
+        .map(|i| {
+            let krok = d.min(i).min(n - i - 1);
+            let a = y[i - krok];
+            let b = y[i + krok];
+            (i, (a + b - 2. * y[i]).abs() + 0.2 * (b - a).abs())
+        })
+        .collect();
+    kandidati.sort_by(|a, b| b.1.total_cmp(&a.1));
+    for (i, _) in kandidati {
+        if body.iter().all(|&j| j.abs_diff(i) >= d) {
+            body.push(i);
+            if body.len() == pocet {
+                break;
+            }
+        }
+    }
+    body.sort_unstable();
+    body
+}
+impl Prace {
+    pub(super) fn vyrovnej(&self) -> Vysledek<Udalost> {
+        let v = self.projekt()?;
+        vypocet(
+            &v.p,
+            |i, k| v.zmer(&self.s, i, k, || self.over()),
+            || self.over(),
+            |i, n, t| self.postup(i, n, t),
+        )
+    }
+}
+
+// Vykreslení je oddělené, aby šlo zkontrolovat stejné průchody i bez grafické karty.
+pub(super) fn vypocet(
+    p: &Projekt,
+    mer: impl Fn(usize, Korekce) -> Vysledek<Mereni> + Sync,
+    over: impl Fn() -> Vysledek<()> + Sync,
+    postup: impl Fn(usize, usize, &str) + Sync,
+) -> Vysledek<Udalost> {
+    let n = p.snimky.len();
+    let nast = &p.deflicker;
+    let mut m = vec![Mereni::default(); n];
+    let pruchod =
+        |m: &mut [Mereni], indexy: &[usize], korekce: &[Korekce], popis: &str| -> Vysledek<()> {
+            let hotovo = std::sync::atomic::AtomicUsize::new(0);
+            let vysledky = MERENI.install(|| {
+                indexy
+                    .par_iter()
+                    .map(|&i| {
+                        over()?;
+                        postup(hotovo.fetch_add(1, Relaxed), indexy.len(), popis);
+                        mer(i, korekce[i])
+                    })
+                    .collect::<Vysledek<Vec<_>>>()
+            })?;
+            for (&i, a) in indexy.iter().zip(vysledky) {
+                m[i] = a;
+            }
+            Ok(())
+        };
+    pruchod(
+        &mut m,
+        &(0..n).collect::<Vec<_>>(),
+        &vec![Korekce::default(); n],
+        "Příprava a měření jasu",
+    )?;
+    if m.iter().all(|x| x.dlazdice.is_empty()) {
+        return Err("Chybí čitelný snímek.".into());
+    }
+    let kriv = |m: &[Mereni]| -> Krivka { krivka(m, &nast.strihy) };
+    let puvodni = kriv(&m);
+    let skoky = deflicker::vyrovnej_skoky(&puvodni, &exif(p, &m), nast);
+    let mut korekce: Vec<_> = skoky
+        .iter()
+        .map(|&x| Korekce {
+            skok: x as f32,
+            ..Default::default()
+        })
+        .collect();
+    let skoky: Vec<_> = (0..n)
+        .filter(|&i| skoky[i] != 0. && !m[i].dlazdice.is_empty())
+        .collect();
+    pruchod(&mut m, &skoky, &korekce, "Vyrovnání skoků")?;
+    let mut z = Zjemneni::novy(&kriv(&m), nast);
+    let mut pruchody = 0;
+    let mut rms = 0.;
+    while !z.hotovo() {
+        over()?;
+        pruchody += 1;
+        let popis = format!("Průchod {pruchody} z {}", nast.pruchody);
+        let indexy = z.ke_kresleni();
+        let mut platne = Vec::new();
+        for &i in &indexy {
+            korekce[i].blikani = z.korekce()[i] as f32;
+            korekce[i].barva = z.barva()[i].map(|x| x as f32);
+            if !m[i].dlazdice.is_empty() {
+                platne.push(i)
+            }
+        }
+        pruchod(&mut m, &platne, &korekce, &popis)?;
+        let k = kriv(&m);
+        rms = z.dalsi(&(0..n).map(|i| (i, k.ev[i], k.barva[i])).collect::<Vec<_>>());
+    }
+    if pruchody == 0 {
+        rms = z.dalsi(&[])
+    }
+    over()?;
+    puvodni.dopln_vypadky(&mut korekce, &nast.strihy);
+    Ok(Udalost::Deflicker {
+        korekce,
+        rms,
+        pruchody,
+    })
+}
+
+#[test]
+fn meri_podle_dokonceni() {
+    let mut a = nahledy::Ram::default();
+    a.stav = vec![StavSnimku::Ceka; 4];
+    let mut p = Poradi::default();
+    for i in [3, 2, 0, 1] {
+        a.stav[i] = StavSnimku::Pripraven;
+        a.hotove.push(i);
+        p.dopln(&a, true, |j| j == 2);
+        if i == 3 {
+            assert_eq!(p.pripravene, [3]);
+        }
+    }
+    assert_eq!(p.pripravene, [3, 0, 2, 1]);
+}

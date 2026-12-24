@@ -1,0 +1,15 @@
+[package]
+name = "obraz"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+jadro.workspace = true
+half.workspace = true
+bytemuck.workspace = true
+wgpu.workspace = true
+pollster.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]

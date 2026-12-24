@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>cs</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Projekt TimeLapse</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>cz.onzy.timelapse.projekt</string>
+			</array>
+			<key>LSTypeIsPackage</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Složka nebo fotografie</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.folder</string>
+				<string>public.image</string>
+			</array>
+		</dict>
+	</array>
+	<key>CFBundleExecutable</key>
+	<string>TimeLapse</string>
+	<key>CFBundleIconFile</key>
+	<string>TimeLapse.icns</string>
+	<key>CFBundleIdentifier</key>
+	<string>cz.onzy.timelapse</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>cs</string>
+	</array>
+	<key>CFBundleName</key>
+	<string>TimeLapse</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>__VERZE__</string>
+	<key>CFBundleVersion</key>
+	<string>__VERZE__</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.photography</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>26.0</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>TimeLapse potřebuje přístup k fotografiím a projektům na ploše.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>TimeLapse potřebuje přístup k fotografiím a projektům ve složce Dokumenty.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>TimeLapse potřebuje přístup k fotografiím a projektům ve složce Stažené soubory.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>© 2026 OnZy</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>TimeLapse potřebuje přístup k fotografiím a projektům na síťových svazcích.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>TimeLapse potřebuje přístup k fotografiím a projektům na vyměnitelných svazcích.</string>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>com.apple.package</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>Projekt TimeLapse</string>
+			<key>UTTypeIdentifier</key>
+			<string>cz.onzy.timelapse.projekt</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>timelapse</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
+</dict>
+</plist>

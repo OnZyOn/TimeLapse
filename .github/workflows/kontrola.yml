@@ -1,0 +1,22 @@
+name: Kontrola macOS
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - run: cargo +stable fetch --locked
+      - run: scripts/zkontroluj.sh
+        env:
+          RUSTUP_TOOLCHAIN: stable
+      - run: scripts/sestav.sh
+        env:
+          RUSTUP_TOOLCHAIN: stable

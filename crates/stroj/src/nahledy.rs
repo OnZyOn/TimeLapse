@@ -1,0 +1,775 @@
+use super::*;
+use half::f16;
+use obraz::Zdroj;
+use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::AtomicUsize;
+
+#[derive(Default)]
+struct Priorita(AtomicUsize);
+struct Prednost<'a>(&'a Priorita);
+impl Drop for Prednost<'_> {
+    fn drop(&mut self) {
+        self.0.0.fetch_sub(1, Relaxed);
+    }
+}
+impl Priorita {
+    fn zacni(&self) -> Prednost<'_> {
+        self.0.fetch_add(1, Relaxed);
+        Prednost(self)
+    }
+    fn cekej(&self) {
+        while self.0.load(Relaxed) > 0 {
+            thread::sleep(Duration::from_millis(3));
+        }
+    }
+}
+
+fn strana(n: usize) -> u32 {
+    let bodu = 1_000_000_000 / 6 / n.max(1);
+    [320, 256, 192]
+        .into_iter()
+        .find(|&x| x * x <= bodu)
+        .unwrap_or_else(|| bodu.isqrt().max(1)) as u32
+}
+
+pub(super) struct Vzorek {
+    w: u32,
+    h: u32,
+    rgb: Vec<[f16; 3]>,
+}
+impl Vzorek {
+    fn novy(o: &Obraz, max: u32) -> Self {
+        let d = o.sirka.max(o.vyska);
+        let rozmer = |x: u32| ((x * max.min(d) + d / 2) / d).max(1);
+        let (w, h) = (rozmer(o.sirka), rozmer(o.vyska));
+        let mut rgb = Vec::with_capacity((w * h) as usize);
+        for y in 0..h {
+            let t = y * o.vyska / h;
+            let b = (y + 1) * o.vyska / h;
+            for x in 0..w {
+                let l = x * o.sirka / w;
+                let r = (x + 1) * o.sirka / w;
+                let mut suma = [0.; 3];
+                for j in t..b {
+                    for i in l..r {
+                        let p = o.rgb(i, j);
+                        for c in 0..3 {
+                            suma[c] += p[c];
+                        }
+                    }
+                }
+                let n = ((b - t) * (r - l)) as f32;
+                rgb.push(suma.map(|a| f16::from_f32(a / n)));
+            }
+        }
+        Self { w, h, rgb }
+    }
+    pub(super) fn obraz(&self) -> Obraz {
+        Obraz::novy(
+            self.w,
+            self.h,
+            self.rgb
+                .iter()
+                .map(|&[r, g, b]| [r, g, b, f16::ONE])
+                .collect(),
+        )
+    }
+}
+
+struct Lru<K, T>(VecDeque<(K, T)>);
+impl<K, T> Default for Lru<K, T> {
+    fn default() -> Self {
+        Self(VecDeque::new())
+    }
+}
+impl<K: PartialEq, T: Clone> Lru<K, T> {
+    fn dej(&mut self, k: &K) -> Option<T> {
+        let i = self.0.iter().position(|a| &a.0 == k)?;
+        let x = self.0.remove(i)?;
+        let t = x.1.clone();
+        self.0.push_front(x);
+        Some(t)
+    }
+    fn vloz(&mut self, k: K, t: T, n: usize) {
+        self.0.retain(|a| a.0 != k);
+        self.0.push_front((k, t));
+        self.0.truncate(n)
+    }
+}
+type Hist = Arc<[[u32; 256]; 4]>;
+type Klic = (usize, Rezim, u32, u64);
+#[derive(Default)]
+pub(super) struct Ram {
+    pub stav: Vec<StavSnimku>,
+    pub krivky: Arc<Krivky>,
+    pub hotove: Vec<usize>,
+    pub vzorky: Vec<Option<Arc<Vzorek>>>,
+    male: Lru<usize, Option<Arc<Maly>>>,
+    obrazy: Lru<usize, Arc<Obraz>>,
+    gpu: Lru<usize, Zdroj>,
+    velke: Lru<(usize, u32), Zdroj>,
+    textury: Lru<Klic, (wgpu::Texture, bool)>,
+    hist: Lru<(usize, u64), Hist>,
+    svetlo: Vec<Option<[f32; 3]>>,
+    neuplne: HashSet<usize>,
+    posledni: Option<(usize, Instant)>,
+    hra: bool,
+    zpet: bool,
+}
+impl Ram {
+    // Stav patří datům snímku. Změna úprav vadný zdroj neopraví.
+    fn vadny_zdroj(&self, t: Ukol) -> bool {
+        let i = match t {
+            Ukol::Histogram(i, _) | Ukol::Zobraz((i, ..)) | Ukol::Ostry((i, ..)) => i,
+            Ukol::Maly(_) => return false,
+        };
+        matches!(self.stav[i], StavSnimku::Vadny(_))
+    }
+    pub fn ceka_na_svetlo(&self, i: usize) -> bool {
+        self.stav[i.saturating_sub(10)..(i + 11).min(self.stav.len())].contains(&StavSnimku::Ceka)
+    }
+    fn obnov_opar(&mut self, i: usize) {
+        if self.neuplne.contains(&i) && !self.ceka_na_svetlo(i) {
+            self.neuplne.remove(&i);
+            self.textury.0.retain(|((j, ..), _)| *j != i);
+            self.hist.0.retain(|((j, _), _)| *j != i);
+        }
+    }
+}
+pub(super) struct Data {
+    pub ram: Mutex<Ram>,
+    zamky: Vec<Mutex<()>>,
+    priorita: Priorita,
+    pub mereni: AtomicU64,
+}
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum Ukol {
+    Maly(usize),
+    Zobraz(Klic),
+    Ostry(Klic),
+    Histogram(usize, u64),
+}
+#[derive(Default)]
+pub(super) struct Fronta {
+    rady: [VecDeque<Ukol>; 3],
+    zadane: HashSet<Ukol>,
+}
+impl Fronta {
+    fn vloz(&mut self, t: Ukol, r: usize) -> bool {
+        // Druhé interaktivní vlákno musí zůstat volné pro nový snímek.
+        if matches!(t, Ukol::Ostry(_)) && self.zadane.iter().any(|u| matches!(u, Ukol::Ostry(_))) {
+            return false;
+        }
+        if !self.zadane.insert(t) {
+            if r == 0
+                && let Some(j) = self.rady[1].iter().position(|x| *x == t)
+            {
+                self.rady[1].remove(j);
+            } else {
+                return false;
+            }
+        }
+        if self.rady[r].len() >= if r == 2 { 256 } else { 16 }
+            && let Some(x) = self.rady[r].pop_front()
+        {
+            self.zadane.remove(&x);
+        }
+        self.rady[r].push_back(t);
+
+        true
+    }
+}
+impl Stroj {
+    pub(super) fn zmena(&self, p: &Projekt) {
+        let stara = self.verze().filter(|v| {
+            v.p.raw == p.raw
+                && v.p.snimky.len() == p.snimky.len()
+                && v.p.snimky.iter().zip(&p.snimky).all(|(a, b)| {
+                    a.fotky == b.fotky
+                        && a.reference == b.reference
+                        && a.jen_reference == b.jen_reference
+                })
+        });
+        let stejna = stara.as_ref();
+        if stejna.is_some_and(|v| v.p.as_ref() == p) {
+            return;
+        }
+        let n = p.snimky.len();
+        let data = if let Some(v) = stejna {
+            v.data.clone()
+        } else {
+            self.zavreni(true);
+            Arc::new(Data {
+                ram: Mutex::new(Ram {
+                    stav: vec![StavSnimku::Ceka; n],
+                    vzorky: vec![None; n],
+                    svetlo: vec![None; n],
+                    krivky: Arc::new(Krivky {
+                        prepaly: vec![f32::NAN; n],
+                        puvodni: vec![f32::NAN; n],
+                        po: vec![f32::NAN; n],
+                        cil: vec![f32::NAN; n],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                zamky: (0..n).map(|_| Mutex::new(())).collect(),
+                priorita: Priorita::default(),
+                mereni: AtomicU64::new(0),
+            })
+        };
+        let merit = stejna.is_none_or(|v| {
+            v.p.klice != p.klice
+                || v.p.geometrie != p.geometrie
+                || v.p.deflicker != p.deflicker
+                || v.p
+                    .snimky
+                    .iter()
+                    .zip(&p.snimky)
+                    .any(|(a, b)| a.vynechan != b.vynechan)
+        });
+        let v = Verze {
+            data,
+            p: Arc::new(p.clone()),
+            rev: stejna.map_or(1, |v| v.rev + 1),
+        };
+        let id = {
+            let mut stav = zam(&self.0.stav);
+            if merit {
+                stav.zrus_deflicker();
+            }
+            stav.v = Some(v.clone());
+            merit.then(|| v.data.mereni.fetch_add(1, Relaxed) + 1)
+        };
+        if stejna.is_none() && n > 0 {
+            let u = self.zacni(Uloha::Nahledy);
+            u.postup(0, n, "Příprava náhledů");
+            let dalsi = Arc::new(AtomicUsize::new(0));
+            let hotovo = Arc::new(AtomicUsize::new(0));
+            for _ in 0..n.min(8) {
+                self.priprav(u.clone(), dalsi.clone(), hotovo.clone())
+            }
+        }
+        if let Some(id) = id
+            && n > 0
+        {
+            self.mer(v, id)
+        } else {
+            v.prepocitej_po()
+        }
+    }
+    fn priprav(&self, u: Prace, dalsi: Arc<AtomicUsize>, hotovo: Arc<AtomicUsize>) {
+        self.0.bazen.spawn_fifo(move || {
+            let r = hlidej(|| {
+                u.over()?;
+                let v = u.projekt()?;
+                let n = v.p.snimky.len();
+                let i = dalsi.fetch_add(1, Relaxed);
+                if i >= n {
+                    return Ok(());
+                }
+                if zam(&v.data.ram).stav[i] == StavSnimku::Ceka {
+                    let _ = v.pracovni(&u.s, i);
+                }
+                let k = hotovo.fetch_add(1, Relaxed) + 1;
+                u.postup(k, n, "Příprava náhledů");
+                if k == n {
+                    u.konec(Ok(None))
+                } else {
+                    u.s.priprav(u.clone(), dalsi, hotovo)
+                }
+                Ok(())
+            });
+            if let Err(e) = r {
+                u.konec(Err(e));
+                u.stop.store(true, Relaxed)
+            }
+        });
+    }
+    fn zadej(&self, v: &Verze, t: Ukol, r: usize) {
+        let mut q = zam(&self.0.fronta);
+        if zam(&v.data.ram).vadny_zdroj(t) || !q.vloz(t, r) {
+            return;
+        }
+        drop(q);
+        let s = self.clone();
+        let v = v.clone();
+        let pool = match r {
+            0 => &self.0.viditelne,
+            1 => &self.0.predem,
+            _ => &self.0.miniatury,
+        };
+        pool.spawn_fifo(move || s.odber(&v, r))
+    }
+    fn odber(&self, v: &Verze, r: usize) {
+        let (v, t) = {
+            let stav = zam(&self.0.stav);
+            let Some(v) = stav.v.as_ref().filter(|a| Arc::ptr_eq(&a.data, &v.data)) else {
+                return;
+            };
+            let Some(t) = zam(&self.0.fronta).rady[r].pop_back() else {
+                return;
+            };
+            (v.clone(), t)
+        };
+        let r = hlidej(|| v.proved(self, t, r == 0));
+        let mut stav = zam(&self.0.stav);
+        if stav
+            .v
+            .as_ref()
+            .is_some_and(|a| Arc::ptr_eq(&a.data, &v.data))
+        {
+            zam(&self.0.fronta).zadane.remove(&t);
+            if let Err(e) = r {
+                stav.udalosti.push(Udalost::Chyba {
+                    uloha: Uloha::Nahledy,
+                    text: e.to_string(),
+                })
+            }
+            if !zam(&v.data.ram).vadny_zdroj(t) {
+                self.bud()
+            }
+        }
+    }
+    pub(super) fn miniatura(&self, i: usize) -> Option<Arc<Maly>> {
+        let v = self.verze()?;
+        v.p.snimky.get(i)?;
+        if let Some(m) = zam(&v.data.ram).male.dej(&i) {
+            return m;
+        }
+        self.zadej(&v, Ukol::Maly(i), 2);
+        None
+    }
+    pub(super) fn hist(&self, i: usize) -> Option<Hist> {
+        let v = self.verze()?;
+        v.p.snimky.get(i)?;
+        let h = {
+            let mut a = zam(&v.data.ram);
+            a.obnov_opar(i);
+            a.hist.dej(&(i, v.rev))
+        };
+        if h.is_none() {
+            self.zadej(&v, Ukol::Histogram(i, v.rev), 1)
+        }
+        h
+    }
+    pub(super) fn zobraz(&self, i: usize, r: Rezim, max: u32) -> Option<Nahled> {
+        let v = self.verze()?;
+        let n = v.p.snimky.len();
+        if i >= n || max == 0 {
+            return None;
+        }
+        let k = (i, r, max, v.rev);
+        let mut a = zam(&v.data.ram);
+
+        if let Some((j, t)) = a.posledni {
+            if i != j {
+                a.zpet = i < j;
+            }
+            a.hra = t.elapsed() < Duration::from_millis(150)
+                && (if j == i { a.hra } else { i.abs_diff(j) <= 3 });
+        }
+        if a.posledni.is_none_or(|(j, _)| i != j) {
+            a.posledni = Some((i, Instant::now()))
+        }
+        let smer = if a.zpet { -1 } else { 1 };
+        let hra = a.hra;
+        a.obnov_opar(i);
+        let x = a.textury.dej(&k);
+        let zaloha = a
+            .textury
+            .0
+            .iter()
+            .find(|((j, m, w, _), _)| *j == i && *m == r && *w <= max)
+            .map(|(_, x)| (x.0.clone(), true));
+        drop(a);
+        if x.is_none() {
+            self.zadej(&v, Ukol::Zobraz(k), 0)
+        } else if !hra
+            && x.as_ref().is_some_and(|x| x.1)
+            && !zam(&self.0.fronta).zadane.contains(&Ukol::Zobraz(k))
+        {
+            self.zadej(&v, Ukol::Ostry(k), 0)
+        }
+        for d in (1..=if hra { 6 } else { 2 }).rev() {
+            if let Some(j) = i.checked_add_signed(d * smer).filter(|&j| j < n) {
+                let k = (j, r, max, v.rev);
+                let a = zam(&v.data.ram);
+                if a.stav[j] == StavSnimku::Pripraven && !a.textury.0.iter().any(|a| a.0 == k) {
+                    drop(a);
+                    self.zadej(&v, Ukol::Zobraz(k), 1)
+                }
+            }
+        }
+        x.or(zaloha).map(|(textura, docasny)| Nahled {
+            sirka: textura.width(),
+            vyska: textura.height(),
+            textura,
+            docasny,
+        })
+    }
+}
+impl Verze {
+    pub(super) fn pracovni(&self, s: &Stroj, i: usize) -> Vysledek<Arc<Obraz>> {
+        self.nacti_pracovni(s, i, false)
+    }
+    // Interaktivní čtení může předběhnout rozpracovaný snímek sekvence.
+    fn nacti_pracovni(&self, s: &Stroj, i: usize, viditelny: bool) -> Vysledek<Arc<Obraz>> {
+        let _z = (!viditelny).then(|| zam(&self.data.zamky[i]));
+        {
+            let mut a = zam(&self.data.ram);
+            if let Some(o) = a.obrazy.dej(&i) {
+                return Ok(o);
+            }
+            if let StavSnimku::Vadny(e) = &a.stav[i] {
+                return Err(e.clone().into());
+            }
+        }
+        // Přednost končí až zveřejněním výsledku v RAM. Rozpracovaná
+        // sekvence pak může přeskočit zbývající expozice stejného snímku.
+        let mut prednost = None;
+        let r = s.0.disk.s_nactenim(&self.p, i, || {
+            prednost = viditelny.then(|| self.data.priorita.zacni());
+            self.dekoduj(i, Some(1024), viditelny)
+        });
+        let nove = zam(&self.data.ram).vzorky[i].is_none();
+        let hodnoty = r.as_ref().ok().filter(|_| nove).map(|o| {
+            (
+                obraz::opar_svetlo(o),
+                Arc::new(Vzorek::novy(o, strana(self.p.snimky.len()))),
+            )
+        });
+        let mut a = zam(&self.data.ram);
+        if let Some(o) = a.obrazy.dej(&i) {
+            return Ok(o);
+        }
+        if a.stav[i] == StavSnimku::Ceka {
+            a.hotove.push(i);
+        }
+        match r {
+            Ok(o) => {
+                if let Some((svetlo, vzorek)) = hodnoty {
+                    a.svetlo[i] = Some(svetlo);
+                    a.vzorky[i] = Some(vzorek);
+                }
+                let o = Arc::new(o);
+                a.stav[i] = StavSnimku::Pripraven;
+                a.obrazy.0.push_front((i, o.clone()));
+                let mut zbyva = 1_500_000_000usize;
+                a.obrazy.0.retain(|(_, o)| {
+                    let vel = o.data.capacity() * 8;
+                    let ponech = vel <= zbyva;
+                    zbyva = zbyva.saturating_sub(vel);
+                    ponech
+                });
+                Ok(o)
+            }
+            Err(e) => {
+                a.stav[i] = StavSnimku::Vadny(e.to_string());
+                Err(e)
+            }
+        }
+    }
+    fn dekoduj(&self, i: usize, max: Option<u32>, viditelny: bool) -> Vysledek<Obraz> {
+        let s = &self.p.snimky[i];
+        if s.reference >= s.fotky.len() {
+            return Err("Chybí fotografie.".into());
+        }
+        let priorita = &self.data.priorita;
+        let cti = |f: &Fotka| {
+            if !viditelny {
+                priorita.cekej();
+                // Viditelný snímek mezitím mohl dokončit celou skupinu.
+                if zam(&self.data.ram).obrazy.0.iter().any(|(j, _)| *j == i) {
+                    return Err(Chyba::Zruseno);
+                }
+            }
+            apple::nacti(&f.cesta, max, self.p.raw.as_ref())
+        };
+        if !s.je_hdr() {
+            return cti(s.hlavni());
+        }
+        let fotky = if viditelny {
+            thread::scope(|scope| {
+                let ulohy: Vec<_> = s
+                    .fotky
+                    .iter()
+                    .map(|f| scope.spawn(move || cti(f)))
+                    .collect();
+                ulohy
+                    .into_iter()
+                    .map(|u| u.join().expect("Čtení HDR"))
+                    .collect::<Vysledek<Vec<_>>>()
+            })?
+        } else {
+            s.fotky.iter().map(cti).collect::<Vysledek<Vec<_>>>()?
+        };
+        obraz::sluc_hdr(
+            &fotky,
+            &s.fotky.iter().map(|f| f.meta.ev()).collect::<Vec<_>>(),
+            s.reference,
+        )
+    }
+    pub(super) fn zdroj(&self, s: &Stroj, i: usize) -> Vysledek<Zdroj> {
+        self.zdroj_pro(s, i, false)
+    }
+    fn zdroj_pro(&self, s: &Stroj, i: usize, viditelny: bool) -> Vysledek<Zdroj> {
+        if let Some(z) = zam(&self.data.ram).gpu.dej(&i) {
+            return Ok(z);
+        }
+        let o = self.nacti_pracovni(s, i, viditelny)?;
+        let z = s.0.motor.nahraj(&o);
+        zam(&self.data.ram).gpu.vloz(i, z.clone(), 48);
+        Ok(z)
+    }
+    pub(super) fn param(&self, s: &Stroj, i: usize, r: Rezim, max: Option<u32>) -> Parametry {
+        self.param_pro(s, i, r, max, true)
+    }
+    fn param_pro(&self, s: &Stroj, i: usize, r: Rezim, max: Option<u32>, dopln: bool) -> Parametry {
+        let mut q = Parametry {
+            geometrie: self.p.geometrie.clone(),
+            raw: je_raw(&self.p.snimky[i].hlavni().cesta),
+            max_strana: max,
+            ..Default::default()
+        };
+        if r != Rezim::Pred {
+            q.upravy = self.p.upravy(i);
+            q.korekce = self.p.korekce(i)
+        }
+        if r == Rezim::BezOrezu {
+            q.geometrie.orez = [0., 0., 1., 1.]
+        }
+        if q.upravy.opar != 0. {
+            if !dopln {
+                let mut a = zam(&self.data.ram);
+                if a.ceka_na_svetlo(i) {
+                    a.neuplne.insert(i);
+                }
+            }
+            let mut suma = [0.; 3];
+            let mut celkem = 0.;
+            for j in i.saturating_sub(10)..(i + 11).min(self.p.snimky.len()) {
+                if dopln && zam(&self.data.ram).stav[j] == StavSnimku::Ceka {
+                    let _ = self.pracovni(s, j);
+                }
+                if let Some(a) = zam(&self.data.ram).svetlo[j] {
+                    let w = (11 - i.abs_diff(j)) as f32;
+                    celkem += w;
+                    for c in 0..3 {
+                        suma[c] += a[c] * w
+                    }
+                }
+            }
+            if celkem > 0. {
+                q.opar_svetlo = Some(suma.map(|a| a / celkem))
+            }
+        }
+        q
+    }
+    // Ani zápis miniatury na disk (který může čekat na údržbu) nesmí zdržet první obraz.
+    fn rychly(&self, i: usize) -> Option<Arc<Maly>> {
+        {
+            let mut a = zam(&self.data.ram);
+            if a.stav[i] != StavSnimku::Ceka {
+                return None;
+            }
+            if let Some(Some(m)) = a.male.dej(&i) {
+                return Some(m);
+            }
+        }
+        let (sirka, vyska, b) = apple::nahled(&self.p.snimky[i].hlavni().cesta, 240).ok()?;
+        let m = Arc::new(Maly {
+            sirka,
+            vyska,
+            data: b.into_flattened(),
+        });
+        zam(&self.data.ram).male.vloz(i, Some(m.clone()), 320);
+        Some(m)
+    }
+    fn proved(&self, s: &Stroj, t: Ukol, viditelny: bool) -> Vysledek<()> {
+        let m = &s.0.motor;
+        let ram = &self.data.ram;
+        match t {
+            Ukol::Maly(i) => {
+                let x = s.0.disk.maly(&self.p, i).ok().map(Arc::new);
+                zam(ram).male.vloz(i, x, 320)
+            }
+            Ukol::Histogram(i, rev) if rev == self.rev => {
+                if let Ok(z) = self.zdroj(s, i) {
+                    let v = m.vykresli(&z, &self.param_pro(s, i, Rezim::Po, Some(1024), false))?;
+                    zam(ram)
+                        .hist
+                        .vloz((i, rev), Arc::new(obraz::histogram(&v)), 8)
+                }
+            }
+            Ukol::Zobraz(k) | Ukol::Ostry(k) => {
+                let (i, r, max, rev) = k;
+                if rev != self.rev || (viditelny && zam(ram).posledni.is_some_and(|(j, _)| j != i))
+                {
+                    return Ok(());
+                }
+                let ostry = matches!(t, Ukol::Ostry(_));
+                let f = self.p.snimky[i].hlavni();
+                let q = self.param_pro(s, i, r, Some(max), false);
+                let [l, t, pravy, b] = q.geometrie.orez;
+                let (w, h) = (f.meta.sirka, f.meta.vyska);
+                let (x, y) = if q.geometrie.ctvrtky % 2 == 1 {
+                    (h, w)
+                } else {
+                    (w, h)
+                };
+                let pomer =
+                    ((pravy - l) * x as f32).max((b - t) * y as f32) / w.max(h).max(1) as f32;
+                let cil = ((max as f32 / pomer).ceil() as u32).min(w.max(h));
+                let z = if ostry && cil > 1024 {
+                    let ulozeny = zam(ram).velke.dej(&(i, cil));
+                    if let Some(z) = ulozeny {
+                        z
+                    } else {
+                        let _prednost = self.data.priorita.zacni();
+                        let o = self.dekoduj(i, (cil < w.max(h)).then_some(cil), true)?;
+                        let z = m.nahraj(&o);
+                        zam(ram).velke.vloz((i, cil), z.clone(), 2);
+                        z
+                    }
+                } else {
+                    if viditelny && let Some(a) = self.rychly(i) {
+                        let o = vlozeny(&a);
+                        let mut p = q.clone();
+                        p.raw = false;
+                        let tex = m.vykresli_texturu(&m.nahraj(&o), &p)?;
+                        zam(ram).textury.vloz(k, (tex, true), 8);
+                        s.bud()
+                    }
+                    let Ok(z) = self.zdroj_pro(s, i, viditelny) else {
+                        return Ok(());
+                    };
+                    z
+                };
+
+                let q = if q.upravy.opar != 0. {
+                    self.param_pro(s, i, r, Some(max), false)
+                } else {
+                    q
+                };
+                let tex = m.vykresli_texturu(&z, &q)?;
+                let mut a = zam(ram);
+                a.textury.vloz(k, (tex, !ostry && cil > 1024), 10);
+                let mut velke = 0;
+                a.textury.0.retain(|(_, (t, _))| {
+                    if t.width().max(t.height()) > 4096 {
+                        velke += 1;
+                        velke <= 2
+                    } else {
+                        true
+                    }
+                });
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+}
+fn vlozeny(a: &Maly) -> Obraz {
+    Obraz::z_funkce(a.sirka, a.vyska, |x, y| {
+        let i = ((y * a.sirka + x) * 4) as usize;
+        let [r, g, b] = [0, 1, 2].map(|c| export::linear(a.data[i + c] as f32 / 255.));
+        [
+            0.6274 * r + 0.3293 * g + 0.0433 * b,
+            0.0691 * r + 0.9195 * g + 0.0114 * b,
+            0.0164 * r + 0.088 * g + 0.8956 * b,
+        ]
+    })
+}
+
+#[cfg(test)]
+mod testy {
+    use super::*;
+    #[test]
+    fn viditelny_predbiha_prednacteni() {
+        let mut q = Fronta::default();
+        let k = (7, Rezim::Po, 2048, 1);
+        let t = Ukol::Zobraz(k);
+        assert!(q.vloz(t, 1));
+        assert!(q.vloz(Ukol::Maly(0), 2));
+        assert!(q.vloz(Ukol::Ostry((5, Rezim::Po, 2048, 1)), 0));
+        assert!(!q.vloz(Ukol::Ostry(k), 0));
+        assert!(q.vloz(t, 0));
+        assert!(q.rady[1].is_empty());
+        assert!(q.rady[0].pop_back() == Some(t));
+        assert_eq!(q.rady[2].len(), 1);
+    }
+
+    #[test]
+    fn jas_vzorku_sleduje_pracovni_krivku() {
+        let mut velke = vec![];
+        let mut male = vec![];
+        for i in 0..12 {
+            let zisk = 2f32.powf((i as f32 * 1.7).sin() * 0.43);
+            let o = Obraz::z_funkce(1024, 576, |x, y| {
+                let a = 0.12
+                    + 0.25 * x as f32 / 1024.
+                    + 0.08 * y as f32 / 576.
+                    + 0.015 * ((x + 3 * y + i * 5) as f32 * 0.02).sin();
+                [a * zisk * 1.2, a * zisk, a * zisk * 0.8]
+            });
+            let v = Vzorek::novy(&o, 320).obraz();
+            assert_eq!((v.sirka, v.vyska), (320, 180));
+            velke.push(deflicker::zmer(&o, &[]));
+            male.push(deflicker::zmer(&v, &[]));
+        }
+        let a = deflicker::krivka(&velke, &[]).ev;
+        let b = deflicker::krivka(&male, &[]).ev;
+        for i in 1..a.len() {
+            for j in 0..i {
+                let chyba = (a[i] - a[j]) - (b[i] - b[j]);
+                assert!(chyba.abs() < 0.003, "{i}, {j}: {chyba} EV");
+            }
+        }
+    }
+
+    #[test]
+    fn pamet_vzorku() {
+        for (n, d) in [(600, 320), (2000, 256), (4000, 192)] {
+            assert_eq!(strana(n), d);
+        }
+        for n in [600, 2000, 4000, 10000, 100000] {
+            assert!(n * 6 * (strana(n) as usize).pow(2) <= 1_000_000_000);
+        }
+    }
+
+    #[test]
+    fn sekvence_ceka_na_oba_nahledy() {
+        let p = Priorita::default();
+        let a = p.zacni();
+        let b = p.zacni();
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::scope(|s| {
+            s.spawn(|| {
+                tx.send(()).unwrap();
+                p.cekej();
+                tx.send(()).unwrap();
+            });
+            rx.recv().unwrap();
+            drop(a);
+            assert!(rx.recv_timeout(Duration::from_millis(20)).is_err());
+            drop(b);
+            rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        });
+    }
+}
+
+#[test]
+fn vadny_snimek_nevyzaduje_dalsi_prekresleni() {
+    let mut ram = Ram {
+        stav: vec![StavSnimku::Vadny("Chyba čtení".into())],
+        ..Default::default()
+    };
+    for rev in 1..=2 {
+        assert!(ram.vadny_zdroj(Ukol::Histogram(0, rev)));
+        assert!(ram.vadny_zdroj(Ukol::Zobraz((0, Rezim::Po, 1024, rev))));
+        assert!(ram.vadny_zdroj(Ukol::Ostry((0, Rezim::Po, 2048, rev))));
+    }
+    ram.stav[0] = StavSnimku::Ceka;
+    assert!(!ram.vadny_zdroj(Ukol::Histogram(0, 1)));
+}
