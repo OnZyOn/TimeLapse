@@ -57,6 +57,9 @@ pub enum Ikona {
     Preskocit,
     Klavesnice,
     VsechnyKlice,
+    Prechod,
+    Elipsa,
+    Skvrna,
     Vzhledy,
 }
 
@@ -395,6 +398,27 @@ pub fn kresli(p: &Painter, stred: Pos2, ikona: Ikona, barva: Color32) {
                 i.plocha(&[(x, -4.), (x + 2.5, 0.), (x, 4.), (x - 2.5, 0.)]);
             }
         }
+        Prechod => {
+            for y in [-5., 0., 5.] {
+                i.cara(&[(-7., y), (7., y)]);
+            }
+            i.bod(0., 0., 2.);
+        }
+        Elipsa => {
+            let body: Vec<_> = (0..32)
+                .map(|k| {
+                    let (s, c) = (TAU * k as f32 / 32.).sin_cos();
+                    (7. * c, 5. * s)
+                })
+                .collect();
+            i.obrys(&body);
+            i.bod(0., 0., 1.5);
+        }
+        Skvrna => {
+            i.kruh(-3., 3., 4.);
+            i.kruh(4., -4., 3.);
+            i.bod(-3., 3., 1.);
+        }
         Vzhledy => {
             for (x, y) in [(0., -2.9), (-2.9, 2.4), (2.9, 2.4)] {
                 i.kruh(x, y, 4.4);
@@ -465,6 +489,9 @@ pub const VSECHNY: &[Ikona] = {
         Preskocit,
         Klavesnice,
         VsechnyKlice,
+        Prechod,
+        Elipsa,
+        Skvrna,
         Vzhledy,
     ]
 };

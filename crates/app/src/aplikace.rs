@@ -1358,7 +1358,7 @@ impl Aplikace {
         if zkratka(N, Key::K) {
             self.prepni_klic();
         }
-        if zkratka(N, Key::Delete) || zkratka(N, Key::Backspace) {
+        if (zkratka(N, Key::Delete) || zkratka(N, Key::Backspace)) && !self.smaz_v_nastroji() {
             self.smaz_vybrane();
         }
         if zkratka(N, Key::Backslash) || zkratka(N, Key::B) {
@@ -1368,6 +1368,7 @@ impl Aplikace {
             self.pohled.meritko = if self.pohled.meritko == 0. { 1. } else { 0. };
         }
         if zkratka(N, Key::Escape) {
+            self.pohled.nastroj = Default::default();
             self.pohled.orez = None;
             self.pohled.oblast = None;
             self.osa.zrus_vyber();

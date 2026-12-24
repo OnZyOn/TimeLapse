@@ -73,11 +73,13 @@ pub struct Nahled {
     ukazuje: Option<(usize, Rezim)>,
     docasny: bool,
     nova_oblast: Option<Pos2>,
+    pub(crate) skvrna: Option<usize>,
     /// Poloha obrázku na obrazovce, pro testy.
     pub obraz: Option<Rect>,
 }
 impl Nahled {
     pub fn zapomen(&mut self) {
+        self.skvrna = None;
         self.klic = None;
         self.ukazuje = None;
         self.textura = None;
@@ -324,6 +326,9 @@ impl Aplikace {
         );
         let plocha = Rect::from_min_max(pos2(cele.left(), lista.bottom()), cele.max);
         self.lista_nahledu(ui, lista);
+        if self.pohled.krok != Krok::Upravy || self.pohled.pred || self.pohled.orez.is_some() {
+            self.pohled.nastroj = Default::default();
+        }
 
         let orezava = self.pohled.orez.is_some();
         let rezim = if orezava {
@@ -398,7 +403,8 @@ impl Aplikace {
         }
         let kresli_oblast =
             self.pohled.krok == Krok::Deflicker && !self.pohled.asistent && !orezava;
-        if o.dragged() && !kresli_oblast && self.pohled.meritko != 0. {
+        let tah_nastroje = self.obsluz_nastroj(ui, &o, obraz);
+        if o.dragged() && !tah_nastroje && !kresli_oblast && self.pohled.meritko != 0. {
             self.pohled.stred -= o.drag_delta() / velikost;
             self.pohled.stred = stred(self, velikost);
             obraz = obraz_od(self, velikost);
@@ -455,6 +461,8 @@ impl Aplikace {
             self.orez_ui(ui, plocha, obraz, v);
         } else if kresli_oblast {
             self.oblasti_ui(ui, &o, plocha, obraz);
+        } else {
+            self.kresli_nastroj(&p.with_clip_rect(plocha.intersect(obraz)), obraz);
         }
 
         // Popisky v rohu, aby bylo vždy jasné, co je vidět.
@@ -614,6 +622,7 @@ impl Aplikace {
             self.pohled.krok = Krok::Upravy;
             self.pohled.asistent = false;
             self.pohled.hraje = None;
+            self.pohled.nastroj = Default::default();
             self.pohled.pred = false;
             self.pohled.orez = Some(Orez {
                 puvodni,
