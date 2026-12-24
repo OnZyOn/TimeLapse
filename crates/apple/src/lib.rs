@@ -54,6 +54,8 @@ unsafe extern "C" {
         h: u32,
         fps: u32,
         kvalita: u8,
+        tok: u32,
+        mez_toku: u32,
         stav: *mut *mut c_void,
     ) -> Text;
     fn tl_pridej(
@@ -290,6 +292,17 @@ unsafe impl Send for Video {}
 
 impl Video {
     pub fn novy(c: &Path, format: Format, w: u32, h: u32, fps: u32, kvalita: u8) -> Vysledek<Self> {
+        Self::s_tokem(c, format, (w, h), fps, kvalita, (0, 0))
+    }
+
+    pub fn s_tokem(
+        c: &Path,
+        format: Format,
+        (w, h): (u32, u32),
+        fps: u32,
+        kvalita: u8,
+        (tok, mez_toku): (u32, u32),
+    ) -> Vysledek<Self> {
         let n = pocet(w, h)?;
         let druh = druh(format).ok_or(jadro::t!(
             "Tento formát není video.",
@@ -305,6 +318,8 @@ impl Video {
                 h,
                 fps,
                 kvalita.clamp(1, 100),
+                tok,
+                mez_toku,
                 &mut stav,
             )
         })?;

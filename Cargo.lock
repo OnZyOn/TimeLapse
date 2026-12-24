@@ -781,6 +781,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dokresleni"
+version = "1.2.0"
+dependencies = [
+ "half",
+ "jadro",
+ "rayon",
+]
+
+[[package]]
 name = "downcast-rs"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

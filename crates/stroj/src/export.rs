@@ -94,23 +94,61 @@ fn uklid_po_padu() {
 fn video(f: Format) -> bool {
     !matches!(f, Format::Tiff16 | Format::Jpg)
 }
-fn vyrez(p: &Projekt, i: usize) -> Option<(f32, f32)> {
+fn strany(g: &Geometrie, (mut w, mut h): (f32, f32)) -> (f32, f32) {
+    if g.ctvrtky % 2 == 1 {
+        std::mem::swap(&mut w, &mut h);
+    }
+    let [l, t, r, b] = g.orez.map(|x| x.clamp(0., 1.));
+    (w * (r - l), h * (b - t))
+}
+
+fn geometrie(g: &Geometrie, zdroj: (f32, f32), n: &NastaveniExportu) -> Geometrie {
+    let mut g = g.clone();
+    let otoceni = n.otoceni % 4;
+    if otoceni != 0 {
+        let [l, t, r, b] = g.orez.map(|x| x.clamp(0., 1.));
+        g.orez = match otoceni {
+            1 => [1. - b, l, 1. - t, r],
+            2 => [1. - r, 1. - b, 1. - l, 1. - t],
+            _ => [t, 1. - r, b, 1. - l],
+        };
+        g.ctvrtky = (g.ctvrtky % 4 + otoceni) % 4;
+    }
+    if let Some((w, h)) = n.cil.pevne_rozmery() {
+        let (a, b) = strany(&g, zdroj);
+        if a > 0. && b > 0. {
+            let pomer = w as f32 / h as f32;
+            let (osa, podil) = if a > b * pomer {
+                (0, b * pomer / a)
+            } else {
+                (1, a / (b * pomer))
+            };
+            let posun = if n.posun.is_finite() {
+                n.posun.clamp(0., 1.)
+            } else {
+                0.5
+            };
+            g.orez = g.orez.map(|x| x.clamp(0., 1.));
+            let delka = g.orez[osa + 2] - g.orez[osa];
+            g.orez[osa] += delka * (1. - podil) * posun;
+            g.orez[osa + 2] = g.orez[osa] + delka * podil;
+        }
+    }
+    g
+}
+
+fn vyrez(p: &Projekt, i: usize, n: &NastaveniExportu) -> Option<(f32, f32)> {
     let m = &p.snimky.get(i)?.fotky.get(p.snimky[i].reference)?.meta;
-    let (mut w, mut h) = (m.sirka as f32, m.vyska as f32);
-    if p.geometrie.ctvrtky % 2 == 1 {
-        std::mem::swap(&mut w, &mut h)
-    }
-    let [l, t, r, b] = p.geometrie.orez.map(|x| x.clamp(0., 1.));
-    w *= r - l;
-    h *= b - t;
-    if w <= 0. || h <= 0. {
-        return None;
-    }
-    Some((w, h))
+    let zdroj = (m.sirka as f32, m.vyska as f32);
+    let (w, h) = strany(&geometrie(&p.geometrie, zdroj, n), zdroj);
+    (w > 0. && h > 0.).then_some((w, h))
 }
 fn velikost(p: &Projekt, i: usize, n: &NastaveniExportu) -> Option<(u32, u32)> {
-    let (w, h) = vyrez(p, i)?;
-    let limit = match n.rozliseni {
+    let (w, h) = vyrez(p, i, n)?;
+    if let Some(rozmery) = n.cil.pevne_rozmery() {
+        return Some(rozmery);
+    }
+    let limit = match n.rozliseni_cile() {
         Rozliseni::FullHd => 1920.,
         Rozliseni::K4 => 3840.,
         Rozliseni::K8 => 7680.,
@@ -118,13 +156,13 @@ fn velikost(p: &Projekt, i: usize, n: &NastaveniExportu) -> Option<(u32, u32)> {
         Rozliseni::Puvodni => w.max(h),
     };
     let k = limit / w.max(h);
-    let k = match n.rozliseni {
+    let k = match n.rozliseni_cile() {
         Rozliseni::FullHd | Rozliseni::K4 => k.min(1.),
         _ => k,
     };
     let strana = |x: f32| {
         let a = (x * k).round().max(1.) as u32;
-        if video(n.format) { a & !1 } else { a }
+        if video(n.format_cile()) { a & !1 } else { a }
     };
     let (w, h) = (strana(w), strana(h));
     (w > 0 && h > 0).then_some((w, h))
@@ -326,6 +364,177 @@ fn pojmenovana_rozliseni() {
         assert_eq!(rozmery(&p, &p.export), Some((h, w)));
         p.geometrie.orez = [0., 0., 0.5, 1.];
         assert_eq!(rozmery(&p, &p.export), Some((po_orezu, w)));
+    }
+}
+
+#[test]
+fn rozmery_cilu_a_posun() {
+    for (sirka, vyska) in [(640, 480), (480, 640)] {
+        let f = Fotka {
+            cesta: "a.jpg".into(),
+            meta: Metadata {
+                sirka,
+                vyska,
+                ..Default::default()
+            },
+        };
+        let mut p = Projekt::novy("test", seskup(vec![f], 1).0);
+        for (ctvrtky, orez) in [(0, [0., 0., 1., 1.]), (1, [0.1, 0.2, 0.8, 0.9])] {
+            p.geometrie = Geometrie {
+                ctvrtky,
+                orez,
+                ..Default::default()
+            };
+            for otoceni in 0..4 {
+                p.export.otoceni = otoceni;
+                p.export.cil = CilExportu::Vlastni;
+                let vlastni = rozmery(&p, &p.export);
+                p.export.cil = CilExportu::YouTube;
+                assert_eq!(rozmery(&p, &p.export), vlastni);
+                for (cil, w, h) in [
+                    (CilExportu::Shorts, 1080, 1920),
+                    (CilExportu::Reels, 1080, 1920),
+                    (CilExportu::Prispevek, 1080, 1350),
+                    (CilExportu::Ctverec, 1080, 1080),
+                ] {
+                    p.export.cil = cil;
+                    assert_eq!(rozmery(&p, &p.export), Some((w, h)));
+                    let (a, b) = vyrez(&p, 0, &p.export).unwrap();
+                    assert!((a / b - w as f32 / h as f32).abs() < 1e-5);
+                }
+            }
+        }
+    }
+
+    let g = Geometrie::default();
+    let mut n = NastaveniExportu {
+        cil: CilExportu::Ctverec,
+        posun: 0.,
+        ..Default::default()
+    };
+    assert_eq!(geometrie(&g, (8., 4.), &n).orez, [0., 0., 0.5, 1.]);
+    assert_eq!(geometrie(&g, (4., 8.), &n).orez, [0., 0., 1., 0.5]);
+    n.posun = 1.;
+    assert_eq!(geometrie(&g, (8., 4.), &n).orez, [0.5, 0., 1., 1.]);
+    assert_eq!(geometrie(&g, (4., 8.), &n).orez, [0., 0.5, 1., 1.]);
+}
+
+#[test]
+fn otoceni_s_narovnanim() {
+    let g = Geometrie {
+        ctvrtky: 1,
+        orez: [0.125, 0.25, 0.75, 0.875],
+        narovnani: 13.,
+    };
+    let n = NastaveniExportu {
+        otoceni: 5,
+        ..Default::default()
+    };
+    let zdroj = [640., 480.];
+    let q = geometrie(&g, (zdroj[0], zdroj[1]), &n);
+    for [x, y] in [[0., 0.], [1., 1.], [0.2, 0.7]] {
+        let puvodni = na_zdroj(&g, zdroj, [y, 1. - x]);
+        let otoceny = na_zdroj(&q, zdroj, [x, y]);
+        assert!((puvodni[0] - otoceny[0]).abs() < 1e-6);
+        assert!((puvodni[1] - otoceny[1]).abs() < 1e-6);
+    }
+    assert_eq!(geometrie(&g, (640., 480.), &NastaveniExportu::default()), g);
+}
+
+#[test]
+fn souradnice_pixelu_po_otoceni() {
+    let n = NastaveniExportu {
+        otoceni: 1,
+        ..Default::default()
+    };
+    let zdroj = [4., 2.];
+    for (ctvrtky, w, h, x, y) in [(0, 2., 4., 1., 0.), (1, 4., 2., 3., 1.)] {
+        let g = Geometrie {
+            ctvrtky,
+            ..Default::default()
+        };
+        let q = geometrie(&g, (zdroj[0], zdroj[1]), &n);
+        let [a, b] = na_zdroj(&q, zdroj, [(x + 0.5) / w, (y + 0.5) / h]);
+        assert_eq!([a * zdroj[0], b * zdroj[1]], [0.5, 0.5]);
+    }
+}
+
+#[test]
+fn sitove_video() {
+    let n = NastaveniExportu {
+        cil: CilExportu::Reels,
+        fps: 30,
+        ..Default::default()
+    };
+    let format = n.format_cile();
+    let (w, h) = n.cil.pevne_rozmery().unwrap();
+    if !apple::umi(format, w, h) {
+        eprintln!("Přeskakuji zkoušku síťového videa. Kodér H.264 není dostupný.");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let c = dir.path().join("reels.mp4");
+    let mut film = apple::Video::s_tokem(
+        &c,
+        format,
+        (w, h),
+        n.fps,
+        n.kvalita,
+        (n.datovy_tok(w, h), 25_000_000),
+    )
+    .unwrap();
+    film.pridej(&vec![[32768; 4]; (w * h) as usize]).unwrap();
+    film.dokonci_se_stop(&std::sync::atomic::AtomicBool::new(false))
+        .unwrap();
+    let data = fs::read(c).unwrap();
+    let mut zbytek = data.as_slice();
+    while zbytek.len() >= 8 {
+        match &zbytek[4..8] {
+            b"moov" => return,
+            b"mdat" => panic!("moov musí být před mdat"),
+            _ => {}
+        }
+        let velikost = u32::from_be_bytes(zbytek[..4].try_into().unwrap()) as usize;
+        assert!(velikost >= 8);
+        zbytek = &zbytek[velikost..];
+    }
+    panic!("chybí moov");
+}
+
+#[test]
+fn otoceni_pixelu() {
+    let motor = match Motor::samostatny() {
+        Ok(motor) => motor,
+        Err(e) => {
+            eprintln!("Přeskakuji zkoušku GPU. {e}");
+            return;
+        }
+    };
+    let zdroj = motor.nahraj(&Obraz::z_funkce(8, 4, |x, y| {
+        [if x < 4 && y < 2 { 0.8 } else { 0.1 }; 3]
+    }));
+    let mut q = Parametry::default();
+    let puvodni = motor.vykresli(&zdroj, &q).unwrap();
+    q.geometrie = geometrie(&q.geometrie, (8., 4.), &NastaveniExportu::default());
+    assert_eq!(motor.vykresli(&zdroj, &q).unwrap().data, puvodni.data);
+
+    let n = NastaveniExportu {
+        otoceni: 1,
+        ..Default::default()
+    };
+    for (ctvrtky, w, h, x, y) in [(0, 4, 8, 3, 0), (1, 8, 4, 7, 3)] {
+        q.geometrie = geometrie(
+            &Geometrie {
+                ctvrtky,
+                ..Default::default()
+            },
+            (8., 4.),
+            &n,
+        );
+        let o = motor.vykresli(&zdroj, &q).unwrap();
+        assert_eq!((o.sirka, o.vyska), (w, h));
+        assert_eq!(o.data[(y * w + x) as usize], puvodni.data[0]);
+        assert!(o.data[0][0] < o.data[(y * w + x) as usize][0]);
     }
 }
 
@@ -626,6 +835,7 @@ impl Prace {
                     .into());
                 }
             };
+            n.cil = CilExportu::Vlastni;
             n.rozliseni = Rozliseni::Puvodni;
             n.rozmazani = 1;
             vec![i]
@@ -634,6 +844,7 @@ impl Prace {
                 .filter(|&i| !p.snimky[i].vynechan)
                 .collect()
         };
+        n.format = n.format_cile();
         let delka = n.rozmazani.clamp(1, 9) as usize;
         let prvni = indexy.first().copied();
         let (indexy, zapis) = vyber(&indexy, usek, delka);
@@ -642,10 +853,19 @@ impl Prace {
             return Err(jadro::t!("Žádné snímky k exportu.", "No frames to export.").into());
         };
 
+        if n.cil.mez_snimku(n.fps).is_some_and(|mez| pocet > mez) {
+            return Err(jadro::t!(
+                "YouTube Shorts mohou mít nejvýš 3 minuty.",
+                "YouTube Shorts can be at most 3 minutes long."
+            )
+            .into());
+        }
+
         let (w, h) =
             velikost(p, prvni, &n).ok_or(jadro::t!("Neplatné rozměry.", "Invalid dimensions."))?;
-        let (a, b) = vyrez(p, prvni).unwrap();
-        let zvetseni = w.max(h) as f32 > a.max(b).round();
+        let (a, b) = vyrez(p, prvni, &n).unwrap();
+        let pevne = n.cil.pevne_rozmery().is_some();
+        let zvetseni = !pevne && w.max(h) as f32 > a.max(b).round();
         let (rw, rh) = if zvetseni {
             (a.round().max(1.) as u32, b.round().max(1.) as u32)
         } else {
@@ -663,7 +883,17 @@ impl Prace {
             "The destination name is missing."
         ))?);
         let film = if video(n.format) {
-            Some(apple::Video::novy(&c, n.format, w, h, n.fps, n.kvalita)?)
+            Some(apple::Video::s_tokem(
+                &c,
+                n.format,
+                (w, h),
+                n.fps,
+                n.kvalita,
+                (
+                    n.datovy_tok(w, h),
+                    if n.cil.instagram() { 25_000_000 } else { 0 },
+                ),
+            )?)
         } else {
             if jeden.is_none() {
                 std::fs::create_dir(&c)?
@@ -702,18 +932,38 @@ impl Prace {
             },
             |i, fotky| snimek::sluc(&p.snimky[i], fotky),
             |i, o| {
+                let zdroj = (o.sirka as f32, o.vyska as f32);
                 let z = self.s.0.motor.nahraj(&o);
                 drop(o);
                 self.over()?;
                 let mut q = v.param(&self.s, i, Rezim::Po, None);
                 q.bez_zrna = delka > 1;
-                if let Some((a, b)) = vyrez(p, i) {
+                q.geometrie = geometrie(&q.geometrie, zdroj, &n);
+                if pevne {
+                    q.max_strana = Some(rw.max(rh));
+                } else if let Some((a, b)) = vyrez(p, i, &n) {
                     q.max_strana = Some(delsi_strana(a, b, rw, rh));
                 }
                 self.over()?;
                 let o = self.s.0.motor.vykresli(&z, &q)?;
                 drop(z);
                 self.over()?;
+                if pevne && (o.sirka, o.vyska) != (rw, rh) {
+                    let mut data = Vec::new();
+                    zvetsi(
+                        &o.data,
+                        o.sirka as usize,
+                        o.vyska as usize,
+                        rw as usize,
+                        rh as usize,
+                        &mut data,
+                    );
+                    return Ok(Vystup {
+                        sirka: rw,
+                        vyska: rh,
+                        data,
+                    });
+                }
                 Ok(ramecek(o, rw, rh))
             },
             |j, mut snimek| {

@@ -86,9 +86,42 @@ pub enum Rozliseni {
     K16,
     Puvodni,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CilExportu {
+    #[default]
+    Vlastni,
+    YouTube,
+    Shorts,
+    Reels,
+    Prispevek,
+    Ctverec,
+}
+impl CilExportu {
+    pub fn pevne_rozmery(self) -> Option<(u32, u32)> {
+        match self {
+            Self::Shorts | Self::Reels => Some((1080, 1920)),
+            Self::Prispevek => Some((1080, 1350)),
+            Self::Ctverec => Some((1080, 1080)),
+            _ => None,
+        }
+    }
+
+    pub fn instagram(self) -> bool {
+        matches!(self, Self::Reels | Self::Prispevek | Self::Ctverec)
+    }
+
+    pub fn mez_snimku(self, fps: u32) -> Option<usize> {
+        (self == Self::Shorts).then(|| (fps as usize).saturating_mul(180))
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NastaveniExportu {
+    pub cil: CilExportu,
+    /// Čtvrtotáčky po směru hodin.
+    pub otoceni: u8,
+    /// Poloha výřezu v ořezávané ose.
+    pub posun: f32,
     pub format: Format,
     pub rozliseni: Rozliseni,
     /// 24, 25, 30, 50 nebo 60.
@@ -101,6 +134,9 @@ pub struct NastaveniExportu {
 impl Default for NastaveniExportu {
     fn default() -> Self {
         Self {
+            cil: CilExportu::Vlastni,
+            otoceni: 0,
+            posun: 0.5,
             format: Format::H264,
             rozliseni: Rozliseni::K4,
             fps: 25,
@@ -108,6 +144,86 @@ impl Default for NastaveniExportu {
             kvalita: 85,
         }
     }
+}
+
+impl NastaveniExportu {
+    pub fn format_cile(&self) -> Format {
+        match self.cil {
+            CilExportu::Vlastni => self.format,
+            CilExportu::YouTube if self.format == Format::Hevc10 => Format::Hevc10,
+            _ => Format::H264,
+        }
+    }
+
+    pub fn rozliseni_cile(&self) -> Rozliseni {
+        match (self.cil, self.rozliseni) {
+            (CilExportu::YouTube, Rozliseni::K16 | Rozliseni::Puvodni) => Rozliseni::K4,
+            _ => self.rozliseni,
+        }
+    }
+
+    pub fn datovy_tok(&self, w: u32, h: u32) -> u32 {
+        let rychle = self.fps >= 48;
+        let (bezny, vysoky) = match self.cil {
+            CilExportu::Vlastni => return 0,
+            CilExportu::YouTube => match w.max(h) {
+                7680.. => (160, 240),
+                3840.. => (45, 68),
+                2560.. => (16, 24),
+                _ => (8, 12),
+            },
+            CilExportu::Shorts => (8, 12),
+            _ => (12, 18),
+        };
+        (if rychle { vysoky } else { bezny }) * 1_000_000
+    }
+}
+
+#[test]
+fn stary_export() {
+    let n: NastaveniExportu = serde_json::from_str(
+        r#"{"format":"Jpg","rozliseni":"Puvodni","fps":24,"rozmazani":2,"kvalita":90}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        n,
+        NastaveniExportu {
+            format: Format::Jpg,
+            rozliseni: Rozliseni::Puvodni,
+            fps: 24,
+            rozmazani: 2,
+            kvalita: 90,
+            ..Default::default()
+        }
+    );
+    assert_eq!((n.cil, n.otoceni, n.posun), (CilExportu::Vlastni, 0, 0.5));
+}
+
+#[test]
+fn tok_pro_sitove_cile() {
+    let mut n = NastaveniExportu {
+        cil: CilExportu::YouTube,
+        ..Default::default()
+    };
+    for (w, h, bezny, vysoky) in [
+        (1920, 1080, 8, 12),
+        (2560, 1440, 16, 24),
+        (3840, 2160, 45, 68),
+        (7680, 4320, 160, 240),
+    ] {
+        n.fps = 30;
+        assert_eq!(n.datovy_tok(w, h), bezny * 1_000_000);
+        n.fps = 60;
+        assert_eq!(n.datovy_tok(h, w), vysoky * 1_000_000);
+    }
+    n.cil = CilExportu::Shorts;
+    assert_eq!(n.datovy_tok(1080, 1920), 12_000_000);
+    n.cil = CilExportu::Prispevek;
+    assert_eq!(n.datovy_tok(1080, 1350), 18_000_000);
+    n.fps = 30;
+    assert_eq!(n.datovy_tok(1080, 1350), 12_000_000);
+    n.cil = CilExportu::Vlastni;
+    assert_eq!(n.datovy_tok(1920, 1080), 0);
 }
 
 /// Vyvolání RAW společné pro celou sekvenci. Fotoaparát si vyvážení bílé často volí

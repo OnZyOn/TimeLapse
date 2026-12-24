@@ -32,7 +32,7 @@ private func formatPixelu(_ druh: UInt32) -> OSType {
         : kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange
 }
 
-private func nastaveni(_ druh: UInt32, _ w: UInt32, _ h: UInt32, _ fps: UInt32, _ kvalita: UInt8)
+private func nastaveni(_ druh: UInt32, _ w: UInt32, _ h: UInt32, _ fps: UInt32, _ kvalita: UInt8, _ tokCile: UInt32 = 0, _ mezToku: UInt32 = 0)
     -> [String: Any] {
     var volby: [String: Any] = [
         AVVideoCodecKey: kodek(druh), AVVideoWidthKey: w, AVVideoHeightKey: h,
@@ -44,14 +44,18 @@ private func nastaveni(_ druh: UInt32, _ w: UInt32, _ h: UInt32, _ fps: UInt32, 
     ]
     if druh != 2 {
         let hustota = 0.35 * pow(Double(kvalita) / 85, 2)
-        let tok = Double(w) * Double(h) * Double(fps) * hustota
-        volby[AVVideoCompressionPropertiesKey] = [
+        let tok = tokCile == 0 ? Double(w) * Double(h) * Double(fps) * hustota : Double(tokCile)
+        var komprese: [String: Any] = [
             AVVideoAverageBitRateKey: Int(min(Double(Int32.max), max(64_000, tok))),
             AVVideoExpectedSourceFrameRateKey: fps,
             AVVideoMaxKeyFrameIntervalKey: fps,
             AVVideoAllowFrameReorderingKey: false,
             AVVideoProfileLevelKey: druh == 0 ? AVVideoProfileLevelH264HighAutoLevel : kVTProfileLevel_HEVC_Main10_AutoLevel as String
         ]
+        if mezToku > 0 {
+            komprese[kVTCompressionPropertyKey_DataRateLimits as String] = [Int(mezToku / 8), 1]
+        }
+        volby[AVVideoCompressionPropertiesKey] = komprese
     }
     return volby
 }
@@ -215,7 +219,7 @@ private final class ZapisVidea {
     let druh: UInt32
     var pocet: Int64 = 0
 
-    init(_ cil: URL, _ druh: UInt32, _ w: UInt32, _ h: UInt32, _ fps: UInt32, _ kvalita: UInt8) throws {
+    init(_ cil: URL, _ druh: UInt32, _ w: UInt32, _ h: UInt32, _ fps: UInt32, _ kvalita: UInt8, _ tok: UInt32, _ mezToku: UInt32) throws {
         guard rozmerPlatny(druh, w, h) else {
             throw Zprava(t("H.264 a HEVC vyžadují kladné sudé rozměry videa.", "H.264 and HEVC require positive, even video dimensions."))
         }
@@ -230,7 +234,8 @@ private final class ZapisVidea {
         self.w = Int(w)
         self.h = Int(h)
         zapisovac = try AVAssetWriter(outputURL: tmp, fileType: typ(druh))
-        let volby = nastaveni(druh, w, h, fps, kvalita)
+        zapisovac.shouldOptimizeForNetworkUse = tok != 0
+        let volby = nastaveni(druh, w, h, fps, kvalita, tok, mezToku)
         guard zapisovac.canApply(outputSettings: volby, forMediaType: .video) else {
             throw Zprava(t("Kodér nepodporuje požadované nastavení videa.", "The encoder doesn’t support these video settings."))
         }
@@ -318,8 +323,8 @@ private final class ZapisVidea {
 
 @_cdecl("tl_video")
 func video(_ cesta: UnsafePointer<CChar>, _ druh: UInt32, _ w: UInt32, _ h: UInt32, _ fps: UInt32,
-           _ kvalita: UInt8, _ ven: UnsafeMutablePointer<UnsafeMutableRawPointer?>) -> UnsafeMutablePointer<CChar>? {
-    most { ven.pointee = Unmanaged.passRetained(try ZapisVidea(adresa(cesta), druh, w, h, fps, kvalita)).toOpaque() }
+           _ kvalita: UInt8, _ tok: UInt32, _ mezToku: UInt32, _ ven: UnsafeMutablePointer<UnsafeMutableRawPointer?>) -> UnsafeMutablePointer<CChar>? {
+    most { ven.pointee = Unmanaged.passRetained(try ZapisVidea(adresa(cesta), druh, w, h, fps, kvalita, tok, mezToku)).toOpaque() }
 }
 
 @_cdecl("tl_pridej")

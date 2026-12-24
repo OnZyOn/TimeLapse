@@ -49,6 +49,135 @@ fn kratky_souhrn() {
     assert!(souhrn(&[1, 2, 3, 4, 5, 6, 7]).ends_with("7 (1, 2, 3, 4, 5, 6, …)"));
 }
 
+fn nastav_cil(e: &mut NastaveniExportu, cil: CilExportu) {
+    e.cil = cil;
+    if cil != CilExportu::Vlastni {
+        e.format = Format::H264;
+        e.rozliseni = if cil == CilExportu::YouTube {
+            Rozliseni::K4
+        } else {
+            Rozliseni::FullHd
+        };
+        e.fps = 30;
+        e.kvalita = 85;
+    }
+}
+
+fn volby_cile(
+    ui: &mut Ui,
+    e: &mut NastaveniExportu,
+    rozmery: impl Fn(&NastaveniExportu) -> Option<(u32, u32)>,
+) {
+    use CilExportu::*;
+    let cile = [
+        (Vlastni, jadro::t!("Vlastní", "Custom")),
+        (YouTube, "YouTube"),
+        (Shorts, "YouTube Shorts"),
+        (Reels, "Instagram Reels"),
+        (
+            Prispevek,
+            jadro::t!("Instagram příspěvek 4:5", "Instagram post 4:5"),
+        ),
+        (Ctverec, jadro::t!("Instagram čtverec", "Instagram square")),
+    ];
+    let volby = cile.map(|(_, s)| (s.to_owned(), None));
+    let k = cile.iter().position(|(c, _)| *c == e.cil).unwrap_or(0);
+    if let Some(k) = radek_vyber(
+        ui,
+        jadro::t!("Pro co to bude", "Where it’s going"),
+        &volby[k].0,
+        &volby,
+    ) {
+        nastav_cil(e, cile[k].0);
+    }
+    e.format = e.format_cile();
+    e.rozliseni = e.rozliseni_cile();
+    let otoceni = [
+        jadro::t!("Bez otočení", "No rotation"),
+        jadro::t!("Doprava o 90°", "90° clockwise"),
+        "180°",
+        jadro::t!("Doleva o 90°", "90° counterclockwise"),
+    ]
+    .map(|s| (s.to_owned(), None));
+    if let Some(k) = radek_vyber(
+        ui,
+        jadro::t!("Otočení", "Rotation"),
+        &otoceni[(e.otoceni % 4) as usize].0,
+        &otoceni,
+    ) {
+        e.otoceni = k as u8;
+    }
+    if let Some((w, h)) = e.cil.pevne_rozmery() {
+        let mut posun = e.posun.clamp(0., 1.) * 100.;
+        if posuvnik_id(
+            ui,
+            "Poloha výřezu",
+            jadro::t!("Poloha výřezu", "Crop position"),
+            &mut posun,
+            Rozsah {
+                vychozi: 50.,
+                jednotka: "%",
+                ..Rozsah::KLADNY
+            },
+            None,
+        ) {
+            e.posun = posun / 100.;
+        }
+        let puvodni = NastaveniExportu {
+            cil: Vlastni,
+            rozliseni: Rozliseni::Puvodni,
+            format: Format::Tiff16,
+            ..e.clone()
+        };
+        if let Some((a, b)) = rozmery(&puvodni) {
+            let vnejsi = vec2(a as f32, b as f32) * (42. / a.max(b) as f32);
+            let pomer = w as f32 / h as f32;
+            let vnitrni = vec2(
+                vnejsi.x.min(vnejsi.y * pomer),
+                vnejsi.y.min(vnejsi.x / pomer),
+            );
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.), Sense::hover());
+            let vnejsi = Rect::from_center_size(r.center(), vnejsi);
+            let vnitrni = Rect::from_min_size(
+                vnejsi.min + (vnejsi.size() - vnitrni) * (posun / 100.),
+                vnitrni,
+            );
+            let q = ui.painter();
+            use eframe::egui::{Stroke, StrokeKind};
+            q.rect_stroke(vnejsi, 0., Stroke::new(1., TEXT2), StrokeKind::Inside);
+            q.rect_stroke(vnitrni, 0., Stroke::new(1., TEXT), StrokeKind::Inside);
+        }
+    }
+}
+
+fn varovani_delky(e: &NastaveniExportu, snimku: usize) -> Option<&'static str> {
+    let fps = e.fps.max(1) as usize;
+    if e.cil.mez_snimku(e.fps).is_some_and(|mez| snimku > mez) {
+        Some(jadro::t!(
+            "Shorts mohou mít nejvýš 3 minuty.",
+            "Shorts can be at most 3 minutes long."
+        ))
+    } else if e.cil == CilExportu::Reels
+        && !(fps.saturating_mul(3)..=fps.saturating_mul(900)).contains(&snimku)
+    {
+        Some(jadro::t!(
+            "Reels musí trvat 3 sekundy až 15 minut.",
+            "Reels must be 3 seconds to 15 minutes long."
+        ))
+    } else {
+        None
+    }
+}
+
+fn pocet_snimku(p: &Projekt, usek: bool, od: usize, fps: u32) -> usize {
+    let rozsah = if usek {
+        ukazka(p, od, fps)
+    } else {
+        0..p.snimky.len()
+    };
+    rozsah.filter(|&i| !p.snimky[i].vynechan).count()
+}
+
 fn formaty() -> [(Format, &'static str, &'static str); 5] {
     [
         (
@@ -155,6 +284,10 @@ pub fn otevri(p: &Path) {
 
 /// Odhad velikosti v bajtech podle datového toku kodéru. ProRes podle tabulek Applu.
 fn odhad(n: &NastaveniExportu, w: u32, h: u32, snimku: usize) -> u64 {
+    let tok = n.datovy_tok(w, h);
+    if tok != 0 {
+        return (tok as f64 * snimku as f64 / (8. * n.fps.max(1) as f64)) as u64;
+    }
     let bodu = w as f64 * h as f64;
     let na_snimek = match n.format {
         Format::H264 | Format::Hevc10 => bodu * 0.35 * (n.kvalita as f64 / 85.).powi(2) / 8.,
@@ -201,7 +334,7 @@ impl Aplikace {
         let p = self.projekt()?;
         let mut nazev = nazev_exportu(
             self.panel.export.nazev.as_deref().unwrap_or(&p.nazev),
-            p.export.format,
+            p.export.format_cile(),
         );
         if self.panel.export.jen_usek {
             nazev.push_str(jadro::t!(" – ukázka", " – sample"));
@@ -209,7 +342,7 @@ impl Aplikace {
         Some(volna_cesta(
             &self.slozka_exportu(),
             &nazev,
-            pripona(p.export.format),
+            pripona(p.export.format_cile()),
         ))
     }
     pub fn exportuj(&mut self) {
@@ -339,40 +472,48 @@ impl Aplikace {
             ui.spacing_mut().item_spacing.y = 0.;
             nadpis(ui, "Video");
             let rozmery = |e: &NastaveniExportu| self.stroj.rozmery_exportu(e);
+            use CilExportu::*;
+            volby_cile(ui, &mut e, rozmery);
             let formaty = formaty();
-            let volby: Vec<_> = formaty.iter().map(|(_, s, _)| ((*s).to_owned(), None)).collect();
-            if let Some(k) = radek_vyber(
-                ui,
-                jadro::t!("Formát", "Format"),
-                nazev_formatu(e.format),
-                &volby,
-            ) {
-                e.format = formaty[k].0;
+            let formaty = &formaty[..match e.cil { Vlastni => 5, YouTube => 2, _ => 1 }];
+            if formaty.len() > 1 {
+                let volby: Vec<_> = formaty.iter().map(|(_, s, _)| ((*s).to_owned(), None)).collect();
+                if let Some(k) = radek_vyber(
+                    ui,
+                    jadro::t!("Formát", "Format"),
+                    nazev_formatu(e.format),
+                    &volby,
+                ) {
+                    e.format = formaty[k].0;
+                }
             }
-            let rozliseni = rozliseni();
-            let volby: Vec<_> = rozliseni
-                .iter()
-                .map(|(r, s)| {
-                    let q = NastaveniExportu {
-                        rozliseni: *r,
-                        ..e.clone()
-                    };
-                    let s =
-                        rozmery(&q).map_or((*s).to_owned(), |(w, h)| format!("{s} ({w} × {h})"));
-                    (s, None)
-                })
-                .collect();
-            let k = rozliseni
-                .iter()
-                .position(|x| x.0 == e.rozliseni)
-                .unwrap_or(0);
-            if let Some(k) = radek_vyber(
-                ui,
-                jadro::t!("Rozlišení", "Resolution"),
-                &volby[k].0,
-                &volby,
-            ) {
-                e.rozliseni = rozliseni[k].0;
+            if e.cil.pevne_rozmery().is_none() {
+                let rozliseni = rozliseni();
+                let rozliseni = &rozliseni[..if e.cil == YouTube { 3 } else { 5 }];
+                let volby: Vec<_> = rozliseni
+                    .iter()
+                    .map(|(r, s)| {
+                        let q = NastaveniExportu {
+                            rozliseni: *r,
+                            ..e.clone()
+                        };
+                        let s =
+                            rozmery(&q).map_or((*s).to_owned(), |(w, h)| format!("{s} ({w} × {h})"));
+                        (s, None)
+                    })
+                    .collect();
+                let k = rozliseni
+                    .iter()
+                    .position(|x| x.0 == e.rozliseni)
+                    .unwrap_or(0);
+                if let Some(k) = radek_vyber(
+                    ui,
+                    jadro::t!("Rozlišení", "Resolution"),
+                    &volby[k].0,
+                    &volby,
+                ) {
+                    e.rozliseni = rozliseni[k].0;
+                }
             }
             if let Some((w, h)) = rozmery(&e) {
                 let podpora = self.podpora_exportu(e.format, w, h);
@@ -392,12 +533,12 @@ impl Aplikace {
                     zprava(ui, Ikona::Varovani, CHYBA, &d);
                     ui.add_space(4.);
                     let oprava = match e.format {
-                        Format::H264 if w.max(h) <= 8192
+                        Format::H264 if e.cil.pevne_rozmery().is_none() && w.max(h) <= 8192
                             && self.podpora_exportu(Format::Hevc10, w, h) != Some(false) =>
                         {
                             Some((Format::Hevc10, jadro::t!("Přepnout na HEVC", "Switch to HEVC")))
                         }
-                        Format::H264 | Format::Hevc10 => Some((
+                        Format::H264 | Format::Hevc10 if e.cil == Vlastni => Some((
                             Format::ProRes422Hq,
                             jadro::t!("Přepnout na ProRes", "Switch to ProRes"),
                         )),
@@ -419,9 +560,13 @@ impl Aplikace {
                     "16K export will be slow with less than 16 GB of memory."
                 ));
             }
-            const FPS: [u32; 5] = [24, 25, 30, 50, 60];
+            let fps: &[u32] = if e.cil.instagram() {
+                &[24, 25, 30, 60]
+            } else {
+                &[24, 25, 30, 50, 60]
+            };
             let video = pripona(e.format).is_some();
-            let volby: Vec<_> = FPS
+            let volby: Vec<_> = fps
                 .iter()
                 .map(|f| {
                     (
@@ -439,29 +584,31 @@ impl Aplikace {
                 )
             });
             if let Some(k) = rychlost.inner {
-                e.fps = FPS[k];
+                e.fps = fps[k];
             }
-            ui.add_enabled_ui(
-                !matches!(e.format, Format::ProRes422Hq | Format::Tiff16),
-                |ui| {
-                    let mut q = e.kvalita as f32;
-                    if posuvnik_id(
-                        ui,
-                        "Kvalita",
-                        jadro::t!("Kvalita", "Quality"),
-                        &mut q,
-                        Rozsah {
-                            od: 1.,
-                            vychozi: 85.,
-                            jednotka: jadro::t!("\u{a0}%", "%"),
-                            ..Rozsah::KLADNY
-                        },
-                        None,
-                    ) {
-                        e.kvalita = q as u8;
-                    }
-                },
-            );
+            if e.cil == Vlastni {
+                ui.add_enabled_ui(
+                    !matches!(e.format, Format::ProRes422Hq | Format::Tiff16),
+                    |ui| {
+                        let mut q = e.kvalita as f32;
+                        if posuvnik_id(
+                            ui,
+                            "Kvalita",
+                            jadro::t!("Kvalita", "Quality"),
+                            &mut q,
+                            Rozsah {
+                                od: 1.,
+                                vychozi: 85.,
+                                jednotka: jadro::t!("\u{a0}%", "%"),
+                                ..Rozsah::KLADNY
+                            },
+                            None,
+                        ) {
+                            e.kvalita = q as u8;
+                        }
+                    },
+                );
+            }
             let mut r = e.rozmazani as f32;
             if posuvnik_id(
                 ui,
@@ -512,12 +659,7 @@ impl Aplikace {
                 );
             }
             let p = self.projekt().unwrap();
-            let rozsah = if self.panel.export.jen_usek {
-                ukazka(p, self.pohled.snimek, e.fps)
-            } else {
-                0..p.snimky.len()
-            };
-            let snimku = rozsah.filter(|&i| !p.snimky[i].vynechan).count();
+            let snimku = pocet_snimku(p, self.panel.export.jen_usek, self.pohled.snimek, e.fps);
             if let Some((w, h)) = self.stroj.rozmery_exportu(&e) {
                 let puvodni = NastaveniExportu {
                     rozliseni: Rozliseni::Puvodni,
@@ -534,19 +676,28 @@ impl Aplikace {
                     ));
                     ui.add_space(6.);
                 }
-                udaj(
-                    ui,
-                    jadro::t!("Rozměry", "Dimensions"),
-                    &format!("{w} × {h}"),
-                );
-                udaj(ui, jadro::t!("Snímků", "Frames"), &cislo(snimku as f64, 0));
-                if video {
+                if e.cil != Vlastni {
+                    let delka = trvani(snimku as f64 / e.fps.max(1) as f64);
+                    odstavec(ui, jadro::tf!("Video bude mít {w} × {h} px a potrvá {delka}.",
+                        "The video will be {w} × {h} px and last {delka}."));
+                    if let Some(varovani) = varovani_delky(&e, snimku) {
+                        zprava(ui, Ikona::Varovani, VAROVANI, varovani);
+                    }
+                } else {
                     udaj(
                         ui,
-                        jadro::t!("Délka", "Duration"),
-                        &trvani(snimku as f64 / e.fps.max(1) as f64),
+                        jadro::t!("Rozměry", "Dimensions"),
+                        &format!("{w} × {h}"),
                     );
+                    if video {
+                        udaj(
+                            ui,
+                            jadro::t!("Délka", "Duration"),
+                            &trvani(snimku as f64 / e.fps.max(1) as f64),
+                        );
+                    }
                 }
+                udaj(ui, jadro::t!("Snímků", "Frames"), &cislo(snimku as f64, 0));
                 udaj(
                     ui,
                     jadro::t!("Velikost asi", "Est. size"),
@@ -669,11 +820,13 @@ impl Aplikace {
     pub(super) fn pata_exportu(&mut self, ui: &mut Ui) {
         let Some(p) = self.projekt() else { return };
         let e = p.export.clone();
-        let umi = (!self.panel.export.jen_usek || !ukazka(p, self.pohled.snimek, e.fps).is_empty())
+        let snimku = pocet_snimku(p, self.panel.export.jen_usek, self.pohled.snimek, e.fps);
+        let umi = snimku > 0
+            && e.cil.mez_snimku(e.fps).is_none_or(|mez| snimku <= mez)
             && self
                 .stroj
                 .rozmery_exportu(&e)
-                .is_some_and(|(w, h)| self.podpora_exportu(e.format, w, h) == Some(true));
+                .is_some_and(|(w, h)| self.podpora_exportu(e.format_cile(), w, h) == Some(true));
         let bezi = self.uloha(Uloha::Export);
         let popis = match &bezi {
             Some(q) => jadro::tf!(
@@ -681,7 +834,7 @@ impl Aplikace {
                 "Exporting… {}%",
                 (q.podil() * 100.).floor()
             ),
-            None if pripona(e.format).is_some() => {
+            None if pripona(e.format_cile()).is_some() => {
                 jadro::t!("Exportovat video", "Export video").into()
             }
             None => jadro::t!("Exportovat snímky", "Export frames").into(),
@@ -706,4 +859,32 @@ fn jmeno_bez_dvojite_pripony() {
     assert_eq!(nazev_exportu("A.mov", Format::ProRes422Hq), "A");
     assert_eq!(nazev_exportu("A.mov", Format::Hevc10), "A.mov");
     assert_eq!(nazev_exportu(".../", Format::Jpg), "Časosběr");
+}
+
+#[test]
+fn cile_a_varovani_exportu() {
+    let mut e = NastaveniExportu {
+        format: Format::Tiff16,
+        otoceni: 1,
+        ..Default::default()
+    };
+    nastav_cil(&mut e, CilExportu::YouTube);
+    assert_eq!(
+        (e.format, e.rozliseni, e.fps, e.otoceni),
+        (Format::H264, Rozliseni::K4, 30, 1)
+    );
+    e.format = Format::Hevc10;
+    assert_eq!(e.format_cile(), Format::Hevc10);
+    nastav_cil(&mut e, CilExportu::Shorts);
+    assert_eq!(
+        (e.format, e.rozliseni, e.fps),
+        (Format::H264, Rozliseni::FullHd, 30)
+    );
+    assert!(varovani_delky(&e, 5400).is_none());
+    assert!(varovani_delky(&e, 5401).is_some());
+    nastav_cil(&mut e, CilExportu::Reels);
+    assert!(varovani_delky(&e, 89).is_some());
+    assert!(varovani_delky(&e, 90).is_none());
+    assert!(varovani_delky(&e, 27000).is_none());
+    assert!(varovani_delky(&e, 27001).is_some());
 }
