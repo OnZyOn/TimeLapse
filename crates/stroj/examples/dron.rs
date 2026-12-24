@@ -145,7 +145,10 @@ fn main() {
     }
     if rozhybat {
         let motor = obraz::Motor::samostatny().unwrap();
-        cesty = rozhybej(&motor, &cesty[0], tmp.path(), let_);
+        // Volitelná složka nechá rozhýbané fotky na disku pro zkoušku v aplikaci.
+        let kam = std::env::var_os("SLOZKA").map_or(tmp.path().to_owned(), PathBuf::from);
+        std::fs::create_dir_all(&kam).unwrap();
+        cesty = rozhybej(&motor, &cesty[0], &kam, let_);
     }
     let s = Stroj::novy(
         obraz::Motor::samostatny().unwrap(),
@@ -159,6 +162,9 @@ fn main() {
         unreachable!()
     };
     let (mut p, _) = import.projekt(1);
+    if let Some(kam) = std::env::var_os("PROJEKT") {
+        p.uloz(Path::new(&kam)).unwrap();
+    }
     s.nastav(&p);
     let t = Instant::now();
     s.zmer_pohyb();
