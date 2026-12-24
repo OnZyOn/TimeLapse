@@ -55,6 +55,7 @@ fn nastav_cil(e: &mut NastaveniExportu, cil: CilExportu) {
     e.cil = cil;
     if cil != CilExportu::Vlastni {
         e.format = Format::H264;
+        e.rucni_rozliseni = false;
         e.rozliseni = if cil == CilExportu::YouTube {
             Rozliseni::K4
         } else {
@@ -238,25 +239,125 @@ fn formaty() -> [(Format, &'static str, &'static str); 5] {
         ),
     ]
 }
-pub const ROZLISENI: [(Rozliseni, &str); 5] = [
+pub const ROZLISENI: [(Rozliseni, &str); 8] = [
+    (Rozliseni::Sd, "SD"),
+    (Rozliseni::Hd, "720p"),
     (Rozliseni::FullHd, "Full HD"),
+    (Rozliseni::Qhd, "1440p"),
     (Rozliseni::K4, "4K"),
     (Rozliseni::K8, "8K"),
     (Rozliseni::K16, "16K"),
     (Rozliseni::Puvodni, "Původní"),
 ];
-pub fn rozliseni() -> [(Rozliseni, &'static str); 5] {
-    ROZLISENI.map(|(r, s)| {
-        (
-            r,
-            if r == Rozliseni::Puvodni {
-                jadro::t!(s, "Original")
+
+fn rozliseni_menu(
+    cil: CilExportu,
+    windows: bool,
+    zvolene: Rozliseni,
+) -> Vec<(Rozliseni, &'static str)> {
+    use Rozliseni::*;
+    ROZLISENI
+        .into_iter()
+        .filter(|&(r, _)| {
+            if windows && cil.pevne_rozmery().is_some() {
+                matches!(r, Sd | Hd | FullHd)
             } else {
-                s
-            },
-        )
-    })
+                (windows || !matches!(r, Sd | Hd | Qhd) || r == zvolene)
+                    && (cil != CilExportu::YouTube || !matches!(r, K16 | Puvodni))
+            }
+        })
+        .map(|(r, s)| {
+            (
+                r,
+                if r == Puvodni {
+                    jadro::t!(s, "Original")
+                } else {
+                    s
+                },
+            )
+        })
+        .collect()
 }
+
+fn mensi_rozliseni(
+    e: &NastaveniExportu,
+    (w, h): (u32, u32),
+    rozmery: impl Fn(&NastaveniExportu) -> Option<(u32, u32)>,
+    umi: impl Fn(Format, u32, u32) -> Option<bool>,
+) -> Option<Option<(Rozliseni, &'static str)>> {
+    let mut mensi: Vec<_> = rozliseni_menu(e.cil, true, e.rozliseni)
+        .into_iter()
+        .filter_map(|(r, s)| {
+            let (a, b) = rozmery(&NastaveniExportu {
+                rozliseni: r,
+                ..e.clone()
+            })?;
+            (a <= w && b <= h && (a, b) != (w, h)).then_some((r, s, a, b))
+        })
+        .collect();
+    mensi.sort_by_key(|&(_, _, a, b)| std::cmp::Reverse(u64::from(a) * u64::from(b)));
+    mensi.dedup_by_key(|v| (v.2, v.3));
+    for (r, s, a, b) in mensi {
+        if umi(e.format_cile(), a, b)? {
+            return Some(Some((r, s)));
+        }
+    }
+    Some(None)
+}
+
+fn automaticke_rozliseni(
+    e: &NastaveniExportu,
+    (w, h): (u32, u32),
+    rozmery: impl Fn(&NastaveniExportu) -> Option<(u32, u32)>,
+    umi: impl Fn(Format, u32, u32) -> Option<bool>,
+) -> (NastaveniExportu, Option<bool>) {
+    let podpora = umi(e.format_cile(), w, h);
+    let vychozi = !e.rucni_rozliseni && e.format == Format::H264 && e.rozliseni == Rozliseni::K4;
+    if podpora == Some(false) && (e.cil != CilExportu::Vlastni || vychozi) {
+        return match mensi_rozliseni(e, (w, h), rozmery, umi) {
+            Some(Some((r, _))) => (
+                NastaveniExportu {
+                    rozliseni: r,
+                    ..e.clone()
+                },
+                Some(true),
+            ),
+            Some(None) => (e.clone(), Some(false)),
+            None => (e.clone(), None),
+        };
+    }
+    (e.clone(), podpora)
+}
+
+fn oprava_windows(
+    e: &NastaveniExportu,
+    (w, h): (u32, u32),
+    rozmery: impl Fn(&NastaveniExportu) -> Option<(u32, u32)>,
+    umi: impl Fn(Format, u32, u32) -> Option<bool>,
+) -> Option<(NastaveniExportu, String)> {
+    if matches!(e.format, Format::H264 | Format::ProRes422Hq)
+        && e.cil.pevne_rozmery().is_none()
+        && umi(Format::Hevc10, w, h)?
+    {
+        return Some((
+            NastaveniExportu {
+                format: Format::Hevc10,
+                ..e.clone()
+            },
+            jadro::t!("Přepnout na HEVC", "Switch to HEVC").into(),
+        ));
+    }
+    let (r, s) = mensi_rozliseni(e, (w, h), rozmery, umi)??;
+    Some((
+        NastaveniExportu {
+            rozliseni: r,
+            rucni_rozliseni: true,
+            ..e.clone()
+        },
+        jadro::tf!("Zmenšit na {s}", "Reduce to {s}"),
+    ))
+}
+
 pub fn nazev_formatu(f: Format) -> &'static str {
     formaty().iter().find(|x| x.0 == f).map_or("", |x| x.1)
 }
@@ -338,17 +439,53 @@ fn pet_sekund() {
     assert_eq!(ukazka(&p, 190, 30), 190..200);
 }
 
+#[cfg(windows)]
+fn vychozi_slozka_exportu() -> PathBuf {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt, ptr::null_mut, sync::OnceLock};
+    use windows_sys::Win32::UI::Shell::{CSIDL_MYVIDEO, SHGFP_TYPE_CURRENT, SHGetFolderPathW};
+
+    static VIDEA: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let videa = VIDEA.get_or_init(|| {
+        let mut cesta = [0; 260];
+        let stav = unsafe {
+            SHGetFolderPathW(
+                null_mut(),
+                CSIDL_MYVIDEO as i32,
+                null_mut(),
+                SHGFP_TYPE_CURRENT as u32,
+                cesta.as_mut_ptr(),
+            )
+        };
+        let konec = cesta.iter().position(|&znak| znak == 0)?;
+        (stav >= 0 && konec > 0).then(|| PathBuf::from(OsString::from_wide(&cesta[..konec])))
+    });
+    videa
+        .as_ref()
+        .filter(|p| p.is_dir())
+        .cloned()
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .map(PathBuf::from)
+                .filter(|p| p.is_dir())
+        })
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+#[cfg(not(windows))]
+fn vychozi_slozka_exportu() -> PathBuf {
+    let d = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let f = d.join("Movies");
+    if f.is_dir() { f } else { d }
+}
+
 impl Aplikace {
     pub fn slozka_exportu(&self) -> PathBuf {
         self.nastaveni
             .slozka_exportu
             .clone()
             .filter(|p| p.is_dir())
-            .unwrap_or_else(|| {
-                let d = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-                let f = d.join("Movies");
-                if f.is_dir() { f } else { d }
-            })
+            .unwrap_or_else(vychozi_slozka_exportu)
     }
     fn cil_exportu(&self) -> Option<PathBuf> {
         let p = self.projekt()?;
@@ -369,6 +506,16 @@ impl Aplikace {
         let Some(c) = self.cil_exportu() else { return };
         self.asist.ukaz_navrh = false;
         self.synchronizuj();
+        let windows = if cfg!(windows) {
+            let Some(p) = self.projekt() else { return };
+            let (e, podpora) = self.ucinne_nastaveni(&p.export);
+            if podpora != Some(true) {
+                return;
+            }
+            Some(e)
+        } else {
+            None
+        };
         self.panel.export.hotovo = None;
         self.panel.export.cil = Some(c.clone());
         self.pohled.hraje = None;
@@ -378,7 +525,11 @@ impl Aplikace {
                 .jen_usek
                 .then(|| ukazka(p, self.pohled.snimek, p.export.fps))
         });
-        self.stroj.exportuj(c, usek);
+        if let Some(e) = windows {
+            self.stroj.exportuj_s_nastavenim(c, usek, e);
+        } else {
+            self.stroj.exportuj(c, usek);
+        }
     }
     pub fn uloz_tento_snimek(&mut self) {
         if self.uloha(Uloha::Export).is_some() {
@@ -499,7 +650,10 @@ impl Aplikace {
             use CilExportu::*;
             volby_cile(ui, &mut e, rozmery);
             let formaty = formaty();
-            let formaty = &formaty[..match e.cil { Vlastni => 5, YouTube => 2, _ => 1 }];
+            let formaty: Vec<_> = formaty[..match e.cil { Vlastni => 5, YouTube => 2, _ => 1 }]
+                .iter()
+                .filter(|(f, _, _)| !cfg!(windows) || *f != Format::ProRes422Hq)
+                .collect();
             if formaty.len() > 1 {
                 let volby: Vec<_> = formaty.iter().map(|(_, s, _)| ((*s).to_owned(), None)).collect();
                 if let Some(k) = radek_vyber(
@@ -512,8 +666,12 @@ impl Aplikace {
                 }
             }
             if e.cil.pevne_rozmery().is_none() {
-                let rozliseni = rozliseni();
-                let rozliseni = &rozliseni[..if e.cil == YouTube { 3 } else { 5 }];
+                let rozliseni = rozliseni_menu(e.cil, cfg!(windows), e.rozliseni);
+                let aktualni = if cfg!(windows) {
+                    self.ucinne_nastaveni(&e).0.rozliseni
+                } else {
+                    e.rozliseni
+                };
                 let volby: Vec<_> = rozliseni
                     .iter()
                     .map(|(r, s)| {
@@ -528,7 +686,7 @@ impl Aplikace {
                     .collect();
                 let k = rozliseni
                     .iter()
-                    .position(|x| x.0 == e.rozliseni)
+                    .position(|x| x.0 == aktualni)
                     .unwrap_or(0);
                 if let Some(k) = radek_vyber(
                     ui,
@@ -537,12 +695,15 @@ impl Aplikace {
                     &volby,
                 ) {
                     e.rozliseni = rozliseni[k].0;
+                    if cfg!(windows) {
+                        e.rucni_rozliseni = true;
+                    }
                 }
             }
-            if let Some((w, h)) = rozmery(&e) {
-                let podpora = self.podpora_exportu(e.format, w, h);
+            let (mut ucinne, podpora) = self.ucinne_nastaveni(&e);
+            if let Some((w, h)) = rozmery(&ucinne) {
                 if podpora == Some(false) {
-                    let d = if e.rozliseni == Rozliseni::K16
+                    let d = if !cfg!(windows) && e.rozliseni == Rozliseni::K16
                         && matches!(e.format, Format::H264 | Format::Hevc10)
                     {
                         jadro::t!("16K umí jen ProRes.", "16K needs ProRes.").to_owned()
@@ -562,29 +723,39 @@ impl Aplikace {
                     ui.add_space(4.);
                     zprava(ui, Ikona::Varovani, CHYBA, &d);
                     ui.add_space(4.);
-                    let oprava = match e.format {
-                        Format::H264 if e.cil.pevne_rozmery().is_none() && w.max(h) <= 8192
-                            && self.podpora_exportu(Format::Hevc10, w, h) != Some(false) =>
+                    if cfg!(windows) {
+                        if let Some((n, popis)) = oprava_windows(&ucinne, (w, h), rozmery, |f, w, h| self.podpora_exportu(f, w, h))
+                            && Tl::nove(&popis).sirka(ui.available_width()).ukaz(ui).clicked()
                         {
-                            Some((Format::Hevc10, jadro::t!("Přepnout na HEVC", "Switch to HEVC")))
+                            e = n;
+                            ucinne = e.clone();
                         }
-                        Format::H264 | Format::Hevc10 if e.cil == Vlastni => Some((
-                            Format::ProRes422Hq,
-                            jadro::t!("Přepnout na ProRes", "Switch to ProRes"),
-                        )),
-                        _ => None,
-                    };
-                    if let Some((f, popis)) = oprava
-                        && Tl::nove(popis).sirka(ui.available_width()).ukaz(ui).clicked()
-                    {
-                        e.format = f;
+                    } else {
+                        let oprava = match e.format {
+                            Format::H264 if e.cil.pevne_rozmery().is_none() && w.max(h) <= 8192
+                                && self.podpora_exportu(Format::Hevc10, w, h) != Some(false) =>
+                            {
+                                Some((Format::Hevc10, jadro::t!("Přepnout na HEVC", "Switch to HEVC")))
+                            }
+                            Format::H264 | Format::Hevc10 if e.cil == Vlastni => Some((
+                                Format::ProRes422Hq,
+                                jadro::t!("Přepnout na ProRes", "Switch to ProRes"),
+                            )),
+                            _ => None,
+                        };
+                        if let Some((f, popis)) = oprava
+                            && Tl::nove(popis).sirka(ui.available_width()).ukaz(ui).clicked()
+                        {
+                            e.format = f;
+                            ucinne.format = f;
+                        }
                     }
                     ui.add_space(4.);
                 } else if podpora.is_none() {
                     ui.label(jadro::t!("Ověřuje se podpora kodéru…", "Checking encoder support…"));
                 }
             }
-            if e.rozliseni == Rozliseni::K16 && stroj::ram() < 16 << 30 {
+            if ucinne.rozliseni == Rozliseni::K16 && stroj::ram() < 16 << 30 {
                 zprava(ui, Ikona::Varovani, VAROVANI, jadro::t!(
                     "S méně než 16 GB paměti bude export ve 16K pomalý.",
                     "16K export will be slow with less than 16 GB of memory."
@@ -690,13 +861,13 @@ impl Aplikace {
             }
             let p = self.projekt().unwrap();
             let snimku = pocet_snimku(p, self.panel.export.jen_usek, self.pohled.snimek, e.fps);
-            if let Some((w, h)) = self.stroj.rozmery_exportu(&e) {
+            if let Some((w, h)) = self.stroj.rozmery_exportu(&ucinne) {
                 let puvodni = NastaveniExportu {
                     rozliseni: Rozliseni::Puvodni,
                     format: Format::Tiff16,
                     ..e.clone()
                 };
-                if matches!(e.rozliseni, Rozliseni::K8 | Rozliseni::K16)
+                if matches!(ucinne.rozliseni, Rozliseni::K8 | Rozliseni::K16)
                     && let Some((a, b)) = self.stroj.rozmery_exportu(&puvodni)
                     && w.max(h) > a.max(b)
                 {
@@ -775,7 +946,11 @@ impl Aplikace {
                 q,
                 pos2(r.left() + 28., r.center().y),
                 Align2::LEFT_CENTER,
-                &nazev_souboru(&slozka).replace("Movies", jadro::t!("Filmy", "Movies")),
+                &if cfg!(windows) {
+                    slozka.file_name().unwrap_or(slozka.as_os_str()).to_string_lossy().into_owned()
+                } else {
+                    nazev_souboru(&slozka).replace("Movies", jadro::t!("Filmy", "Movies"))
+                },
                 zaklad(),
                 TEXT,
                 r.width() - 120.,
@@ -840,6 +1015,19 @@ impl Aplikace {
         }
     }
 
+    fn ucinne_nastaveni(&self, e: &NastaveniExportu) -> (NastaveniExportu, Option<bool>) {
+        let rozmery = |n: &NastaveniExportu| self.stroj.rozmery_exportu(n);
+        let umi = |f, w, h| self.podpora_exportu(f, w, h);
+        let Some((w, h)) = rozmery(e) else {
+            return (e.clone(), None);
+        };
+        if cfg!(windows) {
+            automaticke_rozliseni(e, (w, h), rozmery, umi)
+        } else {
+            (e.clone(), umi(e.format_cile(), w, h))
+        }
+    }
+
     fn podpora_exportu(&self, f: Format, w: u32, h: u32) -> Option<bool> {
         match f {
             Format::H264 if w.min(h) > 4320 || u64::from(w) * u64::from(h) > 7680 * 4320 => {
@@ -852,13 +1040,9 @@ impl Aplikace {
 
     pub(super) fn pata_exportu(&mut self, ui: &mut Ui) {
         let Some(p) = self.projekt() else { return };
-        let e = p.export.clone();
+        let (e, podpora) = self.ucinne_nastaveni(&p.export);
         let snimku = pocet_snimku(p, self.panel.export.jen_usek, self.pohled.snimek, e.fps);
-        let umi = snimku > 0
-            && self
-                .stroj
-                .rozmery_exportu(&e)
-                .is_some_and(|(w, h)| self.podpora_exportu(e.format_cile(), w, h) == Some(true));
+        let umi = snimku > 0 && podpora == Some(true);
         let bezi = self.uloha(Uloha::Export);
         let popis = match &bezi {
             Some(q) => jadro::tf!(
@@ -928,4 +1112,73 @@ fn cile_a_varovani_exportu() {
     assert!(varovani_delky(&e, 27001).is_some());
     assert!(varovani_velikosti(&e, 1080, 1920, 6000).is_none());
     assert!(varovani_velikosti(&e, 1080, 1920, 6001).is_some());
+}
+
+#[test]
+fn windows_volba_koderu() {
+    use Rozliseni::*;
+    let rozmery = |e: &NastaveniExportu| match e.rozliseni {
+        K4 => Some((3840, 2554)),
+        Qhd => Some((2560, 1702)),
+        FullHd => Some((1920, 1276)),
+        _ => None,
+    };
+    let e = NastaveniExportu::default();
+    let w4k = (3840, 2554);
+    let umi: fn(Format, u32, u32) -> Option<bool> = |_, w, _| Some(w <= 2560);
+    let (n, podpora) = automaticke_rozliseni(&e, w4k, rozmery, umi);
+    assert_eq!((n.rozliseni, podpora), (Qhd, Some(true)));
+    assert_eq!(e.rozliseni, K4);
+    let rucni = NastaveniExportu {
+        rucni_rozliseni: true,
+        ..e.clone()
+    };
+    assert_eq!(
+        automaticke_rozliseni(&rucni, w4k, rozmery, umi),
+        (rucni, Some(false))
+    );
+    let (n, popis) = oprava_windows(&e, w4k, rozmery, umi).unwrap();
+    assert_eq!(n.rozliseni, Qhd);
+    assert!(popis.ends_with("1440p"));
+    let hevc = |f, w, h| Some(f == Format::Hevc10 || umi(f, w, h) == Some(true));
+    let n = oprava_windows(&e, w4k, rozmery, hevc).unwrap().0;
+    assert_eq!((n.format, n.rozliseni), (Format::Hevc10, K4));
+    let ceka = |_, w, _| if w == 2560 { None } else { Some(w == 1920) };
+    assert_eq!(
+        automaticke_rozliseni(&e, w4k, rozmery, ceka),
+        (e.clone(), None)
+    );
+    assert!(oprava_windows(&e, w4k, rozmery, |_, _, _| None).is_none());
+    for cil in [CilExportu::YouTube, CilExportu::Shorts, CilExportu::Reels] {
+        let mut n = e.clone();
+        nastav_cil(&mut n, cil);
+        let rozmery_cile = |n: &NastaveniExportu| {
+            if n.cil == CilExportu::YouTube {
+                rozmery(n)
+            } else {
+                match n.rozliseni {
+                    FullHd => Some((1080, 1920)),
+                    Hd => Some((720, 1280)),
+                    Sd => Some((468, 832)),
+                    _ => None,
+                }
+            }
+        };
+        let limit = |_, w: u32, h| Some(w.max(h) <= 1280);
+        let (nizsi, stav) = automaticke_rozliseni(
+            &n,
+            rozmery_cile(&n).unwrap(),
+            rozmery_cile,
+            if cil == CilExportu::YouTube {
+                umi
+            } else {
+                limit
+            },
+        );
+        assert_eq!(stav, Some(true));
+        assert_eq!(
+            nizsi.rozliseni,
+            if cil == CilExportu::YouTube { Qhd } else { Hd }
+        );
+    }
 }

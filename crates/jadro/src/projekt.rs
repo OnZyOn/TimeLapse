@@ -85,6 +85,9 @@ pub enum Rozliseni {
     K8,
     K16,
     Puvodni,
+    Sd,
+    Hd,
+    Qhd,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CilExportu {
@@ -120,6 +123,9 @@ pub struct NastaveniExportu {
     pub posun: f32,
     pub format: Format,
     pub rozliseni: Rozliseni,
+    /// Výslovná volba rozlišení v nabídce, včetně výchozí hodnoty.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rucni_rozliseni: bool,
     /// 24, 25, 30, 50 nebo 60.
     pub fps: u32,
     /// Počet prolnutých snímků, 1 až 9. Hodnota 1 nic neprolíná.
@@ -135,6 +141,7 @@ impl Default for NastaveniExportu {
             posun: 0.5,
             format: Format::H264,
             rozliseni: Rozliseni::K4,
+            rucni_rozliseni: false,
             fps: 25,
             rozmazani: 1,
             kvalita: 85,

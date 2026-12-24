@@ -702,10 +702,50 @@ fn rozmery(t: &IMFMediaType) -> Win<(u32, u32)> {
     }
     Ok((w, h))
 }
+fn viditelna_oblast(
+    r: &IMFSourceReader,
+    t: &IMFMediaType,
+    (w, h): (u32, u32),
+) -> (u32, u32, u32, u32) {
+    for klic in [MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_GEOMETRIC_APERTURE] {
+        let mut blob = [0; size_of::<MFVideoArea>()];
+        let mut delka = 0;
+        if unsafe { t.GetBlob(&klic, &mut blob, Some(&mut delka)) }.is_ok()
+            && delka as usize == blob.len()
+        {
+            // MFVideoArea contains only integer fields. Round fractional offsets to pixels.
+            let a = unsafe { blob.as_ptr().cast::<MFVideoArea>().read_unaligned() };
+            let posun =
+                |o: MFOffset| u32::try_from(i32::from(o.value) + i32::from(o.fract >= 32768));
+            if let (Ok(x), Ok(y), Ok(s), Ok(v)) = (
+                posun(a.OffsetX),
+                posun(a.OffsetY),
+                u32::try_from(a.Area.cx),
+                u32::try_from(a.Area.cy),
+            ) && s > 0
+                && v > 0
+                && x <= w
+                && y <= h
+                && s <= w - x
+                && v <= h - y
+            {
+                return (x, y, s, v);
+            }
+        }
+    }
+    if let Ok(n) = unsafe { r.GetNativeMediaType(VIDEO, 0) }
+        && let Ok((s, v)) = rozmery(&n)
+        && s <= w
+        && v <= h
+    {
+        return (0, 0, s, v);
+    }
+    (0, 0, w, h)
+}
 pub fn info_videa(c: &Path) -> Vysledek<InfoVidea> {
     cti(c, false, |r| unsafe {
         let t = r.GetCurrentMediaType(VIDEO)?;
-        let (sirka, vyska) = rozmery(&t)?;
+        let (_, _, sirka, vyska) = viditelna_oblast(r, &t, rozmery(&t)?);
         let pomer = t.GetUINT64(&MF_MT_FRAME_RATE)?;
         let fps = (pomer >> 32) as f64 / (pomer as u32).max(1) as f64;
         let kod = t.GetGUID(&MF_MT_SUBTYPE)?;
@@ -730,7 +770,7 @@ pub fn info_videa(c: &Path) -> Vysledek<InfoVidea> {
     })
 }
 
-fn pixely(s: &IMFSample, t: &IMFMediaType) -> Win<SnimekVidea> {
+fn pixely(r: &IMFSourceReader, s: &IMFSample, t: &IMFMediaType) -> Win<SnimekVidea> {
     let (w, h) = rozmery(t)?;
     let (x, y) = (w as usize, h as usize);
     let kod = unsafe { t.GetGUID(&MF_MT_SUBTYPE)? };
@@ -765,9 +805,10 @@ fn pixely(s: &IMFSample, t: &IMFMediaType) -> Win<SnimekVidea> {
         return Err(E_FAIL.into());
     }
     use barvy::srgb;
-    let mut rgba = Vec::with_capacity(x * y);
-    for j in 0..y {
-        for i in 0..x {
+    let (ox, oy, w, h) = viditelna_oblast(r, t, (w, h));
+    let mut rgba = Vec::with_capacity(w as usize * h as usize);
+    for j in oy as usize..(oy + h) as usize {
+        for i in ox as usize..(ox + w) as usize {
             let [r, g, b] = if nv {
                 let l = (data[j * krok + i] as f32 - 16.) * 255. / 219.;
                 let uv = (y + j / 2) * krok + (i & !1);
@@ -793,7 +834,7 @@ pub fn snimek_videa(c: &Path, index: u32) -> Vysledek<SnimekVidea> {
             dalsi(r)?.ok_or(E_FAIL)?;
         }
         let s = dalsi(r)?.ok_or(E_FAIL)?;
-        pixely(&s, &unsafe { r.GetCurrentMediaType(VIDEO)? })
+        pixely(r, &s, &unsafe { r.GetCurrentMediaType(VIDEO)? })
     })
 }
 

@@ -157,10 +157,24 @@ fn vyrez(p: &Projekt, i: usize, n: &NastaveniExportu) -> Option<(f32, f32)> {
 }
 fn velikost(p: &Projekt, i: usize, n: &NastaveniExportu) -> Option<(u32, u32)> {
     let (w, h) = vyrez(p, i, n)?;
-    if let Some(rozmery) = n.cil.pevne_rozmery() {
-        return Some(rozmery);
+    if let Some((w, h)) = n.cil.pevne_rozmery() {
+        let limit = match n.rozliseni {
+            Rozliseni::Sd => 854,
+            Rozliseni::Hd => 1280,
+            _ => return Some((w, h)),
+        };
+        let delitel = match n.cil {
+            CilExportu::Shorts | CilExportu::Reels => 32,
+            CilExportu::Prispevek => 10,
+            _ => 2,
+        };
+        let k = limit / delitel * delitel;
+        return Some(((w * k / w.max(h)) & !1, (h * k / w.max(h)) & !1));
     }
     let limit = match n.rozliseni_cile() {
+        Rozliseni::Sd => 854.,
+        Rozliseni::Hd => 1280.,
+        Rozliseni::Qhd => 2560.,
         Rozliseni::FullHd => 1920.,
         Rozliseni::K4 => 3840.,
         Rozliseni::K8 => 7680.,
@@ -169,7 +183,9 @@ fn velikost(p: &Projekt, i: usize, n: &NastaveniExportu) -> Option<(u32, u32)> {
     };
     let k = limit / w.max(h);
     let k = match n.rozliseni_cile() {
-        Rozliseni::FullHd | Rozliseni::K4 => k.min(1.),
+        Rozliseni::Sd | Rozliseni::Hd | Rozliseni::FullHd | Rozliseni::Qhd | Rozliseni::K4 => {
+            k.min(1.)
+        }
         _ => k,
     };
     let strana = |x: f32| {
@@ -856,10 +872,11 @@ impl Prace {
         jeden: Option<usize>,
         usek: Option<Range<usize>>,
         zbytek: &[PathBuf],
+        nastaveni: Option<NastaveniExportu>,
     ) -> Vysledek<Udalost> {
         let v = self.projekt()?;
         let p = &v.p;
-        let mut n = p.export.clone();
+        let mut n = nastaveni.unwrap_or_else(|| p.export.clone());
         if jeden.is_none() && cil.try_exists()? {
             return Err(jadro::t!("Cíl už existuje.", "The destination already exists.").into());
         }

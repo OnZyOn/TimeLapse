@@ -108,6 +108,11 @@ fn pisma() -> egui::FontDefinitions {
         if let Some(i) = rez(&soubor, vaha) {
             let mut d = egui::FontData::from_owned(soubor.clone());
             d.index = i;
+            // Segoe UI má písmena v řádku níž než Helvetica, ikona vedle by nelícovala.
+            #[cfg(windows)]
+            {
+                d.tweak.y_offset_factor = -0.08;
+            }
             f.font_data.insert(jmeno.into(), Arc::new(d));
             poradi.insert(0, jmeno.into());
         }

@@ -413,7 +413,19 @@ impl Stroj {
     /// Exportuje do souboru videa, nebo do nové složky u JPG a TIFF. Existující cíl nepřepíše.
     /// Úsek používá indexy projektu před vynecháním snímků.
     pub fn exportuj(&self, _cil: PathBuf, usek: Option<std::ops::Range<usize>>) {
-        self.spust(Uloha::Export, move |u| u.export(_cil, None, usek, &[]))
+        self.spust(Uloha::Export, move |u| {
+            u.export(_cil, None, usek, &[], None)
+        })
+    }
+    pub fn exportuj_s_nastavenim(
+        &self,
+        cil: PathBuf,
+        usek: Option<std::ops::Range<usize>>,
+        nastaveni: NastaveniExportu,
+    ) {
+        self.spust(Uloha::Export, move |u| {
+            u.export(cil, None, usek, &[], Some(nastaveni))
+        })
     }
     /// Uloží jediný snímek, i sloučené HDR, v plném rozlišení jako JPG nebo TIFF podle přípony.
     /// Po potvrzení v dialogu nahradí existující cíl kromě zdrojových fotek.
@@ -422,7 +434,7 @@ impl Stroj {
     }
     pub fn uloz_snimek_se_zbytkem(&self, i: usize, cil: PathBuf, zbytek: Vec<PathBuf>) {
         self.spust(Uloha::Export, move |u| {
-            u.export(cil, Some(i), None, &zbytek)
+            u.export(cil, Some(i), None, &zbytek, None)
         })
     }
     /// Rozměry výsledku pro dané nastavení exportu.
