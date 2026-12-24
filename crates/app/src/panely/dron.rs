@@ -107,7 +107,7 @@ impl Aplikace {
             posuvnik_s_popisem(
                 ui,
                 "PriblizeniDronu",
-                t!("Nejvyšší přiblížení", "Maximum zoom"),
+                t!("Max. přiblížení", "Maximum zoom"),
                 &mut zoom,
                 Rozsah {
                     od: 100.,
@@ -124,7 +124,7 @@ impl Aplikace {
             posuvnik_s_popisem(
                 ui,
                 "ZkresleniDronu",
-                t!("Zkreslení objektivu", "Lens distortion"),
+                t!("Zkreslení", "Lens distortion"),
                 &mut s.zkresleni,
                 Rozsah::STO,
                 None,
