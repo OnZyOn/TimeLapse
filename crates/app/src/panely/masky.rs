@@ -371,35 +371,7 @@ impl Aplikace {
     }
 }
 
-// DOČASNÉ: po sloučení nahradit modul importem z obraz.
-mod prevody {
-    use jadro::Geometrie;
-    fn parametry(g: &Geometrie, [w, h]: [f32; 2]) -> [f32; 5] {
-        let (a, d) = if g.ctvrtky % 2 == 1 { (h, w) } else { (w, h) };
-        let rad = g.narovnani.clamp(-45., 45.).to_radians();
-        let zoom = rad.cos() + rad.sin().abs() * (a / d).max(d / a);
-        let (s, c) = (rad + f32::from(g.ctvrtky % 4) * std::f32::consts::FRAC_PI_2).sin_cos();
-        [a, d, s, c, zoom]
-    }
-    pub(super) fn na_zdroj(g: &Geometrie, [w, h]: [f32; 2], [x, y]: [f32; 2]) -> [f32; 2] {
-        let [a, d, s, c, z] = parametry(g, [w, h]);
-        let [l, t, r, b] = g.orez;
-        let x = (l + x * (r - l) - 0.5) * a / z;
-        let y = (t + y * (b - t) - 0.5) * d / z;
-        [0.5 + (c * x + s * y) / w, 0.5 + (c * y - s * x) / h]
-    }
-    pub(super) fn ze_zdroje(g: &Geometrie, [w, h]: [f32; 2], [x, y]: [f32; 2]) -> [f32; 2] {
-        let [a, d, s, c, z] = parametry(g, [w, h]);
-        let [l, t, r, b] = g.orez;
-        let x = (x - 0.5) * w * z;
-        let y = (y - 0.5) * h * z;
-        [
-            (0.5 + (c * x - s * y) / a - l) / (r - l),
-            (0.5 + (s * x + c * y) / d - t) / (b - t),
-        ]
-    }
-}
-use prevody::{na_zdroj, ze_zdroje};
+use obraz::{na_zdroj, ze_zdroje};
 
 struct Platno<'a> {
     g: &'a Geometrie,

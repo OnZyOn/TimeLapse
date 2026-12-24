@@ -83,6 +83,7 @@ pub enum Rozliseni {
     FullHd,
     K4,
     K8,
+    K16,
     Puvodni,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -179,7 +180,9 @@ impl Projekt {
         std::fs::create_dir_all(slozka)?;
         let mut t = tempfile::NamedTempFile::new_in(slozka)?;
         let mut zapis = self.clone();
-        zapis.verze = if self.skvrny.is_empty() && self.klice.values().all(|u| !u.pokrocile()) {
+        zapis.verze = if self.skvrny.is_empty()
+            && self.export.rozliseni != Rozliseni::K16
+            && self.klice.values().all(|u| !u.pokrocile()) {
             1
         } else {
             VERZE_PROJEKTU

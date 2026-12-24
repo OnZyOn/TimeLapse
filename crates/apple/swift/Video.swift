@@ -18,6 +18,20 @@ private func rozmerPlatny(_ druh: UInt32, _ w: UInt32, _ h: UInt32) -> Bool {
         && (druh == 2 || (w % 2 == 0 && h % 2 == 0))
 }
 
+private func mezKodeku(_ druh: UInt32, _ w: UInt32, _ h: UInt32) -> Bool {
+    switch druh {
+    case 0: return min(w, h) <= 4320 && UInt64(w) * UInt64(h) <= 7680 * 4320
+    case 1: return max(w, h) <= 8192
+    default: return true
+    }
+}
+
+private func formatPixelu(_ druh: UInt32) -> OSType {
+    druh == 0 ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        : druh == 1 ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+        : kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange
+}
+
 private func nastaveni(_ druh: UInt32, _ w: UInt32, _ h: UInt32, _ fps: UInt32, _ kvalita: UInt8)
     -> [String: Any] {
     var volby: [String: Any] = [
@@ -29,10 +43,10 @@ private func nastaveni(_ druh: UInt32, _ w: UInt32, _ h: UInt32, _ fps: UInt32, 
         ]
     ]
     if druh != 2 {
-        let hustota = 0.35 * pow(Double(kvalita) / 85, 2)
+        let hustota = (druh == 1 ? 0.18 : 0.35) * pow(Double(kvalita) / 85, 2)
         let tok = Double(w) * Double(h) * Double(fps) * hustota
         volby[AVVideoCompressionPropertiesKey] = [
-            AVVideoAverageBitRateKey: Int(min(Double(Int32.max), max(64_000, tok))),
+            AVVideoAverageBitRateKey: Int(min(druh == 1 ? 240_000_000 : Double(Int32.max), max(64_000, tok))),
             AVVideoExpectedSourceFrameRateKey: fps,
             AVVideoMaxKeyFrameIntervalKey: fps,
             AVVideoAllowFrameReorderingKey: false,
@@ -48,7 +62,7 @@ private var podpora: [String: Bool] = [:]
 @_cdecl("tl_umi")
 func umi(_ druh: UInt32, _ w: UInt32, _ h: UInt32) -> Bool {
     autoreleasepool {
-        guard rozmerPlatny(druh, w, h) else { return false }
+        guard rozmerPlatny(druh, w, h), mezKodeku(druh, w, h) else { return false }
         let klic = "\(druh):\(w):\(h)"
         zamek.lock()
         defer { zamek.unlock() }
@@ -61,24 +75,67 @@ func umi(_ druh: UInt32, _ w: UInt32, _ h: UInt32) -> Bool {
         var vysledek = false
         if stav == noErr, let relace {
             defer { VTCompressionSessionInvalidate(relace) }
-            let profil = druh == 1 ? VTSessionSetProperty(relace, key: kVTCompressionPropertyKey_ProfileLevel,
-                                                       value: kVTProfileLevel_HEVC_Main10_AutoLevel) : noErr
-            vysledek = profil == noErr && VTCompressionSessionPrepareToEncodeFrames(relace) == noErr
+            let profil = druh == 1 ? kVTProfileLevel_HEVC_Main10_AutoLevel : kVTProfileLevel_H264_High_AutoLevel
+            let pripraveno = druh == 2
+                || (VTSessionSetProperty(relace, key: kVTCompressionPropertyKey_ProfileLevel, value: profil) == noErr
+                    && VTSessionSetProperty(relace, key: kVTCompressionPropertyKey_AllowFrameReordering,
+                                            value: kCFBooleanFalse) == noErr)
+            if pripraveno && VTCompressionSessionPrepareToEncodeFrames(relace) == noErr {
+                vysledek = druh == 2 || zkusebniSnimek(relace, druh, w, h)
+            }
         }
         podpora[klic] = vysledek
         return vysledek
     }
 }
 
-// Převod přes lineární světlo do přenosové funkce Rec.709 odpovídá značkám videa.
-// Přehrávač se správou barev tak může převést obraz zpět do prostoru displeje.
-private let prenos: [Double] = (0...65535).map {
-    let v = Double($0) / 65535
-    let l = v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
-    return l < 0.018 ? 4.5 * l : 1.099 * pow(l, 0.45) - 0.099
+private final class Zkouska: @unchecked Sendable {
+    private let zamek = NSLock()
+    private var hotovo = false
+
+    func uloz(_ vysledek: Bool) {
+        zamek.lock()
+        hotovo = vysledek
+        zamek.unlock()
+    }
+
+    func uspech() -> Bool {
+        zamek.lock()
+        defer { zamek.unlock() }
+        return hotovo
+    }
 }
 
-private func slozky(_ rgba: UnsafePointer<UInt16>) -> (Double, Double, Double) {
+private func zkusebniSnimek(_ relace: VTCompressionSession, _ druh: UInt32, _ w: UInt32, _ h: UInt32) -> Bool {
+    var pamet: CVPixelBuffer?
+    let volby = [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Int]()] as CFDictionary
+    guard CVPixelBufferCreate(nil, Int(w), Int(h), formatPixelu(druh), volby, &pamet) == kCVReturnSuccess,
+          let pamet, CVPixelBufferLockBaseAddress(pamet, []) == kCVReturnSuccess else { return false }
+    for i in 0..<CVPixelBufferGetPlaneCount(pamet) {
+        if let zaklad = CVPixelBufferGetBaseAddressOfPlane(pamet, i) {
+            memset(zaklad, 0, CVPixelBufferGetHeightOfPlane(pamet, i) * CVPixelBufferGetBytesPerRowOfPlane(pamet, i))
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(pamet, [])
+    let zkouska = Zkouska()
+    let stav = VTCompressionSessionEncodeFrame(relace, imageBuffer: pamet, presentationTimeStamp: .zero,
+        duration: CMTime(value: 1, timescale: 30), frameProperties: nil, infoFlagsOut: nil) { stav, vlajky, vzorek in
+        guard stav == noErr, !vlajky.contains(.frameDropped), let vzorek else { return }
+        zkouska.uloz(CMSampleBufferGetTotalSampleSize(vzorek) > 0)
+    }
+    return stav == noErr && VTCompressionSessionCompleteFrames(relace, untilPresentationTimeStamp: .invalid) == noErr
+        && zkouska.uspech()
+}
+
+// Převod přes lineární světlo do přenosové funkce Rec.709 odpovídá značkám videa.
+// Přehrávač se správou barev tak může převést obraz zpět do prostoru displeje.
+private let prenos: [Float] = (0...65535).map {
+    let v = Double($0) / 65535
+    let l = v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+    return Float(l < 0.018 ? 4.5 * l : 1.099 * pow(l, 0.45) - 0.099)
+}
+
+@inline(__always) private func slozky(_ rgba: UnsafePointer<UInt16>) -> (Float, Float, Float) {
     let r = prenos[Int(rgba[0])]
     let g = prenos[Int(rgba[1])]
     let b = prenos[Int(rgba[2])]
@@ -98,31 +155,34 @@ private func vypln(_ buffer: CVPixelBuffer, _ data: UnsafePointer<UInt16>, _ des
     }
     let radekJ = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
     let radekB = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1)
-    @inline(__always) func zapis(_ radek: UnsafeMutableRawPointer, _ x: Int, _ v: Double) {
+    @inline(__always) func zapis(_ radek: UnsafeMutableRawPointer, _ x: Int, _ v: Float) {
         if deset {
             radek.assumingMemoryBound(to: UInt16.self)[x] = UInt16((v * 4).rounded()) << 6
         } else {
             radek.assumingMemoryBound(to: UInt8.self)[x] = UInt8(v.rounded())
         }
     }
-    for y in stride(from: 0, to: h, by: krokY) {
-        let uv = barva + (y / krokY) * radekB
-        for x in stride(from: 0, to: w, by: 2) {
-            var cb = 0.0
-            var cr = 0.0
-            for dy in 0..<krokY {
-                let radek = jas + min(y + dy, h - 1) * radekJ
-                for dx in 0..<2 {
-                    let sloupec = min(x + dx, w - 1)
-                    let (l, b, r) = slozky(data + 4 * (min(y + dy, h - 1) * w + sloupec))
-                    zapis(radek, sloupec, 16 + 219 * l)
-                    cb += b
-                    cr += r
+    let vyskaPasu = 16 * krokY
+    DispatchQueue.concurrentPerform(iterations: (h + vyskaPasu - 1) / vyskaPasu) { pas in
+        for y in stride(from: pas * vyskaPasu, to: min(h, (pas + 1) * vyskaPasu), by: krokY) {
+            let uv = barva + (y / krokY) * radekB
+            for x in stride(from: 0, to: w, by: 2) {
+                var cb: Float = 0
+                var cr: Float = 0
+                for dy in 0..<krokY {
+                    let radek = jas + min(y + dy, h - 1) * radekJ
+                    for dx in 0..<2 {
+                        let sloupec = min(x + dx, w - 1)
+                        let (l, b, r) = slozky(data + 4 * (min(y + dy, h - 1) * w + sloupec))
+                        zapis(radek, sloupec, 16 + 219 * l)
+                        cb += b
+                        cr += r
+                    }
                 }
-            }
-            zapis(uv, x, 128 + 112 / Double(krokY) * cb)
-            if (x + 2) * (deset ? 2 : 1) <= radekB {
-                zapis(uv, x + 1, 128 + 112 / Double(krokY) * cr)
+                zapis(uv, x, 128 + 112 / Float(krokY) * cb)
+                if (x + 2) * (deset ? 2 : 1) <= radekB {
+                    zapis(uv, x + 1, 128 + 112 / Float(krokY) * cr)
+                }
             }
         }
     }
@@ -147,6 +207,9 @@ private final class ZapisVidea {
         guard rozmerPlatny(druh, w, h) else {
             throw Zprava(t("H.264 a HEVC vyžadují kladné sudé rozměry videa.", "H.264 and HEVC require positive, even video dimensions."))
         }
+        guard mezKodeku(druh, w, h) else {
+            throw Zprava(t("Kodér nepodporuje požadované rozměry videa.", "The encoder doesn’t support these video dimensions."))
+        }
         guard fps > 0, fps <= UInt32(Int32.max) else { throw Zprava(t("Neplatná snímková frekvence.", "Invalid frame rate.")) }
         self.cil = cil
         tmp = try docasna(cil)
@@ -160,11 +223,8 @@ private final class ZapisVidea {
             throw Zprava(t("Kodér nepodporuje požadované nastavení videa.", "The encoder doesn’t support these video settings."))
         }
         vstup = AVAssetWriterInput(mediaType: .video, outputSettings: volby)
-        let format = druh == 0 ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-            : druh == 1 ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-            : kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange
         adapter = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: vstup, sourcePixelBufferAttributes: [
-            kCVPixelBufferPixelFormatTypeKey as String: format,
+            kCVPixelBufferPixelFormatTypeKey as String: formatPixelu(druh),
             kCVPixelBufferWidthKey as String: w,
             kCVPixelBufferHeightKey as String: h,
             kCVPixelBufferIOSurfacePropertiesKey as String: [:]

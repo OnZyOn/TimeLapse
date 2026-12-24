@@ -324,7 +324,7 @@ fn over_shader() {
         .unwrap();
 
     // Automatické rozložení vazeb se odvozuje pro každý vstup samostatně.
-    assert_eq!(m.entry_points.len(), 6);
+    assert_eq!(m.entry_points.len(), 8);
     for (i, bod) in m.entry_points.iter().enumerate() {
         let mut vazby = Vec::new();
         for (k, v) in m.global_variables.iter() {

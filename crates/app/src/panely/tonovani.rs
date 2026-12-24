@@ -76,6 +76,7 @@ mod tests {
 
         let mut h = Harness::builder()
             .with_size(Vec2::new(320., 180.))
+            .with_step_dt(0.02)
             .build_ui_state(
                 kolo_ui,
                 Kolo {
@@ -86,10 +87,10 @@ mod tests {
             );
         let nazev = jadro::t!("Kolo odstínu a sytosti", "Hue and saturation wheel");
         h.get_by_label(nazev).click();
-        h.step();
+        h.run_steps(3);
         assert_eq!(h.state().jas, 20.);
         h.get_by_label(nazev).click();
-        h.step();
+        h.run_steps(3);
         assert_eq!(*h.state(), Kolo::default());
     }
 

@@ -93,13 +93,14 @@ fn formaty() -> [(Format, &'static str, &'static str); 5] {
         ),
     ]
 }
-pub const ROZLISENI: [(Rozliseni, &str); 4] = [
+pub const ROZLISENI: [(Rozliseni, &str); 5] = [
     (Rozliseni::FullHd, "Full HD"),
     (Rozliseni::K4, "4K"),
     (Rozliseni::K8, "8K"),
+    (Rozliseni::K16, "16K"),
     (Rozliseni::Puvodni, "Původní"),
 ];
-pub fn rozliseni() -> [(Rozliseni, &'static str); 4] {
+pub fn rozliseni() -> [(Rozliseni, &'static str); 5] {
     ROZLISENI.map(|(r, s)| {
         (
             r,
@@ -156,8 +157,17 @@ pub fn otevri(p: &Path) {
 fn odhad(n: &NastaveniExportu, w: u32, h: u32, snimku: usize) -> u64 {
     let bodu = w as f64 * h as f64;
     let na_snimek = match n.format {
-        Format::H264 | Format::Hevc10 => bodu * 0.35 * (n.kvalita as f64 / 85.).powi(2) / 8.,
-        Format::ProRes422Hq => bodu * 3.54 / 8.,
+        Format::H264 | Format::Hevc10 => {
+            let (hustota, mez) = if n.format == Format::Hevc10 {
+                (0.18, 240_000_000.)
+            } else {
+                (0.35, i32::MAX as f64)
+            };
+            let fps = f64::from(n.fps.max(1));
+            (bodu * hustota * (n.kvalita as f64 / 85.).powi(2) * fps).clamp(64_000., mez)
+                / (8. * fps)
+        }
+        Format::ProRes422Hq => bodu * 0.45,
         Format::Jpg => bodu * 0.45 * (n.kvalita as f64 / 85.).powi(2),
         Format::Tiff16 => bodu * 6.,
     };
@@ -338,29 +348,8 @@ impl Aplikace {
             ui.spacing_mut().item_spacing.y = 0.;
             nadpis(ui, "Video");
             let rozmery = |e: &NastaveniExportu| self.stroj.rozmery_exportu(e);
-            let zakaz = |e: &NastaveniExportu| {
-                let (w, h) = rozmery(e)?;
-                (self.umi.umi(&self.ctx, e.format, w, h) == Some(false)).then(|| {
-                    jadro::tf!(
-                        "Kodér v tomto Macu neumí {} v rozlišení {w} × {h}.",
-                        "This Mac can’t encode {} at {w} × {h}.",
-                        nazev_formatu(e.format)
-                    )
-                })
-            };
             let formaty = formaty();
-            let volby: Vec<_> = formaty
-                .iter()
-                .map(|(f, s, _)| {
-                    (
-                        (*s).to_owned(),
-                        zakaz(&NastaveniExportu {
-                            format: *f,
-                            ..e.clone()
-                        }),
-                    )
-                })
-                .collect();
+            let volby: Vec<_> = formaty.iter().map(|(_, s, _)| ((*s).to_owned(), None)).collect();
             if let Some(k) = radek_vyber(
                 ui,
                 jadro::t!("Formát", "Format"),
@@ -379,7 +368,7 @@ impl Aplikace {
                     };
                     let s =
                         rozmery(&q).map_or((*s).to_owned(), |(w, h)| format!("{s} ({w} × {h})"));
-                    (s, zakaz(&q))
+                    (s, None)
                 })
                 .collect();
             let k = rozliseni
@@ -394,10 +383,47 @@ impl Aplikace {
             ) {
                 e.rozliseni = rozliseni[k].0;
             }
-            if let Some(d) = zakaz(&e) {
-                ui.add_space(4.);
-                zprava(ui, Ikona::Varovani, CHYBA, &d);
-                ui.add_space(4.);
+            if let Some((w, h)) = rozmery(&e) {
+                let podpora = self.podpora_exportu(e.format, w, h);
+                if podpora == Some(false) {
+                    let d = if e.rozliseni == Rozliseni::K16
+                        && matches!(e.format, Format::H264 | Format::Hevc10)
+                    {
+                        jadro::t!("16K umí jen ProRes.", "16K needs ProRes.").to_owned()
+                    } else {
+                        jadro::tf!(
+                            "Kodér v tomto Macu neumí {} v rozlišení {w} × {h}.",
+                            "This Mac can’t encode {} at {w} × {h}.",
+                            nazev_formatu(e.format)
+                        )
+                    };
+                    zprava(ui, Ikona::Varovani, CHYBA, &d);
+                    let oprava = match e.format {
+                        Format::H264 if w.max(h) <= 8192
+                            && self.podpora_exportu(Format::Hevc10, w, h) != Some(false) =>
+                        {
+                            Some((Format::Hevc10, jadro::t!("Přepnout na HEVC", "Switch to HEVC")))
+                        }
+                        Format::H264 | Format::Hevc10 => Some((
+                            Format::ProRes422Hq,
+                            jadro::t!("Přepnout na ProRes", "Switch to ProRes"),
+                        )),
+                        _ => None,
+                    };
+                    if let Some((f, popis)) = oprava
+                        && Tl::nove(popis).ukaz(ui).clicked()
+                    {
+                        e.format = f;
+                    }
+                } else if podpora.is_none() {
+                    ui.label(jadro::t!("Ověřuje se podpora kodéru…", "Checking encoder support…"));
+                }
+            }
+            if e.rozliseni == Rozliseni::K16 && stroj::ram() < 16 << 30 {
+                zprava(ui, Ikona::Varovani, VAROVANI, jadro::t!(
+                    "S méně než 16 GB paměti bude export ve 16K pomalý.",
+                    "16K export will be slow with less than 16 GB of memory."
+                ));
             }
             const FPS: [u32; 5] = [24, 25, 30, 50, 60];
             let video = pripona(e.format).is_some();
@@ -499,6 +525,19 @@ impl Aplikace {
             };
             let snimku = rozsah.filter(|&i| !p.snimky[i].vynechan).count();
             if let Some((w, h)) = self.stroj.rozmery_exportu(&e) {
+                let puvodni = NastaveniExportu {
+                    rozliseni: Rozliseni::Puvodni,
+                    format: Format::Tiff16,
+                    ..e.clone()
+                };
+                if let Some((a, b)) = self.stroj.rozmery_exportu(&puvodni)
+                    && w.max(h) > a.max(b)
+                {
+                    ui.label(jadro::tf!(
+                        "Fotky mají {a} × {b}, obraz se zvětší na {w} × {h}. Detaily nepřibudou.",
+                        "Photos are {a} × {b}. The picture will be enlarged to {w} × {h}. This adds no detail."
+                    ));
+                }
                 udaj(
                     ui,
                     jadro::t!("Rozměry", "Dimensions"),
@@ -621,6 +660,16 @@ impl Aplikace {
         }
     }
 
+    fn podpora_exportu(&self, f: Format, w: u32, h: u32) -> Option<bool> {
+        match f {
+            Format::H264 if w.min(h) > 4320 || u64::from(w) * u64::from(h) > 7680 * 4320 => {
+                Some(false)
+            }
+            Format::Hevc10 if w.max(h) > 8192 => Some(false),
+            _ => self.umi.umi(&self.ctx, f, w, h),
+        }
+    }
+
     pub(super) fn pata_exportu(&mut self, ui: &mut Ui) {
         let Some(p) = self.projekt() else { return };
         let e = p.export.clone();
@@ -628,7 +677,7 @@ impl Aplikace {
             && self
                 .stroj
                 .rozmery_exportu(&e)
-                .is_some_and(|(w, h)| self.umi.umi(&self.ctx, e.format, w, h) != Some(false));
+                .is_some_and(|(w, h)| self.podpora_exportu(e.format, w, h) == Some(true));
         let bezi = self.uloha(Uloha::Export);
         let popis = match &bezi {
             Some(q) => jadro::tf!(
