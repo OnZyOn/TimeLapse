@@ -1,5 +1,6 @@
 use crate::Rysy;
 use jadro::{Vysledek, stabilizace::*};
+use std::collections::HashSet;
 pub const MIN_BODU: usize = 25;
 pub type Bod = [f64; 2];
 #[derive(Clone, Copy)]
@@ -337,5 +338,90 @@ pub fn vyber_pohyb(pary: &mut [Par], k: f64, over: &impl Fn() -> Vysledek<()>) -
         let m = p.poza.matice(0.);
         p.body.retain(|u| u.oprav(k).chyba(&m) <= mez);
     }
+    Ok(())
+}
+
+// Hrany z jednoho snímku, od nejkratší, tedy s klesajícím cílem.
+type Hrany = Vec<Vec<(usize, Matice)>>;
+
+// Složí pohyb ze snímku `i` do `j` po nejdelších, nebo nejkratších krocích.
+// Hrany v `pouzite` vynechá a svoje do nich připíše.
+fn cesta(
+    hrany: &Hrany,
+    (i, j): (usize, usize),
+    dlouze: bool,
+    pouzite: &mut HashSet<(usize, usize)>,
+) -> Option<Matice> {
+    let mut trasa = vec![(i, Poza::default().matice(0.))];
+    let mut slepe = HashSet::new();
+    while let Some(&(k, m)) = trasa.last() {
+        if k == j {
+            pouzite.extend(trasa.windows(2).map(|u| (u[0].0, u[1].0)));
+            return Some(m);
+        }
+        let dosah = &hrany[k][..hrany[k].partition_point(|h| h.0 >= j)];
+        let volna = |h: &&(usize, Matice)| !slepe.contains(&h.0) && !pouzite.contains(&(k, h.0));
+        let dalsi = if dlouze {
+            dosah.iter().rev().find(volna)
+        } else {
+            dosah.iter().find(volna)
+        };
+        if let Some((cil, krok)) = dalsi {
+            trasa.push((*cil, krat(krok, &m)));
+        } else {
+            slepe.insert(k);
+            trasa.pop();
+        }
+    }
+    None
+}
+
+// Dlouhá hrana se může chytit jiné vrstvy scény než sousední snímky.
+// Vyřadí se, když jí shodně odporují dvě cesty bez společné hrany.
+pub fn over_dlouhe(
+    pary: &mut Vec<Par>,
+    n: usize,
+    g: f64,
+    over: &impl Fn() -> Vysledek<()>,
+) -> Vysledek<()> {
+    pary.sort_by_key(|p| (p.i - p.j, p.i));
+    let mut hrany: Hrany = vec![Vec::new(); n];
+    let mut nechat = Vec::with_capacity(pary.len());
+    for p in pary.iter() {
+        over()?;
+        let m = p.poza.matice(g);
+        let delka = p.i - p.j;
+        let mut pouzite = HashSet::new();
+        let odporuje = delka > 5
+            && cesta(&hrany, (p.i, p.j), true, &mut pouzite)
+                .zip(cesta(&hrany, (p.i, p.j), false, &mut pouzite))
+                .is_some_and(|(a, b)| {
+                    let x = 0.35 * p.sirka;
+                    let y = 0.35 * (4. - p.sirka * p.sirka).sqrt();
+                    // Body za horizontem se nepočítají.
+                    let rozdil = |u: &Matice, v: &Matice| {
+                        let d: Vec<_> = [[-x, -y], [x, -y], [-x, y], [x, y], [0., 0.]]
+                            .map(|r| {
+                                let [s, t] = [zobraz(u, r), zobraz(v, r)];
+                                (s[0] - t[0]).hypot(s[1] - t[1])
+                            })
+                            .into_iter()
+                            .filter(|d| d.is_finite())
+                            .collect();
+                        d.iter().sum::<f64>() / d.len() as f64
+                    };
+                    let chyba = rozdil(&m, &a).min(rozdil(&m, &b));
+                    // Na delší cestě se nasčítá i víc nepřesností.
+                    let mez = p.mez() * (0.5 + delka as f64 / 120.);
+                    chyba > mez && 2. * rozdil(&a, &b) < chyba
+                });
+        if !odporuje {
+            hrany[p.i].push((p.j, m));
+        }
+        nechat.push(!odporuje);
+    }
+    let mut nechat = nechat.into_iter();
+    pary.retain(|_| nechat.next().unwrap());
+    pary.sort_by_key(|p| (p.i, p.j));
     Ok(())
 }

@@ -376,3 +376,124 @@ fn navrat_sceny() {
     let m = zmer(&s, z, || Ok(()), |_, _| {}).unwrap();
     assert_eq!(m.strihy, [3, 6, 9, 14]);
 }
+
+#[test]
+fn vzdalena_vrstva_neudela_skok() {
+    let s: Vec<_> = (0..60)
+        .map(|i: i32| {
+            let body = (0..415)
+                .map(|j: i32| {
+                    let blizko = j < 360;
+                    let krok: f64 = if blizko { -0.0045 } else { -0.0015 };
+                    let m = (krok * f64::from(i)).exp();
+                    let [x, y] = [
+                        1.65 * sum(j, 1),
+                        if blizko {
+                            0.30 + 0.48 * sum(j, 2)
+                        } else {
+                            -0.15 + 0.32 * sum(j, 2)
+                        },
+                    ];
+                    let p = [
+                        m * x + 0.0004 * sum(j, 2 * i + 3),
+                        m * y + 0.0004 * sum(j, 2 * i + 4),
+                    ];
+                    let sloupec = ((p[0] / 0.872 + 1.) * 8.) as usize;
+                    let radek = ((p[1] / 0.49 + 1.) * 6.) as usize;
+                    // Blízké detaily se obměňují průběžně, vzdálené vydrží celý let.
+                    let obmena = if blizko { (i + j % 8) / 8 } else { 0 };
+                    let slovo = |k| ((sum(j, 200 + 8 * obmena + k) + 0.5) * u32::MAX as f64) as u64;
+                    let kod = std::array::from_fn(|k| {
+                        let k = 2 * k as i32;
+                        (slovo(k) << 32) | slovo(k + 1)
+                    });
+                    rysy::Bod {
+                        p,
+                        bunka: radek.min(11) * 16 + sloupec.min(15),
+                        kod,
+                    }
+                })
+                .collect();
+            Some(Rysy {
+                rozmer: [1024, 576],
+                body,
+            })
+        })
+        .collect();
+    let z = Zadani {
+        zkresleni_auto: false,
+        ..Z
+    };
+    let m = zmer(&s, z, || Ok(()), |_, _| {}).unwrap();
+    assert!(m.pozy.iter().all(|p| !p.odhad));
+    let (i, skok) = m
+        .pozy
+        .windows(3)
+        .enumerate()
+        .map(|(i, p)| {
+            (
+                i + 1,
+                (p[0].meritko - 2. * p[1].meritko + p[2].meritko).abs(),
+            )
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap();
+    assert!(
+        skok < 0.004,
+        "snímek {i}: druhá diference měřítka {skok:.6}"
+    );
+}
+
+#[test]
+fn chybny_soused_neshodi_kotvy() {
+    let pixel = 2. / 1024f64.hypot(576.);
+    let posun = |i: usize| 2. * pixel * i as f64;
+    let s: Vec<_> = (0..61)
+        .map(|i| {
+            let body = (0..144)
+                // Kotvy k nule se objeví od šestého snímku. První
+                // sousední pár spojuje samostatná posunutá skupina bodů.
+                .filter(|&j| match j / 48 {
+                    0 => i == 0 || i >= 6,
+                    1 => i >= 1,
+                    _ => i <= 1,
+                })
+                .map(|j| {
+                    let slovo = |k| ((sum(j, k) + 0.5) * u32::MAX as f64) as u64;
+                    rysy::Bod {
+                        p: [
+                            1.5 * sum(j, 1)
+                                - posun(i)
+                                - if i == 1 && j >= 96 { 8. * pixel } else { 0. }
+                                + 0.02 * pixel * sum(j, 2 * i as i32 + 20),
+                            0.8 * sum(j, 2) + 0.02 * pixel * sum(j, 2 * i as i32 + 21),
+                        ],
+                        bunka: j as usize % 48,
+                        kod: std::array::from_fn(|k| {
+                            let k = 2 * k as i32 + 200;
+                            (slovo(k) << 32) | slovo(k + 1)
+                        }),
+                    }
+                })
+                .collect();
+            Some(Rysy {
+                rozmer: [1024, 576],
+                body,
+            })
+        })
+        .collect();
+    let z = Zadani {
+        zkresleni_auto: false,
+        ..Z
+    };
+    let m = zmer(&s, z, || Ok(()), |_, _| {}).unwrap();
+    let max = m
+        .pozy
+        .iter()
+        .enumerate()
+        .skip(6)
+        .map(|(i, p)| (p.x - posun(i)).hypot(p.y) / pixel)
+        .fold(0., f64::max);
+    eprintln!("max={max:.4} px");
+    assert!(max < 1., "max={max:.4} px");
+}

@@ -352,6 +352,7 @@ pub fn vyres(
         Ok::<_, jadro::Chyba>(())
     })?;
     pary.retain(|p| !p.body.is_empty());
+    crate::parovani::over_dlouhe(pary, n, g, over)?;
     // Po kalibraci mohou některé hrany odpadnout.
     let mut skupina = vec![None; n];
     let mut konec_velke = 0;
