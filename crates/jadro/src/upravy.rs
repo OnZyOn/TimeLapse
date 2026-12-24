@@ -123,13 +123,90 @@ impl Upravy {
         self.teplota = mez(self.teplota, 2000., 12000., 6500.);
         self.doostreni = mez(self.doostreni, 0., 100., 0.);
         self.sum = mez(self.sum, 0., 100., 0.);
-        let mut dno = 0.;
-        for (i, v) in self.krivka.iter_mut().enumerate() {
-            *v = mez(*v, 0., 1., i as f32 * 0.25).max(dno);
-            dno = *v;
+        for krivka in std::iter::once(&mut self.krivka).chain(&mut self.krivky_rgb.0) {
+            let mut dno = 0.;
+            for (i, v) in krivka.iter_mut().enumerate() {
+                *v = mez(*v, 0., 1., i as f32 * 0.25).max(dno);
+                dno = *v;
+            }
         }
-    }
 
+        let d = &mut self.detail;
+        d.polomer = mez(d.polomer, 0.5, 3., 1.);
+        d.velikost_zrna = mez(d.velikost_zrna, 0., 100., 25.);
+        for v in [&mut d.maskovani, &mut d.barevny_sum, &mut d.zrno] {
+            *v = mez(*v, 0., 100., 0.);
+        }
+        for v in [
+            &mut d.vinetace_stred,
+            &mut d.vinetace_mekkost,
+            &mut self.tonovani.prolnuti,
+        ] {
+            *v = mez(*v, 0., 100., 50.);
+        }
+        for v in [
+            &mut d.textura,
+            &mut d.vinetace_kulatost,
+            &mut self.tonovani.vyvazeni,
+        ] {
+            *v = mez(*v, -100., 100., 0.);
+        }
+        for k in &mut self.tonovani.kola {
+            k.odstin = mez(k.odstin, 0., 360., 0.);
+            k.sytost = mez(k.sytost, 0., 100., 0.);
+            k.jas = mez(k.jas, -100., 100., 0.);
+        }
+        let mut ids = Vec::new();
+        self.masky.retain_mut(|m| {
+            if ids.len() == MASEK || ids.contains(&m.id) {
+                return false;
+            }
+            ids.push(m.id);
+            match &mut m.tvar {
+                Tvar::Prechod { stred, uhel, sirka } => {
+                    omez_bod(stred);
+                    *uhel = uhlovy_zbytek(*uhel);
+                    *sirka = mez(*sirka, 0.001, 3., 0.1);
+                }
+                Tvar::Elipsa {
+                    stred,
+                    uhel,
+                    polomery,
+                } => {
+                    omez_bod(stred);
+                    *uhel = uhlovy_zbytek(*uhel);
+                    *polomery = polomery.map(polomer);
+                }
+            }
+            m.mekkost = mez(m.mekkost, 0., 100., 0.);
+            m.sila = mez(m.sila, 0., 100., 0.);
+            if let Some(j) = &mut m.jas {
+                j.od = mez(j.od, 0., 1., 0.);
+                j.do_ = mez(j.do_, j.od, 1., 1.);
+                j.mekkost = mez(j.mekkost, 0.02, 1., 0.1);
+            }
+            let u = &mut m.upravy;
+            u.expozice = mez(u.expozice, -5., 5., 0.);
+            for v in [
+                &mut u.kontrast,
+                &mut u.svetla,
+                &mut u.stiny,
+                &mut u.teplota,
+                &mut u.odstin,
+                &mut u.sytost,
+                &mut u.zretelnost,
+            ] {
+                *v = mez(*v, -100., 100., 0.);
+            }
+            true
+        });
+    }
+    pub(crate) fn pokrocile(&self) -> bool {
+        !self.masky.is_empty()
+            || !je_vychozi(&self.detail)
+            || !je_vychozi(&self.tonovani)
+            || !je_vychozi(&self.krivky_rgb)
+    }
     /// Hodnoty v jednotkách vhodných k prolínání. Teplota je v miredech.
     fn pole(&self) -> [f32; 44] {
         let mut p = [0.; 44];
@@ -174,7 +251,6 @@ impl Upravy {
             doostreni: p[12],
             sum: p[13],
             vinetace: p[14],
-            // Pokročilé úpravy zatím bez prolínání.
             ..Default::default()
         };
         u = Self {
@@ -204,36 +280,314 @@ pub fn prolni(klice: &BTreeMap<usize, Upravy>, snimek: usize) -> Upravy {
             .map(|(_, u)| u.clone())
             .unwrap_or_default();
     };
-    let pred = klice.range(..a).next_back().map(|(&i, u)| (i, u.pole()));
-    let za = klice.range(b + 1..).next().map(|(&i, u)| (i, u.pole()));
-    let (pa, pb) = (ua.pole(), ub.pole());
-    let h = (b - a) as f32;
-    let t = (snimek - a) as f32 / h;
-    let sklon = |d0: f32, h0: f32, d1: f32, h1: f32| {
-        if d0 * d1 <= 0. {
-            0.
-        } else {
-            let (w0, w1) = (2. * h1 + h0, h1 + 2. * h0);
-            (w0 + w1) / (w0 / d0 + w1 / d1)
-        }
+    let okno = Okno {
+        a,
+        b,
+        snimek,
+        leva: ua,
+        prava: ub,
+        pred: klice.range(..a).next_back().map(|(&i, u)| (i, u)),
+        za: klice
+            .range((std::ops::Bound::Excluded(b), std::ops::Bound::Unbounded))
+            .next()
+            .map(|(&i, u)| (i, u)),
     };
-    let vysledek = std::array::from_fn(|k| {
-        let d = (pb[k] - pa[k]) / h;
-        let ma = pred.as_ref().map_or(d, |(i, p)| {
+    let pole = okno.map(Upravy::pole);
+    let mut u = Upravy::z_pole(&std::array::from_fn(|i| pole.hodnota(|p| p[i])));
+    if ![
+        Some(ua),
+        Some(ub),
+        okno.pred.map(|p| p.1),
+        okno.za.map(|p| p.1),
+    ]
+    .into_iter()
+    .flatten()
+    .any(Upravy::pokrocile)
+    {
+        return u;
+    }
+    macro_rules! detail {
+        ($($v:ident),*) => {
+            $(u.detail.$v = okno.prolni(|p| p.detail.$v);)*
+        }
+    }
+    detail!(
+        textura,
+        polomer,
+        maskovani,
+        barevny_sum,
+        zrno,
+        velikost_zrna,
+        vinetace_stred,
+        vinetace_kulatost,
+        vinetace_mekkost
+    );
+    u.krivky_rgb.0 =
+        std::array::from_fn(|i| std::array::from_fn(|j| okno.prolni(|p| p.krivky_rgb.0[i][j])));
+    u.tonovani.vyvazeni = okno.prolni(|p| p.tonovani.vyvazeni);
+    u.tonovani.prolnuti = okno.prolni(|p| p.tonovani.prolnuti);
+    for (i, k) in u.tonovani.kola.iter_mut().enumerate() {
+        let kola = okno.map(|p| p.tonovani.kola[i]);
+        let x = kola.prolni(|k| k.sytost * k.odstin.to_radians().cos());
+        let y = kola.prolni(|k| k.sytost * k.odstin.to_radians().sin());
+        k.sytost = x.hypot(y);
+        k.odstin = y.atan2(x).to_degrees().rem_euclid(360.);
+        k.jas = kola.prolni(|k| k.jas);
+    }
+    let mut masky = masky_snimku(klice, snimek);
+    if masky.len() > MASEK
+        || masky
+            .iter()
+            .enumerate()
+            .any(|(i, m)| masky[..i].iter().any(|n| n.id == m.id))
+    {
+        masky.sort_by(|a, b| b.vaha.total_cmp(&a.vaha));
+    }
+    u.masky = masky
+        .into_iter()
+        .map(|m| Maska {
+            id: m.id,
+            tvar: m.tvar,
+            mekkost: m.mekkost,
+            sila: m.vaha * 100.,
+            obratit: m.obratit > 0.5,
+            jas: (m.jas_vaha > 0.5).then_some(m.jas),
+            upravy: m.upravy,
+        })
+        .collect();
+    u.omez();
+    u
+}
+
+pub(crate) fn omez_bod(b: &mut [f32; 2]) {
+    *b = b.map(|v| mez(v, -1., 2., 0.5));
+}
+pub(crate) fn polomer(v: f32) -> f32 {
+    mez(v, 0.005, 2., 0.1)
+}
+fn uhlovy_zbytek(v: f32) -> f32 {
+    if v.is_finite() { v % 360. } else { 0. }
+}
+
+struct Okno<T> {
+    a: usize,
+    b: usize,
+    snimek: usize,
+    leva: T,
+    prava: T,
+    pred: Option<(usize, T)>,
+    za: Option<(usize, T)>,
+}
+impl<T: Copy> Okno<T> {
+    fn map<U>(&self, f: impl Fn(T) -> U) -> Okno<U> {
+        Okno {
+            a: self.a,
+            b: self.b,
+            snimek: self.snimek,
+            leva: f(self.leva),
+            prava: f(self.prava),
+            pred: self.pred.map(|(i, p)| (i, f(p))),
+            za: self.za.map(|(i, p)| (i, f(p))),
+        }
+    }
+    fn prolni(&self, f: impl Fn(T) -> f32) -> f32 {
+        if f(self.leva) == f(self.prava) {
+            f(self.leva)
+        } else {
+            self.hodnota(f)
+        }
+    }
+    fn hodnota(&self, f: impl Fn(T) -> f32) -> f32 {
+        let Okno {
+            a,
+            b,
+            snimek,
+            leva: pa,
+            prava: pb,
+            pred,
+            za,
+        } = self.map(f);
+        let h = (b - a) as f32;
+        let t = (snimek - a) as f32 / h;
+        let sklon = |d0: f32, h0: f32, d1: f32, h1: f32| {
+            if d0 * d1 <= 0. {
+                0.
+            } else {
+                let (w0, w1) = (2. * h1 + h0, h1 + 2. * h0);
+                (w0 + w1) / (w0 / d0 + w1 / d1)
+            }
+        };
+
+        let d = (pb - pa) / h;
+        let ma = pred.map_or(d, |(i, p)| {
             let h0 = (a - i) as f32;
-            sklon((pa[k] - p[k]) / h0, h0, d, h)
+            sklon((pa - p) / h0, h0, d, h)
         });
-        let mb = za.as_ref().map_or(d, |(i, p)| {
+        let mb = za.map_or(d, |(i, p)| {
             let h1 = (i - b) as f32;
-            sklon(d, h, (p[k] - pb[k]) / h1, h1)
+            sklon(d, h, (p - pb) / h1, h1)
         });
         let (t2, t3) = (t * t, t * t * t);
-        (2. * t3 - 3. * t2 + 1.) * pa[k]
+        (2. * t3 - 3. * t2 + 1.) * pa
             + (t3 - 2. * t2 + t) * h * ma
-            + (3. * t2 - 2. * t3) * pb[k]
+            + (3. * t2 - 2. * t3) * pb
             + (t3 - t2) * h * mb
-    });
-    Upravy::z_pole(&vysledek)
+    }
+}
+
+impl From<Maska> for MaskaSnimku {
+    fn from(m: Maska) -> Self {
+        Self {
+            id: m.id,
+            tvar: m.tvar,
+            mekkost: m.mekkost,
+            vaha: m.sila / 100.,
+            obratit: m.obratit as u8 as f32,
+            jas: m.jas.unwrap_or(RozsahJasu {
+                od: 0.,
+                do_: 1.,
+                mekkost: 0.1,
+            }),
+            jas_vaha: m.jas.is_some() as u8 as f32,
+            upravy: m.upravy,
+        }
+    }
+}
+
+fn stejna(m: &Maska, n: &Maska) -> bool {
+    m.id == n.id && std::mem::discriminant(&m.tvar) == std::mem::discriminant(&n.tvar)
+}
+
+pub fn masky_snimku(klice: &BTreeMap<usize, Upravy>, snimek: usize) -> Vec<MaskaSnimku> {
+    let levy = klice
+        .range(..=snimek)
+        .next_back()
+        .or_else(|| klice.first_key_value());
+    let pravy = klice
+        .range(snimek..)
+        .next()
+        .or_else(|| klice.last_key_value());
+    let (Some((&a, l)), Some((&b, r))) = (levy, pravy) else {
+        return vec![];
+    };
+    let masky = |u: &Upravy| u.masky.len().min(MASEK);
+    let (l, r) = (&l.masky[..masky(l)], &r.masky[..masky(r)]);
+    if a == b {
+        return l
+            .iter()
+            .copied()
+            .map(MaskaSnimku::from)
+            .filter(|m| m.vaha > 0.)
+            .collect();
+    }
+    let t = (snimek - a) as f32 / (b - a) as f32;
+    let mut vysledek = vec![];
+    for m in l
+        .iter()
+        .chain(r.iter().filter(|n| !l.iter().any(|m| stejna(m, n))))
+    {
+        let najdi = |v: &[Maska]| v.iter().copied().find(|n| stejna(m, n));
+        let mut v = MaskaSnimku::from(*m);
+        match (najdi(l), najdi(r)) {
+            (Some(leva), Some(prava)) => {
+                let soused = |(&i, u): (&usize, &Upravy)| najdi(&u.masky).map(|p| (i, p));
+                let o = Okno {
+                    a,
+                    b,
+                    snimek,
+                    leva,
+                    prava,
+                    pred: klice.range(..a).next_back().and_then(soused),
+                    za: klice
+                        .range((std::ops::Bound::Excluded(b), std::ops::Bound::Unbounded))
+                        .next()
+                        .and_then(soused),
+                };
+                v.tvar = o.map(|m| m.tvar).tvar();
+                v.mekkost = o.prolni(|m| m.mekkost);
+                v.vaha = o.prolni(|m| m.sila) / 100.;
+                v.obratit = v.obratit * (1. - t) + t * (prava.obratit as u8 as f32);
+                macro_rules! mistni {
+                    ($($p:ident),*) => {
+                        $(v.upravy.$p = o.prolni(|m| m.upravy.$p);)*
+                    }
+                }
+                mistni!(
+                    expozice, kontrast, svetla, stiny, teplota, odstin, sytost, zretelnost
+                );
+                match (leva.jas, prava.jas) {
+                    (Some(j), Some(_)) => {
+                        let mut rozsah = o.map(|m| m.jas.unwrap_or(j));
+                        if o.pred.is_some_and(|(_, m)| m.jas.is_none()) {
+                            rozsah.pred = None
+                        }
+                        if o.za.is_some_and(|(_, m)| m.jas.is_none()) {
+                            rozsah.za = None
+                        }
+                        v.jas.od = rozsah.prolni(|p| p.od);
+                        v.jas.do_ = rozsah.prolni(|p| p.do_).max(v.jas.od);
+                        v.jas.mekkost = rozsah.prolni(|p| p.mekkost);
+                    }
+                    (None, Some(j)) => {
+                        v.jas = j;
+                        v.jas_vaha = t;
+                    }
+                    (Some(_), None) => v.jas_vaha = 1. - t,
+                    _ => {}
+                }
+            }
+            (Some(_), None) => v.vaha *= 1. - t,
+            _ => v.vaha *= t,
+        }
+        if v.vaha > 0. {
+            vysledek.push(v)
+        }
+    }
+    vysledek
+}
+
+impl Okno<Tvar> {
+    fn tvar(&self) -> Tvar {
+        let p = self.map(|t| match t {
+            Tvar::Prechod { stred, uhel, sirka } => (stred, uhel, [sirka; 2], 360.),
+            Tvar::Elipsa {
+                stred,
+                uhel,
+                polomery,
+            } => (stred, uhel, polomery, 180.),
+        });
+        let stred = std::array::from_fn(|i| p.prolni(|v| v.0[i]));
+        let delka = |i: usize| {
+            if p.leva.2[i] == p.prava.2[i] {
+                p.leva.2[i]
+            } else {
+                p.prolni(|v| v.2[i].ln()).exp()
+            }
+        };
+        let perioda = p.leva.3;
+        let blizko = |a: f32, b: f32| a + (b - a + perioda / 2.).rem_euclid(perioda) - perioda / 2.;
+        let mut uhly = p.map(|v| v.1);
+        uhly.prava = blizko(uhly.leva, uhly.prava);
+        if let Some((_, u)) = &mut uhly.pred {
+            *u = blizko(uhly.leva, *u);
+        }
+        if let Some((_, u)) = &mut uhly.za {
+            *u = blizko(uhly.prava, *u);
+        }
+        let uhel = uhly.prolni(|v| v).rem_euclid(perioda);
+        match self.leva {
+            Tvar::Prechod { .. } => Tvar::Prechod {
+                stred,
+                uhel,
+                sirka: delka(0),
+            },
+            Tvar::Elipsa { .. } => Tvar::Elipsa {
+                stred,
+                uhel,
+                polomery: std::array::from_fn(delka),
+            },
+        }
+    }
 }
 
 /// Geometrie společná pro celou sekvenci.
@@ -312,5 +666,126 @@ mod tests {
         u.omez();
         assert_eq!((u.expozice, u.sytost, u.teplota), (0., 100., 2000.));
         assert_eq!(u.krivka, [0.5, 0.5, 1., 1., 1.]);
+    }
+
+    fn maska(id: u32) -> Maska {
+        Maska {
+            id,
+            tvar: Tvar::Prechod {
+                stred: [0.5; 2],
+                uhel: 350.,
+                sirka: 0.1,
+            },
+            mekkost: 10.,
+            sila: 100.,
+            obratit: false,
+            jas: None,
+            upravy: Default::default(),
+        }
+    }
+    #[test]
+    fn pokrocile_meze() {
+        let mut u = exp(0.);
+        u.detail.zrno = f32::NAN;
+        u.krivky_rgb.0[0][1] = 2.;
+        u.masky = vec![maska(1), maska(1)];
+        u.masky[1].sila = 0.;
+        u.omez();
+        assert_eq!(u.detail, Detail::default());
+        assert_eq!(u.krivky_rgb.0[0], [0., 1., 1., 1., 1.]);
+        assert_eq!(u.masky, vec![maska(1)]);
+    }
+    #[test]
+    fn kola_a_uhly() {
+        let mut a = exp(0.);
+        a.tonovani.kola[0] = Kolo {
+            odstin: 350.,
+            sytost: 100.,
+            jas: 0.,
+        };
+        a.masky.push(maska(1));
+        let mut b = a.clone();
+        b.tonovani.kola[0].odstin = 10.;
+        b.masky[0].tvar = Tvar::Prechod {
+            stred: [0.5; 2],
+            uhel: 10.,
+            sirka: 0.4,
+        };
+        b.masky[0].obratit = true;
+        b.masky[0].jas = Some(RozsahJasu {
+            od: 0.2,
+            do_: 0.8,
+            mekkost: 0.1,
+        });
+        let mut k = BTreeMap::from([(0, a), (10, b)]);
+        let h = prolni(&k, 5).tonovani.kola[0].odstin;
+        assert!(h.min(360. - h) < 0.001);
+        let m = masky_snimku(&k, 5)[0];
+        assert_eq!((m.obratit, m.jas_vaha), (0.5, 0.5));
+        let Tvar::Prechod { uhel, sirka, .. } = m.tvar else {
+            panic!()
+        };
+        assert!(uhel < 0.001 && (sirka - 0.2).abs() < 0.001);
+        k.get_mut(&10).unwrap().tonovani.kola[0].sytost = 0.;
+        assert!((prolni(&k, 5).tonovani.kola[0].sytost - 50.).abs() < 0.001);
+        assert_eq!(prolni(&k, 10), k[&10]);
+    }
+    #[test]
+    fn elipsa_a_detail() {
+        let mut a = exp(0.);
+        let mut m = maska(1);
+        m.tvar = Tvar::Elipsa {
+            stred: [0.; 2],
+            polomery: [0.02, 0.2],
+            uhel: 170.,
+        };
+        a.masky.push(m);
+        let mut b = a.clone();
+        b.detail.textura = 80.;
+        b.krivky_rgb.0[2][1] = 0.45;
+        b.masky[0].upravy.expozice = 2.;
+        b.masky[0].tvar = Tvar::Elipsa {
+            stred: [1.; 2],
+            polomery: [0.5, 0.2],
+            uhel: 10.,
+        };
+        let k = BTreeMap::from([(10, a), (20, b)]);
+        let u = prolni(&k, 15);
+        assert_eq!(u.detail.textura, 40.);
+        assert!((u.krivky_rgb.0[2][1] - 0.35).abs() < 1e-6);
+        assert_eq!(u.masky[0].upravy.expozice, 1.);
+        let Tvar::Elipsa {
+            stred,
+            polomery,
+            uhel,
+        } = u.masky[0].tvar
+        else {
+            panic!()
+        };
+        assert_eq!(stred, [0.5; 2]);
+        assert!(uhel < 0.001 && (polomery[0] - 0.1).abs() < 1e-6);
+        assert_eq!(masky_snimku(&k, 0), masky_snimku(&k, 10));
+        assert_eq!(masky_snimku(&k, 99), masky_snimku(&k, 20));
+    }
+    #[test]
+    fn mizejici_masky() {
+        let mut a = exp(0.);
+        a.masky = (0..6).map(maska).collect();
+        let mut b = exp(0.);
+        b.masky = (6..12).map(maska).collect();
+        let mut k = BTreeMap::from([(0, a), (10, b)]);
+        let v = masky_snimku(&k, 3);
+        assert_eq!(v.len(), 12);
+        assert_eq!((v[0].vaha, v[6].vaha), (0.7, 0.3));
+        assert_eq!(prolni(&k, 3).masky[5].id, 5);
+        let b = &mut k.get_mut(&10).unwrap().masky;
+        b[0].id = 0;
+        b[0].tvar = Tvar::Elipsa {
+            stred: [0.; 2],
+            polomery: [0.2; 2],
+            uhel: 0.,
+        };
+        assert_eq!(masky_snimku(&k, 7).len(), 12);
+        assert!(matches!(prolni(&k, 7).masky[0].tvar, Tvar::Elipsa { .. }));
     }
 }

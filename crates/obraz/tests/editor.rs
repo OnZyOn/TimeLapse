@@ -450,6 +450,7 @@ fn editor_na_gpu() {
         }
         Err(e) => panic!("{e}"),
     };
+    pokrocile(&m);
     raw_na_gpu(&m);
     neutralita(&m);
     geometrie(&m);
@@ -489,4 +490,127 @@ fn cas_2048() {
             casy[10]
         );
     }
+}
+
+fn pokrocile(m: &Motor) {
+    let z = m.nahraj(&Obraz::z_funkce(101, 101, |x, y| {
+        if x == 50 && y == 50 {
+            [0.; 3]
+        } else {
+            [0.15 + x as f32 * 0.001; 3]
+        }
+    }));
+    let obraz = |p: &Parametry| m.vykresli(&z, p).unwrap().data;
+    let mereni = |p: &Parametry| m.vykresli_linearne(&z, p).unwrap();
+    let mut p = Parametry::default();
+    let vzor = obraz(&p);
+    let jas = mereni(&p);
+    p.upravy.tonovani.kola[1].odstin = 45.;
+    p.upravy.tonovani.vyvazeni = 15.;
+    assert_eq!(obraz(&p), vzor);
+    p.upravy.detail.zrno = 75.;
+    let zrno = obraz(&p);
+    assert_ne!(zrno, vzor);
+    assert_eq!(zrno, obraz(&p));
+    p.upravy.detail.velikost_zrna = 95.;
+    assert_ne!(zrno, obraz(&p));
+    p.upravy.detail.velikost_zrna = 25.;
+    p.zrno_semeno = 1;
+    assert_ne!(zrno, obraz(&p));
+    assert_eq!(mereni(&p).data, jas.data);
+    p.bez_zrna = true;
+    assert_eq!(obraz(&p), vzor);
+    p.skvrny.push(jadro::Skvrna {
+        cil: [0.5; 2],
+        zdroj: [0.25, 0.5],
+        polomer: 0.07,
+    });
+    assert!((mereni(&p).jas(50, 50) - 0.2).abs() < 0.002);
+    p.upravy.masky.push(jadro::Maska {
+        id: 1,
+        tvar: jadro::Tvar::Prechod {
+            stred: [0.5; 2],
+            uhel: 0.,
+            sirka: 0.1,
+        },
+        sila: 100.,
+        mekkost: 0.,
+        jas: None,
+        obratit: false,
+        upravy: jadro::Mistni {
+            expozice: 1.,
+            ..Default::default()
+        },
+    });
+    let prechod = mereni(&p);
+    assert_eq!(prechod.jas(10, 20), jas.jas(10, 20));
+    assert!(prechod.jas(90, 20) > 1.95 * jas.jas(90, 20));
+    p.upravy.masky[0].jas = Some(jadro::RozsahJasu {
+        od: 0.4,
+        do_: 0.6,
+        mekkost: 0.02,
+    });
+    assert_eq!(mereni(&p).jas(90, 20), jas.jas(90, 20));
+    p.korekce.skok = 1.;
+    assert!(mereni(&p).jas(90, 20) > 3.9 * jas.jas(90, 20));
+    p.korekce.skok = 0.;
+    p.upravy.masky[0].jas = None;
+    p.masky = Some(vec![]);
+    assert_eq!(mereni(&p).jas(90, 20), jas.jas(90, 20));
+    p = Parametry::default();
+    for i in 0..3 {
+        p.upravy.krivky_rgb.0[i][1] = 0.4;
+        assert!(obraz(&p)[100][i] > vzor[100][i]);
+        p.upravy.krivky_rgb = Default::default();
+    }
+    p.upravy.tonovani.kola[2].jas = 50.;
+    let zaklad = mereni(&p).jas(50, 20);
+    p.upravy.tonovani.vyvazeni = 80.;
+    assert!(mereni(&p).jas(50, 20) > zaklad);
+    p.upravy.tonovani.vyvazeni = 0.;
+    p.upravy.tonovani.prolnuti = 100.;
+    assert!(mereni(&p).jas(50, 20) > zaklad);
+    p.upravy.tonovani = Default::default();
+    p.upravy.tonovani.kola[3].jas = 50.;
+    assert!(mereni(&p).jas(20, 20) > jas.jas(20, 20));
+    p.upravy.tonovani.kola[3].jas = 0.;
+    p.upravy.tonovani.kola[3].sytost = 50.;
+    assert!(obraz(&p)[100][0] > vzor[100][0]);
+    p = Parametry::default();
+    p.upravy.vinetace = -60.;
+    let roh = mereni(&p).jas(10, 10);
+    p.upravy.detail.vinetace_stred = 80.;
+    assert!(mereni(&p).jas(10, 10) > roh);
+    p.upravy.detail.vinetace_stred = 50.;
+    p.upravy.detail.vinetace_mekkost = 80.;
+    assert!(mereni(&p).jas(10, 10) < roh);
+    p.upravy.detail.vinetace_mekkost = 50.;
+    p.upravy.detail.vinetace_kulatost = -50.;
+    assert!(mereni(&p).jas(10, 10) > roh);
+
+    let z = m.nahraj(&Obraz::z_funkce(21, 21, |x, y| {
+        if x == 10 && y == 10 {
+            [0.27, 0.21, 0.21]
+        } else {
+            [0.2; 3]
+        }
+    }));
+    let stred = |p: &Parametry| m.vykresli_linearne(&z, p).unwrap();
+    p = Parametry::default();
+    let a = stred(&p);
+    p.upravy.detail.barevny_sum = 100.;
+    let b = stred(&p);
+    assert!(b.data[220][0] < a.data[220][0]);
+    assert!((a.jas(10, 10) - b.jas(10, 10)).abs() < 0.001);
+    p.upravy.detail.barevny_sum = 0.;
+    p.upravy.detail.textura = 80.;
+    assert!(stred(&p).jas(10, 10) > a.jas(10, 10));
+    p.upravy.detail.textura = 0.;
+    p.upravy.doostreni = 80.;
+    let ostre = stred(&p);
+    p.upravy.detail.maskovani = 100.;
+    assert!(stred(&p).jas(10, 10) < ostre.jas(10, 10));
+    p.upravy.detail.maskovani = 0.;
+    p.upravy.detail.polomer = 2.;
+    assert_ne!(stred(&p).data, ostre.data);
 }

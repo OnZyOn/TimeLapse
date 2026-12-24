@@ -8,7 +8,7 @@ pub struct Motor(Arc<Jadro>);
 struct Jadro {
     d: Device,
     q: Queue,
-    programy: [ComputePipeline; 6],
+    programy: [ComputePipeline; 8],
     vzorek: Sampler,
 }
 #[derive(Clone)]
@@ -50,6 +50,8 @@ impl Motor {
             "nahled",
             "export16",
             "mereni",
+            "retus",
+            "lokalni",
         ]
         .map(|jmeno| {
             device.create_compute_pipeline(&ComputePipelineDescriptor {
@@ -152,7 +154,7 @@ impl Motor {
         let hodnoty = d.create_buffer_init(&util::BufferInitDescriptor {
             label: None,
             usage: BufferUsages::UNIFORM,
-            contents: bytemuck::bytes_of(&blok),
+            contents: bytemuck::cast_slice(&blok),
         });
         let mut prikazy = d.create_command_encoder(&Default::default());
         let mut krok = |i: usize, od: &Texture, do_: &Texture| {
@@ -193,8 +195,20 @@ impl Motor {
             pruchod.set_bind_group(0, &vazby, &[]);
             pruchod.dispatch_workgroups(do_.width().div_ceil(8), do_.height().div_ceil(8), 1);
         };
-        let zapis = TextureUsages::STORAGE_BINDING;
-        let ciste = (blok[2][3] > 0.).then(|| {
+        let masky = blok[18][3] > 0.;
+        let zapis = TextureUsages::STORAGE_BINDING
+            | if masky && cil == 5 {
+                TextureUsages::COPY_SRC
+            } else {
+                TextureUsages::empty()
+            };
+        let retus = (blok[18][2] > 0.).then(|| {
+            let a = self.textura(vstup, FORMAT, zapis);
+            krok(6, t, &a);
+            a
+        });
+        let t = retus.as_ref().unwrap_or(t);
+        let ciste = (blok[2][3] > 0. || blok[18][1] > 0.).then(|| {
             let a = self.textura(vstup, FORMAT, zapis);
             krok(0, t, &a);
             a
@@ -202,8 +216,16 @@ impl Motor {
         let a = self.textura(velikost, FORMAT, zapis | TextureUsages::COPY_SRC);
         krok(1, ciste.as_ref().unwrap_or(t), &a);
         let b = ciste
+            .or(retus)
             .filter(|_| vstup == velikost)
             .unwrap_or_else(|| self.textura(velikost, FORMAT, zapis));
+        // Po místních úpravách počítáme okolí pro globální tón a texturu znovu.
+        let (a, b) = if masky {
+            krok(7, &a, &b);
+            (b, a)
+        } else {
+            (a, b)
+        };
         krok(2, &a, &b);
         let vystup = if cil == 5 {
             a

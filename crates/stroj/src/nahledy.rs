@@ -227,6 +227,23 @@ impl Fronta {
         true
     }
 }
+fn zmena_mereni(a: &Projekt, b: &Projekt) -> bool {
+    a.skvrny != b.skvrny
+        || a.klice.len() != b.klice.len()
+        || a.klice.iter().zip(&b.klice).any(|((i, u), (j, v))| {
+            if i != j {
+                return true;
+            }
+            if u == v {
+                return false;
+            }
+            let mut bez_zrna = u.clone();
+            bez_zrna.detail.zrno = v.detail.zrno;
+            bez_zrna.detail.velikost_zrna = v.detail.velikost_zrna;
+            &bez_zrna != v
+        })
+}
+
 impl Stroj {
     pub(super) fn zmena(&self, p: &Projekt) {
         let stara = self.verze().filter(|v| {
@@ -267,7 +284,7 @@ impl Stroj {
             })
         };
         let merit = stejna.is_none_or(|v| {
-            v.p.klice != p.klice
+            zmena_mereni(&v.p, p)
                 || v.p.geometrie != p.geometrie
                 || v.p.deflicker != p.deflicker
                 || v.p
@@ -604,6 +621,9 @@ impl Verze {
         };
         if r != Rezim::Pred {
             q.upravy = self.p.upravy(i);
+            q.masky = Some(self.p.masky_snimku(i));
+            q.skvrny = self.p.skvrny.clone();
+            q.zrno_semeno = i as u32;
             q.korekce = self.p.korekce(i)
         }
         if r == Rezim::BezOrezu {
@@ -774,6 +794,25 @@ fn vlozeny(a: &Maly) -> Obraz {
 #[cfg(test)]
 mod testy {
     use super::*;
+    #[test]
+    fn zrno_nemeni_mereni() {
+        let mut a = Projekt::novy("", vec![]);
+        a.klice.insert(0, Default::default());
+        let mut b = a.clone();
+        let d = &mut b.klice.get_mut(&0).unwrap().detail;
+        d.zrno = 45.;
+        d.velikost_zrna = 80.;
+        assert!(!zmena_mereni(&a, &b));
+        b.klice.get_mut(&0).unwrap().detail.textura = 5.;
+        assert!(zmena_mereni(&a, &b));
+        let mut b = a.clone();
+        b.skvrny.push(jadro::Skvrna {
+            cil: [0.5; 2],
+            zdroj: [0.4; 2],
+            polomer: 0.02,
+        });
+        assert!(zmena_mereni(&a, &b));
+    }
     #[test]
     fn viditelny_predbiha_prednacteni() {
         let mut q = Fronta::default();

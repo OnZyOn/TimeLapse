@@ -121,7 +121,7 @@ pub struct VolbyRaw {
     pub zaklad: f32,
 }
 
-pub const VERZE_PROJEKTU: u32 = 1;
+pub const VERZE_PROJEKTU: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Projekt {
@@ -163,6 +163,9 @@ impl Projekt {
     pub fn upravy(&self, snimek: usize) -> Upravy {
         prolni(&self.klice, snimek)
     }
+    pub fn masky_snimku(&self, snimek: usize) -> Vec<crate::MaskaSnimku> {
+        crate::masky_snimku(&self.klice, snimek)
+    }
     pub fn korekce(&self, snimek: usize) -> Korekce {
         if self.deflicker.zapnuto {
             self.korekce.get(snimek).copied().unwrap_or_default()
@@ -175,7 +178,13 @@ impl Projekt {
     pub fn uloz(&self, slozka: &Path) -> Vysledek<()> {
         std::fs::create_dir_all(slozka)?;
         let mut t = tempfile::NamedTempFile::new_in(slozka)?;
-        serde_json::to_writer_pretty(&mut t, self)?;
+        let mut zapis = self.clone();
+        zapis.verze = if self.skvrny.is_empty() && self.klice.values().all(|u| !u.pokrocile()) {
+            1
+        } else {
+            VERZE_PROJEKTU
+        };
+        serde_json::to_writer_pretty(&mut t, &zapis)?;
         t.flush()?;
         t.as_file().sync_all()?;
         t.persist(slozka.join("projekt.json"))
@@ -216,6 +225,12 @@ impl Projekt {
         d.dlouhodoba.retain(|i, _| *i < n);
         p.klice.retain(|i, _| *i < n);
         p.klice.values_mut().for_each(Upravy::omez);
+        p.skvrny.truncate(crate::SKVRN);
+        for s in &mut p.skvrny {
+            crate::upravy::omez_bod(&mut s.cil);
+            crate::upravy::omez_bod(&mut s.zdroj);
+            s.polomer = crate::upravy::polomer(s.polomer);
+        }
         if p.korekce.len() != n {
             p.korekce.clear();
         }
@@ -418,7 +433,35 @@ mod tests {
         );
         p.uloz(&s).unwrap();
         p.uloz(&s).unwrap();
+        p.verze = 1;
         assert_eq!(Projekt::otevri(&s).unwrap(), p);
+        let json = std::fs::read_to_string(s.join("projekt.json")).unwrap();
+        for k in ["skvrny", "krivky_rgb", "tonovani", "detail", "masky"] {
+            assert!(!json.contains(k));
+        }
+        p.klice.get_mut(&0).unwrap().detail.textura = 5.;
+        p.uloz(&s).unwrap();
+        assert_eq!(Projekt::otevri(&s).unwrap().verze, 2);
+        p.klice.clear();
+        p.skvrny = vec![
+            crate::Skvrna {
+                cil: [3., 0.],
+                zdroj: [0.; 2],
+                polomer: 0.
+            };
+            65
+        ];
+        p.uloz(&s).unwrap();
+        let q = Projekt::otevri(&s).unwrap();
+        assert_eq!(
+            (
+                q.verze,
+                q.skvrny.len(),
+                q.skvrny[0].cil[0],
+                q.skvrny[0].polomer
+            ),
+            (2, 64, 2., 0.005)
+        );
         assert_eq!(std::fs::read_dir(&s).unwrap().count(), 1);
     }
 
@@ -427,7 +470,11 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut p = projekt(Path::new("/a.jpg"));
         p.verze = 99;
-        p.uloz(d.path()).unwrap();
+        std::fs::write(
+            d.path().join("projekt.json"),
+            serde_json::to_vec(&p).unwrap(),
+        )
+        .unwrap();
         assert!(
             Projekt::otevri(d.path())
                 .unwrap_err()
