@@ -612,3 +612,109 @@ fn dlouhe_viseni() {
     eprintln!("visení {max:.4} px");
     assert!(max < 0.3);
 }
+
+// Obě řešení dostanou totožné páry bez předchozí filtrace kotev.
+fn srovnej(mut pary: Vec<parovani::Par>, n: usize) -> (Vec<Poza>, Vec<Poza>, f64) {
+    let over = || Ok(());
+    pary.sort_by_key(|p| (p.i, p.j));
+    let pred = vypocet::spocitej(&pary, &[0, n], 0., &over).unwrap();
+    let (po, kroky) =
+        vypocet::res_kroky(&mut pary, &[], &vec![Some(0); n], &[0, n], 0., &over).unwrap();
+    let mut chyby: Vec<_> = (1..n)
+        .map(|i| ((pred[i].x - pred[i - 1].x - kroky[i].unwrap().x) / PX).abs())
+        .collect();
+    chyby.sort_by(f64::total_cmp);
+    (pred, po, chyby[n / 2])
+}
+
+#[test]
+fn viseni_a_mraky() {
+    for (n, sigma, mraky) in [
+        (1500usize, 0.5, false),
+        (1500, 0.7, false),
+        (180, 0.2, true),
+        (180, 0.5, true),
+    ] {
+        let mut pary = Vec::new();
+        for i in 1..n {
+            let kotva = (i - 1) / 15 * 15;
+            let mut pridej = |j: usize| {
+                // Součet dvanácti nezávislých rovnoměrných chyb má rozptyl 1.
+                let sumeni = (0..12)
+                    .map(|k| sum(i as i32, 12 * j as i32 + k))
+                    .sum::<f64>();
+                let posun = if mraky && i - j <= 5 {
+                    i.clamp(70, 90) - j.clamp(70, 90)
+                } else {
+                    0
+                };
+                pary.push(vazba(i, j, sigma * sumeni + posun as f64));
+            };
+            for d in [1, 2, 5] {
+                if i >= d {
+                    pridej(i - d);
+                }
+            }
+            if i - kotva > 5 {
+                pridej(kotva);
+            }
+            if i % 15 == 0 {
+                for j in (kotva.saturating_sub(225)..kotva).step_by(15) {
+                    pridej(j);
+                }
+            }
+        }
+        let (pred, po, _) = srovnej(pary, n);
+        let drift = |p: &[Poza]| p.iter().map(|p| p.x.abs() / PX).fold(0., f64::max);
+        eprintln!(
+            "mraky {mraky} σ {sigma}: {:.4} → {:.4}",
+            drift(&pred),
+            drift(&po)
+        );
+        assert!(
+            pred.iter()
+                .zip(&po)
+                .all(|(a, b)| a.slozky().map(f64::to_bits) == b.slozky().map(f64::to_bits))
+        );
+        assert!(drift(&po) <= drift(&pred) * if mraky { 1.2 } else { 1.3 });
+    }
+}
+
+#[test]
+fn male_skoky_u_kotev() {
+    let mut pary = Vec::new();
+    for i in 1..=90usize {
+        let chyba = if (3..=26).contains(&(i % 30)) {
+            0.7 * (-1f64).powi(i as i32) + 0.1 * sum(i as i32, 1)
+        } else {
+            0.
+        };
+        pary.push(vazba(i, i - 1, chyba));
+        if i > 1 {
+            pary.push(vazba(i, i - 2, 0.1 * sum(i as i32, 2)));
+        }
+        if i > 5 {
+            pary.push(vazba(i, i - 5, 0.1 * sum(i as i32, 5)));
+        }
+        if i % 30 == 0 {
+            for j in i - 30..i - 15 {
+                pary.push(vazba(i - 1, j, 0.));
+                pary.push(vazba(i, j, [1.8, 1.95, 1.8][i / 30 - 1]));
+            }
+        }
+    }
+    let opacne = pary
+        .iter()
+        .map(|p| vazba(90 - p.j, 90 - p.i, -p.poza.x / PX))
+        .collect();
+    for (vazby, indexy) in [(pary, [30, 60, 90]), (opacne, [61, 31, 1])] {
+        let (pred, po, median) = srovnej(vazby, 91);
+        assert!((0.38..0.42).contains(&median));
+        for i in indexy {
+            let skok = |p: &[Poza]| ((p[i].x - p[i - 1].x) / PX).abs();
+            eprintln!("{i}: {:.4} → {:.4}", skok(&pred), skok(&po));
+            assert!((1.2..=1.6).contains(&skok(&pred)));
+            assert!(skok(&po) < 0.5 * skok(&pred));
+        }
+    }
+}

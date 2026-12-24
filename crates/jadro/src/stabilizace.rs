@@ -589,12 +589,18 @@ impl Projekt {
         // Trojice po sobě jdoucích snímků a pohyb prostředního do obou sousedů.
         let mut rada: Vec<(usize, Option<Matice>)> = Vec::new();
         let mut krok = None;
+        let mut po_strihu = false;
         for i in 0..n {
+            if m.strihy.contains(&i) || self.deflicker.strihy.contains(&i) {
+                po_strihu = true;
+            }
             if m.pozy[i].odhad {
+                // Chybějící snímek by v rovnoměrném pohybu vypadal jako cuknutí.
+                po_strihu |= !self.snimky[i].vynechan;
                 continue;
             }
-            let strih = m.strihy.contains(&i) || self.deflicker.strihy.contains(&i);
-            let novy = m.kroky[i].filter(|_| !strih && !rada.is_empty());
+            let novy = m.kroky[i].filter(|_| !po_strihu && !rada.is_empty());
+            po_strihu = false;
             krok = match (novy, krok) {
                 (Some(p), Some(k)) => Some(krat(&k, &p.matice(m.perspektiva))),
                 _ => None,
@@ -665,6 +671,7 @@ impl Projekt {
         let leti = self.dron_leti();
         let puvodni = self.stabilizace.clone()?;
         let mut nej: Option<(Stabilizace, Kontrola)> = None;
+        let mut nahradni = None;
         let mut moznosti = vec![puvodni.plynulost];
         if leti {
             moznosti.extend(
@@ -686,7 +693,7 @@ impl Projekt {
                 .plan_stabilizace()
                 .and_then(|p| self.kontrola_stabilizace(&p));
             let Some(k) = k else {
-                nej.get_or_insert((s, Kontrola::default()));
+                nahradni.get_or_insert(s);
                 continue;
             };
             let hotovo = k.v_poradku();
@@ -700,10 +707,13 @@ impl Projekt {
                 break;
             }
         }
-        let (mut s, k) = nej?;
+        let Some((mut s, k)) = nej else {
+            self.stabilizace = nahradni;
+            return None;
+        };
         s.zapnuto = !k.zhorsuje();
         self.stabilizace = Some(s);
-        Some(k).filter(|k| *k != Kontrola::default())
+        Some(k)
     }
     /// Pozná letící dron: záběr nejde zamknout na místě, nebo by ho to stálo
     /// znatelně víc z obrazu než vyhlazení dráhy.
@@ -1028,6 +1038,17 @@ mod testy {
             .unwrap();
         assert_eq!(k.mista.len(), 1);
         assert!((29..=30).contains(&k.mista[0]), "{k:?}");
+
+        // Nezměřený snímek v rovnoměrném letu nesmí vypadat jako cuknutí.
+        let let_: Vec<_> = (0..60)
+            .map(|i| Poza::ze_slozek([0.01 * f64::from(i), 0., 0., 0.]))
+            .collect();
+        let mut q = s_kroky(projekt(stab(let_.clone(), 0.), &[[4000, 3000]; 60]), &let_);
+        let m = q.stabilizace.as_mut().unwrap().mereni.as_mut().unwrap();
+        m.pozy[25].odhad = true;
+        m.kroky[25] = None;
+        m.kroky[26] = Some(Poza::ze_slozek([0.02, 0., 0., 0.]));
+        assert!(q.nastav_stabilizaci().unwrap().v_poradku());
 
         // Vynechané snímky se přeskočí, střih návaznost přeruší.
         p.snimky[10].vynechan = true;

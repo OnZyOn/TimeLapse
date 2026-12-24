@@ -387,7 +387,19 @@ pub fn vyres(
     meze.extend(nove);
     meze.sort_unstable();
     meze.dedup();
-    let kontrola = kratke_kroky(pary, mistni, &skupina, meze, g, over)?;
+    res_kroky(pary, mistni, &skupina, meze, g, over)
+}
+
+pub(super) fn res_kroky(
+    pary: &mut Vec<Par>,
+    mistni: &[Par],
+    skupina: &[Option<usize>],
+    meze: &[usize],
+    g: f64,
+    over: &(impl Fn() -> Vysledek<()> + Sync),
+) -> Vysledek<(Vec<Poza>, Vec<Option<Poza>>)> {
+    let n = skupina.len();
+    let kontrola = kratke_kroky(pary, mistni, skupina, meze, g, over)?;
     let pozy = oprav(pary, meze, g, &kontrola, over)?;
     let mut kroky = vec![None; n];
     for k in kontrola {
@@ -607,6 +619,98 @@ pub(super) fn medoid(p: Poza, a: Matice, b: Matice, g: f64, w: f64) -> Poza {
     }
 }
 
+// V pixelech při šířce 1024.
+const SUM: f64 = 0.75;
+
+fn relativni(pozy: &[Poza], i: usize, j: usize, g: f64) -> Matice {
+    krat(&inverze(&pozy[j].matice(g)), &pozy[i].matice(g))
+}
+
+fn spatne_kotvy(
+    pary: &[Par],
+    kontrola: &[Krok],
+    pozy: &[Poza],
+    chyby: &[f64],
+    g: f64,
+    over: &impl Fn() -> Vysledek<()>,
+) -> Vysledek<Vec<bool>> {
+    let n = pozy.len();
+    let median = |v: &mut [f64]| *v.select_nth_unstable_by(v.len() / 2, f64::total_cmp).1;
+    let sum = median(&mut chyby.to_vec());
+    let mez = (2. * sum).max(SUM);
+    // Součin od začátku nepřerušené řady krátkých kroků.
+    let mut cesta: Vec<_> = (0..n).map(|i| (i, JEDNOTKOVA)).collect();
+    for k in kontrola {
+        let (zac, m) = cesta[k.j];
+        cesta[k.i] = (zac, krat(&m, &k.poza.matice(g)));
+    }
+    // Skok v jediném kroku mohou přímo vynutit kotvy na jeho koncích.
+    let mut kotvy = vec![Vec::new(); n];
+    for (r, p) in pary.iter().enumerate().filter(|(_, p)| p.i - p.j > 5) {
+        over()?;
+        kotvy[p.i].push(r);
+        kotvy[p.j].push(r);
+    }
+    let par = |i, j| {
+        pary.binary_search_by_key(&(i, j), |p| (p.i, p.j))
+            .ok()
+            .map(|r| pary[r].poza.matice(g))
+    };
+    let mut spatne = vec![false; pary.len()];
+    for (t, k) in kontrola.iter().enumerate() {
+        if !k.potvrzen || chyby[t] <= mez {
+            continue;
+        }
+        // Vynecháme i přímé sousedy, skok může zabrat dva kroky.
+        let mut okoli: Vec<_> = (t.saturating_sub(7)..(t + 8).min(kontrola.len()))
+            .filter(|&u| t.abs_diff(u) > 1 && cesta[kontrola[u].i].0 == cesta[k.i].0)
+            .map(|u| chyby[u])
+            .collect();
+        if okoli.is_empty() || chyby[t] <= 2.5 * median(&mut okoli) {
+            continue;
+        }
+        let krok = k.poza.matice(g);
+        let skok = krat(&inverze(&krok), &relativni(pozy, k.i, k.j, g));
+        let mut hlasy = Vec::new();
+        for &r in kotvy[k.i].iter().chain(&kotvy[k.j]) {
+            over()?;
+            let p = &pary[r];
+            if p.i < k.i || p.j > k.j || cesta[p.i].0 != cesta[p.j].0 {
+                continue;
+            }
+            // Se společnou kotvou porovnáváme jen jeden krok. Jinak
+            // roste nejistota s odmocninou délky celé krátké cesty.
+            let (i, j) = if p.i == k.i { (k.j, p.j) } else { (p.i, k.i) };
+            let (zbytek, limit) = match par(i, j) {
+                Some(m) => (m, mez),
+                None => (
+                    krat(&inverze(&cesta[j].1), &cesta[i].1),
+                    mez.max(2. * sum * ((p.i - p.j) as f64).sqrt()),
+                ),
+            };
+            // Vyjádříme měření z obou stran v souřadnicích téhož kroku.
+            let m = p.poza.matice(g);
+            let pres_kotvu = if p.i == k.i {
+                krat(&inverze(&zbytek), &m)
+            } else {
+                krat(&m, &inverze(&zbytek))
+            };
+            let rozdil = krat(&inverze(&krok), &pres_kotvu);
+            let chyba = |m| odchylka(&rozdil, m, p.sirka) * 1024. / p.sirka;
+            // Nestačí velká chyba, musí odpovídat směru i velikosti skoku.
+            if chyba(&JEDNOTKOVA) > limit && chyba(&skok) < 0.8 * chyby[t] {
+                hlasy.push(r);
+            }
+        }
+        if hlasy.len() >= 3 {
+            for r in hlasy {
+                spatne[r] = true;
+            }
+        }
+    }
+    Ok(spatne)
+}
+
 fn oprav(
     pary: &mut Vec<Par>,
     meze: &[usize],
@@ -615,71 +719,49 @@ fn oprav(
     over: &(impl Fn() -> Vysledek<()> + Sync),
 ) -> Vysledek<Vec<Poza>> {
     let n = *meze.last().unwrap();
-    let mut nej = Vec::new();
+    let mut nej: Vec<Poza> = Vec::new();
+    let mut vyrazene: Vec<Par> = Vec::new();
     let mut dosud = (f64::INFINITY, f64::INFINITY);
     const KOL: usize = 8;
-    // Body snímku širokého 1024, pod tím je jen šum měření.
-    const SUM: f64 = 0.75;
     for kolo in 0..=KOL {
         let pozy = spocitej(pary, meze, g, over)?;
         let mut chyby = Vec::with_capacity(kontrola.len());
         for k in kontrola {
             over()?;
-            let m = krat(&inverze(&pozy[k.j].matice(g)), &pozy[k.i].matice(g));
+            let m = relativni(&pozy, k.i, k.j, g);
             chyby.push(odchylka(&m, &k.poza.matice(g), k.sirka) * 1024. / k.sirka);
         }
         let max = chyby.iter().copied().fold(0., f64::max);
         let suma = chyby.iter().sum::<f64>();
-        if kolo == 0 || (max <= dosud.0 && suma <= dosud.1 && (max, suma) < dosud) {
-            dosud = (max, suma);
-            nej = pozy;
+        // Před i po zásahu porovnáme stejné ponechané kotvy.
+        let ztrata = |q: &[Poza]| {
+            pary.iter()
+                .filter(|p| p.i - p.j > 5)
+                .map(|p| {
+                    (odchylka(&relativni(q, p.i, p.j, g), &p.poza.matice(g), p.sirka) / p.sirka)
+                        .powi(2)
+                })
+                .sum::<f64>()
+        };
+        if kolo > 0
+            && (max > dosud.0
+                || suma > dosud.1
+                || (max, suma) == dosud
+                || ztrata(&pozy) > ztrata(&nej))
+        {
+            pary.append(&mut vyrazene);
+            pary.sort_by_key(|p| (p.i, p.j));
+            break;
         }
+        dosud = (max, suma);
+        nej = pozy;
         if kolo == KOL || max <= SUM {
             break;
         }
-        let mut serazene = chyby.clone();
-        let (_, median, _) = serazene.select_nth_unstable_by(chyby.len() / 2, f64::total_cmp);
-        let mez = (2. * *median).max(SUM);
-        let trhliny: Vec<_> = kontrola
-            .iter()
-            .zip(chyby)
-            .filter(|(k, d)| k.potvrzen && *d > mez)
-            .map(|(k, _)| k.i)
-            .collect();
-        if trhliny.is_empty() {
+        let spatne = spatne_kotvy(pary, kontrola, &nej, &chyby, g, over)?;
+        if !spatne.contains(&true) {
             break;
         }
-        // Součin od začátku nepřerušené řady krátkých kroků.
-        let mut cesta: Vec<_> = (0..n).map(|i| (i, JEDNOTKOVA)).collect();
-        for k in kontrola {
-            let (zac, m) = cesta[k.j];
-            cesta[k.i] = (zac, krat(&m, &k.poza.matice(g)));
-        }
-        let pres = |p: &Par| {
-            p.i - p.j > 5
-                && trhliny
-                    .get(trhliny.partition_point(|&i| i <= p.j))
-                    .is_some_and(|&i| i <= p.i)
-        };
-        let mut spatne = Vec::new();
-        for p in pary.iter().filter(|p| pres(p)) {
-            over()?;
-            let (zac, m) = cesta[p.i];
-            if zac == cesta[p.j].0 {
-                let kratce = krat(&inverze(&cesta[p.j].1), &m);
-                if odchylka(&kratce, &p.poza.matice(g), p.sirka) * 1024. / p.sirka > mez {
-                    spatne.push((p.i, p.j));
-                }
-            }
-        }
-        let puvodni = pary.len();
-        let vyrad = |p: &Par| {
-            if spatne.is_empty() {
-                pres(p)
-            } else {
-                spatne.binary_search(&(p.i, p.j)).is_ok()
-            }
-        };
         // Nejdřív spojíme ponechané hrany, pak zachováme i nezbytné mosty.
         let mut rodic: Vec<_> = (0..n).collect();
         let mut spoj = |p: &Par| {
@@ -694,12 +776,17 @@ fn oprav(
             rodic[a] = b;
             a != b
         };
-        for p in pary.iter().filter(|p| !vyrad(p)) {
+        for (p, &vyrad) in pary.iter().zip(&spatne) {
             over()?;
-            spoj(p);
+            if !vyrad {
+                spoj(p);
+            }
         }
-        pary.retain(|p| !vyrad(p) || spoj(p));
-        if pary.len() == puvodni {
+        let mut vyrad = spatne.into_iter();
+        vyrazene = pary
+            .extract_if(.., |p| vyrad.next().unwrap() && !spoj(p))
+            .collect();
+        if vyrazene.is_empty() {
             break;
         }
     }
