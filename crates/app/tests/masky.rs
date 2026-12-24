@@ -75,3 +75,15 @@ fn skvrny_lze_presunout_a_smazat_bez_zmeny_klicu() {
     h.run_steps(2);
     assert_eq!(h.state().pohled.nastroj, Nastroj::Zadny);
 }
+
+#[test]
+fn bez_vybrane_skvrny_delete_smaze_klic() {
+    let _c = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = s_projektem(d.path(), VELKE, 1., 12);
+    h.state_mut().prepni_klic();
+    assert!(p(&h).klice.contains_key(&0));
+    h.state_mut().pohled.nastroj = Nastroj::Skvrny;
+    klavesa(&mut h, Modifiers::NONE, Key::Delete);
+    assert!(p(&h).klice.is_empty());
+}

@@ -141,6 +141,10 @@ fn editor_krivky(ui: &mut Ui, krivky: &mut [[f32; 5]; 4], kanal: usize, nazev: &
     }
 }
 
+fn auto_povoleno(oznaceno: usize, jas: Option<&[u32; 256]>) -> bool {
+    oznaceno <= 1 && jas.is_some_and(|h| h.iter().any(|&n| n != 0))
+}
+
 fn auto_ton(h: &[u32; 256], u: &Upravy) -> Upravy {
     let mut nove = u.clone();
     let pocet: u64 = h.iter().map(|&n| u64::from(n)).sum();
@@ -293,10 +297,16 @@ impl Aplikace {
             true,
             zm,
             |ui| {
-                if Tl::nove(jadro::t!("Automaticky", "Auto"))
-                    .povoleno(histogram.is_some_and(|h| h[3].iter().any(|&n| n != 0)))
-                    .ukaz(ui)
-                    .clicked()
+                let oznaceno = self.osa.vyber().len();
+                let auto = Tl::nove(jadro::t!("Automaticky", "Auto"))
+                    .povoleno(auto_povoleno(oznaceno, histogram.map(|h| &h[3])))
+                    .ukaz(ui);
+                if oznaceno > 1 {
+                    auto.on_disabled_hover_text(jadro::t!(
+                        "Funguje pro jednu fotku.",
+                        "Works on one photo at a time."
+                    ));
+                } else if auto.clicked()
                     && let Some(h) = histogram
                 {
                     u = auto_ton(&h[3], &u);
@@ -775,7 +785,7 @@ impl Aplikace {
         .ukaz(ui)
         .clicked()
         {
-            self.zapis_upravy(Upravy::default());
+            self.nahrad_upravy(Upravy::default());
         }
         if IkonaTl::nova(
             Ikona::VsechnyKlice,
@@ -1357,8 +1367,18 @@ fn volba(ui: &mut Ui, ano: &str, povoleno: bool) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{auto_ton, hladce};
+    use super::{auto_povoleno, auto_ton, hladce};
     use jadro::Upravy;
+
+    #[test]
+    fn vzorove_auto_jen_pro_jednu_fotku_s_histogramem() {
+        let jas = [1; 256];
+        assert!(auto_povoleno(0, Some(&jas)));
+        assert!(auto_povoleno(1, Some(&jas)));
+        assert!(!auto_povoleno(2, Some(&jas)));
+        assert!(!auto_povoleno(1, None));
+        assert!(!auto_povoleno(0, Some(&[0; 256])));
+    }
 
     #[test]
     fn auto_ton_prazdny_a_vyvazeny_histogram() {

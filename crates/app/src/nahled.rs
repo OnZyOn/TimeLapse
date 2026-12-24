@@ -326,9 +326,7 @@ impl Aplikace {
         );
         let plocha = Rect::from_min_max(pos2(cele.left(), lista.bottom()), cele.max);
         self.lista_nahledu(ui, lista);
-        if self.pohled.krok != Krok::Upravy || self.pohled.pred || self.pohled.orez.is_some() {
-            self.pohled.nastroj = Default::default();
-        }
+        self.over_nastroj();
 
         let orezava = self.pohled.orez.is_some();
         let rezim = if orezava {

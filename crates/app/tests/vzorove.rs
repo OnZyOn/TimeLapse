@@ -127,3 +127,62 @@ fn dopocet_zustane_v_upravach_a_zapnuti_lze_vratit_s_korekcemi() {
     assert!(p(&h).korekce.is_empty());
     assert_eq!(p(&h).klice.len(), 1);
 }
+
+#[test]
+fn vlozeni_vzhled_i_reset_nahradi_cely_vyber() {
+    let _cip = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = s_projektem(d.path(), VELKE, 1., 10);
+    pas(&mut h, 3, Modifiers::COMMAND);
+    pas(&mut h, 8, Modifiers::COMMAND);
+    let u = Upravy {
+        masky: vec![jadro::Maska {
+            id: 37,
+            tvar: jadro::Tvar::Prechod {
+                stred: [0.5; 2],
+                uhel: 0.,
+                sirka: 0.1,
+            },
+            mekkost: 50.,
+            sila: 100.,
+            obratit: false,
+            jas: None,
+            upravy: jadro::Mistni::default(),
+        }],
+        ..Default::default()
+    };
+    for krok in 0..3 {
+        h.state_mut().uprav(|p| {
+            p.klice.insert(
+                3,
+                Upravy {
+                    kontrast: 42.,
+                    ..Default::default()
+                },
+            );
+            p.klice.insert(
+                8,
+                if krok == 2 {
+                    Upravy::default()
+                } else {
+                    u.clone()
+                },
+            );
+        });
+        h.run_steps(2);
+        match krok {
+            0 => h
+                .state_mut()
+                .vloz_upravy(Some(&serde_json::to_string(&u).unwrap())),
+            1 => h.state_mut().pouzij_vzhled(u.clone()),
+            _ => klepni(&mut h, "Vynulovat všechny úpravy na tomto snímku"),
+        }
+        let cil = if krok == 2 {
+            Upravy::default()
+        } else {
+            u.clone()
+        };
+        assert_eq!(p(&h).klice[&3], cil);
+        assert_eq!(p(&h).klice[&8], cil);
+    }
+}

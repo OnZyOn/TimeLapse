@@ -1,6 +1,10 @@
 //! Místní masky a retuš skvrn: panel a úchyty v náhledu.
 use super::upravy::sekce_s_id;
-use crate::{aplikace::Aplikace, ikony::Ikona, prvky::*};
+use crate::{
+    aplikace::{Aplikace, Krok, Pohled},
+    ikony::Ikona,
+    prvky::*,
+};
 use eframe::egui::{self, Color32, CursorIcon, Painter, Pos2, Rect, Stroke, Ui, Vec2, vec2};
 use jadro::{
     Geometrie, MASEK, Maska, Mistni, Projekt, RozsahJasu, SKVRN, Skvrna, Tvar, Upravy, t, tf,
@@ -13,6 +17,25 @@ pub enum Nastroj {
     Zadny,
     Maska(u32),
     Skvrny,
+}
+
+impl Nastroj {
+    fn overeny(self, pohled: &Pohled, navrh: bool, projekt: Option<&Projekt>) -> Self {
+        if pohled.krok != Krok::Upravy
+            || pohled.pred
+            || pohled.orez.is_some()
+            || pohled.asistent
+            || navrh
+        {
+            return Self::Zadny;
+        }
+        if let Self::Maska(id) = self
+            && !projekt.is_some_and(|p| p.upravy(pohled.snimek).masky.iter().any(|m| m.id == id))
+        {
+            return Self::Zadny;
+        }
+        self
+    }
 }
 
 fn nova_maska(p: &Projekt, u: &Upravy, elipsa: bool) -> Maska {
@@ -345,29 +368,44 @@ impl Aplikace {
         }
     }
 
+    pub(crate) fn over_nastroj(&mut self) {
+        self.pohled.nastroj =
+            self.pohled
+                .nastroj
+                .overeny(&self.pohled, self.asist.ukaz_navrh, self.projekt());
+    }
+
     pub(crate) fn smaz_v_nastroji(&mut self) -> bool {
+        self.over_nastroj();
         match self.pohled.nastroj {
-            Nastroj::Zadny => return false,
+            Nastroj::Zadny => false,
             Nastroj::Skvrny => {
-                if let Some(i) = self.nahled.skvrna.take()
-                    && self.projekt().is_some_and(|p| i < p.skvrny.len())
-                {
-                    self.uprav(|p| {
-                        p.skvrny.remove(i);
-                    });
-                }
+                let Some(i) = self
+                    .nahled
+                    .skvrna
+                    .take()
+                    .filter(|&i| self.projekt().is_some_and(|p| i < p.skvrny.len()))
+                else {
+                    return false;
+                };
+                self.uprav(|p| {
+                    p.skvrny.remove(i);
+                });
+                true
             }
             Nastroj::Maska(id) => {
-                if let Some(mut u) = self.projekt().map(|p| p.upravy(self.pohled.snimek))
-                    && let Some(i) = u.masky.iter().position(|m| m.id == id)
-                {
-                    u.masky.remove(i);
-                    self.zapis_upravy(u);
-                }
                 self.pohled.nastroj = Nastroj::Zadny;
+                let Some(mut u) = self.projekt().map(|p| p.upravy(self.pohled.snimek)) else {
+                    return false;
+                };
+                let Some(i) = u.masky.iter().position(|m| m.id == id) else {
+                    return false;
+                };
+                u.masky.remove(i);
+                self.zapis_upravy(u);
+                true
             }
         }
-        true
     }
 }
 
@@ -716,6 +754,27 @@ impl Aplikace {
 #[cfg(test)]
 mod testy {
     use super::*;
+    #[test]
+    fn vzorove_nastroje_zrusi_asistent_navrh_i_zanik_masky() {
+        let mut p = Projekt::novy("test", vec![]);
+        let m = nova_maska(&p, &Upravy::default(), false);
+        p.klice.entry(0).or_default().masky.push(m);
+        let mut pohled = Pohled::default();
+        for n in [Nastroj::Maska(m.id), Nastroj::Skvrny] {
+            pohled.asistent = false;
+            assert_eq!(n.overeny(&pohled, false, Some(&p)), n);
+            assert_eq!(n.overeny(&pohled, true, Some(&p)), Nastroj::Zadny);
+            pohled.asistent = true;
+            assert_eq!(n.overeny(&pohled, false, Some(&p)), Nastroj::Zadny);
+        }
+        pohled.asistent = false;
+        p.klice.clear();
+        assert_eq!(
+            Nastroj::Maska(m.id).overeny(&pohled, false, Some(&p)),
+            Nastroj::Zadny
+        );
+    }
+
     fn blizko(a: Vec2, b: Vec2) {
         assert!((a - b).length() < 1e-5, "{a:?} != {b:?}");
     }

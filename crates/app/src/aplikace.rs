@@ -359,6 +359,7 @@ impl Aplikace {
         self.pohled.snimek = self.pohled.snimek.min(n.saturating_sub(1));
         self.sleduj_vyber_uprav();
         self.osa.over(&mut self.pohled, n);
+        self.over_nastroj();
     }
     pub fn n(&self) -> usize {
         self.otevreny.as_ref().map_or(0, Otevreny::n)
@@ -380,9 +381,15 @@ impl Aplikace {
             u.detail.zrno = vychozi.zrno;
             u.detail.velikost_zrna = vychozi.velikost_zrna;
         }
-        serde_json::to_string(&(&klice, &p.skvrny, &d, p.snimky.len()))
+        // Bez retuší zachováme přesný vstup otisku z verze 1.1.
+        serde_json::to_string(&(&klice, &p.geometrie, &d, p.snimky.len()))
             .unwrap_or_default()
             .hash(&mut h);
+        if !p.skvrny.is_empty() {
+            serde_json::to_string(&p.skvrny)
+                .unwrap_or_default()
+                .hash(&mut h);
+        }
         for s in &p.snimky {
             s.reference.hash(&mut h);
             s.jen_reference.hash(&mut h);
@@ -1110,18 +1117,56 @@ impl Aplikace {
     /// Přenese celé hodnoty parametrů, které se od základu liší.
     pub fn sluc_upravy(cil: &Upravy, zaklad: &Upravy, aktualni: &Upravy) -> Upravy {
         let mut vysledek = cil.clone();
-        macro_rules! prenes {
-            ($($pole:ident),+ $(,)?) => {
-                $(if aktualni.$pole != zaklad.$pole {
-                    vysledek.$pole = aktualni.$pole.clone();
-                })+
+        fn prenes<T: PartialEq + Clone>(cil: &mut T, pred: &T, po: &T) {
+            if po != pred {
+                cil.clone_from(po);
             }
         }
-        prenes!(
+        macro_rules! pole {
+            ($cil:expr, $pred:expr, $po:expr; $($pole:ident),+ $(,)?) => {
+                $(prenes(&mut $cil.$pole, &$pred.$pole, &$po.$pole);)+
+            }
+        }
+        pole!(vysledek, zaklad, aktualni;
             expozice, kontrast, svetla, stiny, bila, cerna, krivka, teplota, odstin, zivost,
-            sytost, hsl, zretelnost, opar, doostreni, sum, vinetace, krivky_rgb, tonovani, detail,
-            masky,
+            sytost, zretelnost, opar, doostreni, sum, vinetace,
         );
+        pole!(vysledek.detail, zaklad.detail, aktualni.detail;
+            textura, polomer, maskovani, barevny_sum, zrno, velikost_zrna,
+            vinetace_stred, vinetace_kulatost, vinetace_mekkost,
+        );
+        pole!(vysledek.tonovani, zaklad.tonovani, aktualni.tonovani; vyvazeni, prolnuti);
+        for (i, kolo) in vysledek.tonovani.kola.iter_mut().enumerate() {
+            pole!(kolo, zaklad.tonovani.kola[i], aktualni.tonovani.kola[i]; odstin, sytost, jas);
+        }
+        for (i, krivka) in vysledek.krivky_rgb.0.iter_mut().enumerate() {
+            prenes(krivka, &zaklad.krivky_rgb.0[i], &aktualni.krivky_rgb.0[i]);
+        }
+        for (i, barva) in vysledek.hsl.iter_mut().enumerate() {
+            for (j, slozka) in barva.iter_mut().enumerate() {
+                prenes(slozka, &zaklad.hsl[i][j], &aktualni.hsl[i][j]);
+            }
+        }
+        // Nejdřív uvolníme místo pro případné nové masky.
+        vysledek.masky.retain(|m| {
+            !zaklad.masky.iter().any(|z| z.id == m.id)
+                || aktualni.masky.iter().any(|a| a.id == m.id)
+        });
+        for po in &aktualni.masky {
+            let volno = vysledek.masky.len() < MASEK;
+            let pred = zaklad.masky.iter().find(|m| m.id == po.id);
+            let cil = vysledek.masky.iter_mut().find(|m| m.id == po.id);
+            match (pred, cil) {
+                (Some(z), Some(m)) => {
+                    pole!(m, z, po; tvar, mekkost, sila, obratit, jas);
+                    pole!(m.upravy, z.upravy, po.upravy;
+                        expozice, kontrast, svetla, stiny, teplota, odstin, sytost, zretelnost,
+                    );
+                }
+                (None, None) if volno => vysledek.masky.push(*po),
+                _ => {}
+            }
+        }
         vysledek
     }
 
@@ -1187,9 +1232,25 @@ impl Aplikace {
         });
     }
 
+    pub(crate) fn nahrad_upravy(&mut self, mut u: Upravy) {
+        self.sleduj_vyber_uprav();
+        u.omez();
+        let k = self.cilovy_klic();
+        let vyber = self.oznacene();
+        self.uprav(|p| Self::nahrad_vyber(p, &vyber, k, u));
+    }
+
+    fn nahrad_vyber(p: &mut Projekt, vyber: &[usize], k: usize, u: Upravy) {
+        if vyber.is_empty() {
+            p.klice.insert(k, u);
+        } else {
+            p.klice.extend(vyber.iter().map(|&i| (i, u.clone())));
+        }
+    }
+
     pub fn pouzij_vzhled(&mut self, u: Upravy) {
         self.uzavri_tah();
-        self.zapis_upravy(u);
+        self.nahrad_upravy(u);
         self.uzavri_tah();
     }
 
@@ -1230,7 +1291,7 @@ impl Aplikace {
             .or_else(|| self.schranka.clone());
         match u {
             Some(u) => {
-                self.zapis_upravy(u);
+                self.nahrad_upravy(u);
                 self.hlaska(jadro::t!("Úpravy jsou vložené.", "Edits pasted."));
             }
             None => self.hlaska(jadro::t!(
@@ -2029,19 +2090,7 @@ fn vzorove_prenos_vychazi_z_puvodni_interpolace() {
     let pred = p.upravy(4);
     let mut nova = p.upravy(2);
     nova.expozice = 1.5;
-    nova.masky.push(Maska {
-        id: 1,
-        tvar: Tvar::Prechod {
-            stred: [0.5; 2],
-            uhel: 0.,
-            sirka: 0.1,
-        },
-        mekkost: 10.,
-        sila: 90.,
-        obratit: false,
-        jas: None,
-        upravy: Mistni::default(),
-    });
+    nova.masky.push(zkusebni_maska(1));
     Aplikace::uprav_vyber(&mut p, &[2, 4], 2, &nova);
     assert_eq!(p.upravy(2), nova);
     assert_eq!(
@@ -2056,11 +2105,20 @@ fn vzorove_prenos_vychazi_z_puvodni_interpolace() {
 }
 
 #[test]
-fn vzorove_otisk_zahrnuje_retuse_a_detail_bez_zrna_a_geometrie() {
+fn vzorove_otisk_zahrnuje_geometrii_retuse_a_detail_bez_zrna() {
     let mut p = Projekt::novy("test", vec![]);
     p.klice.insert(0, Upravy::default());
     let otisk = Aplikace::otisk(&p);
+    let mut puvodni = std::hash::DefaultHasher::new();
+    let mut d = p.deflicker.clone();
+    d.zapnuto = true;
+    serde_json::to_string(&(&p.klice, &p.geometrie, &d, p.snimky.len()))
+        .unwrap()
+        .hash(&mut puvodni);
+    assert_eq!(otisk, puvodni.finish());
     p.geometrie.ctvrtky = 1;
+    assert_ne!(otisk, Aplikace::otisk(&p));
+    p.geometrie.ctvrtky = 0;
     let u = p.klice.get_mut(&0).unwrap();
     u.detail.zrno = 45.;
     u.detail.velikost_zrna = 73.;
@@ -2074,4 +2132,93 @@ fn vzorove_otisk_zahrnuje_retuse_a_detail_bez_zrna_a_geometrie() {
         polomer: 0.02,
     });
     assert_ne!(otisk, Aplikace::otisk(&p));
+}
+
+#[cfg(test)]
+fn zkusebni_maska(id: u32) -> Maska {
+    Maska {
+        id,
+        tvar: Tvar::Prechod {
+            stred: [0.5; 2],
+            uhel: 0.,
+            sirka: 0.1,
+        },
+        mekkost: 10.,
+        sila: 90.,
+        obratit: false,
+        jas: None,
+        upravy: Mistni::default(),
+    }
+}
+
+#[test]
+fn vzorove_nahrazeni_prenese_i_shodne_hodnoty_a_id_masek() {
+    let mut p = Projekt::novy("test", vec![]);
+    let u = Upravy {
+        masky: vec![zkusebni_maska(42)],
+        ..Default::default()
+    };
+    p.klice.insert(
+        3,
+        Upravy {
+            kontrast: 17.,
+            ..Default::default()
+        },
+    );
+    p.klice.insert(5, u.clone());
+    Aplikace::nahrad_vyber(&mut p, &[3, 5], 5, u.clone());
+    assert_eq!(p.klice[&3], u);
+    assert_eq!(p.klice[&5], u);
+    Aplikace::nahrad_vyber(&mut p, &[], 3, Upravy::default());
+    Aplikace::nahrad_vyber(&mut p, &[3, 5], 3, Upravy::default());
+    assert_eq!(p.klice[&5], Upravy::default());
+}
+
+#[test]
+fn vzorove_slouceni_meni_jen_dotcene_slozky() {
+    let zaklad = Upravy::default();
+    let mut cil = zaklad.clone();
+    cil.detail.zrno = 15.;
+    cil.tonovani.kola[1].jas = 7.;
+    cil.tonovani.vyvazeni = 9.;
+    cil.krivky_rgb.0[2][1] = 0.3;
+    cil.hsl[2][1] = 13.;
+    let zmen = |u: &mut Upravy| {
+        u.detail.textura = 10.;
+        u.tonovani.kola[1].sytost = 45.;
+        u.tonovani.prolnuti = 25.;
+        u.krivky_rgb.0[0][2] = 0.6;
+        u.hsl[2][0] = 12.;
+    };
+    let mut po = zaklad.clone();
+    zmen(&mut po);
+    let sloucene = Aplikace::sluc_upravy(&cil, &zaklad, &po);
+    zmen(&mut cil);
+    assert_eq!(sloucene, cil);
+}
+
+#[test]
+fn vzorove_masky_podle_id_zachovaji_mistni_upravy_a_limit() {
+    let zaklad = Upravy {
+        masky: vec![zkusebni_maska(2), zkusebni_maska(1)],
+        ..Default::default()
+    };
+    let mut po = zaklad.clone();
+    po.masky.remove(0);
+    po.masky[0].sila = 40.;
+    po.masky[0].upravy.stiny = 15.;
+    po.masky.extend([zkusebni_maska(20), zkusebni_maska(21)]);
+    let mut cil = Upravy {
+        masky: (1..=MASEK as u32).map(zkusebni_maska).collect(),
+        ..Default::default()
+    };
+    cil.masky[0].obratit = true;
+    cil.masky[0].upravy.kontrast = 12.;
+    let sloucene = Aplikace::sluc_upravy(&cil, &zaklad, &po);
+    cil.masky.remove(1);
+    cil.masky[0].sila = 40.;
+    cil.masky[0].upravy.stiny = 15.;
+    cil.masky.push(zkusebni_maska(20));
+    assert_eq!(sloucene, cil);
+    assert_eq!(Aplikace::sluc_upravy(&po, &zaklad, &po), po);
 }

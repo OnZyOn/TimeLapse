@@ -7,6 +7,20 @@ use eframe::egui::{self, Ui};
 use jadro::{t, tf};
 use stroj::Uloha;
 
+fn poznamka_k_vzoru(k: usize, vzor: bool) -> Option<&'static str> {
+    match (k, vzor) {
+        (0, _) | (1, true) => Some(t!(
+            "Jediný vzor platí pro všechny fotky.",
+            "One reference applies to all photos."
+        )),
+        (1, false) => Some(t!(
+            "Úpravou vznikne druhá vzorová fotka, ostatní mezi nimi plynule přejdou.",
+            "Editing adds a second reference; photos between them will blend."
+        )),
+        _ => None,
+    }
+}
+
 impl Aplikace {
     pub fn oznacene(&self) -> Vec<usize> {
         self.osa.vyber().range(..self.n()).copied().collect()
@@ -70,14 +84,10 @@ impl Aplikace {
                     ["selected photo", "selected photos"],
                 );
                 odstavec(ui, tf!("Upravujete {fotky}", "Editing {fotky}"));
-                if vyber.len() == 1 && (k == 0 || (k == 1 && vzor)) {
-                    odstavec(
-                        ui,
-                        t!(
-                            "Jediný vzor platí pro všechny fotky.",
-                            "One reference applies to all photos."
-                        ),
-                    );
+                if vyber.len() == 1
+                    && let Some(text) = poznamka_k_vzoru(k, vzor)
+                {
+                    odstavec(ui, text);
                 }
             } else {
                 odstavec(
@@ -217,4 +227,12 @@ impl Aplikace {
             self.deflickeruj();
         }
     }
+}
+
+#[test]
+fn vzorove_poznamka_upozorni_na_druhy_vzor() {
+    assert_eq!(poznamka_k_vzoru(0, false), poznamka_k_vzoru(1, true));
+    let text = poznamka_k_vzoru(1, false).unwrap();
+    assert!(text.contains("druhá") || text.contains("second reference"));
+    assert!(poznamka_k_vzoru(2, false).is_none());
 }
