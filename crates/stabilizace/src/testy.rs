@@ -1,0 +1,268 @@
+use super::*;
+use jadro::{Obraz, stabilizace::*};
+use std::time::{Duration, Instant};
+const Z: Zadani = Zadani {
+    strihy: &[],
+    zkresleni: 0.,
+    zkresleni_auto: true,
+};
+fn sum(x: i32, y: i32) -> f64 {
+    let mut v = (x as u32).wrapping_mul(2342317) ^ (y as u32).wrapping_mul(17771377);
+    v = (v ^ (v >> 16)).wrapping_mul(0x7feb352d);
+    v = (v ^ (v >> 15)).wrapping_mul(0x846ca68b);
+    v as f64 / u32::MAX as f64 - 0.5
+}
+fn textura(x: f64, y: f64) -> f64 {
+    let (i, j) = (x.floor() as i32, y.floor() as i32);
+    let hlad = |v: f64| v * v * (3. - 2. * v);
+    let a = hlad(x - i as f64);
+    let b = hlad(y - j as f64);
+    let radek = |r| sum(i, r) * (1. - a) + sum(i + 1, r) * a;
+    radek(j) * (1. - b) + radek(j + 1) * b
+}
+fn obraz(w: u32, i: usize, p: Poza, g: f64, z: f32, mraky: bool) -> Obraz {
+    let mat = p.matice(g);
+    let k = koeficient(z);
+    let ev = 2f64.powf(2. * (i as f64 * 1.72).sin());
+    let r = w as f64 * 0.625;
+    Obraz::z_funkce(w, w * 3 / 4, |x, y| {
+        let [mut a, b] = zobraz(
+            &mat,
+            narovnej([(x as f64 + 0.5) / r - 0.8, (y as f64 + 0.5) / r - 0.6], k),
+        );
+        if mraky && b < -0.18 {
+            a += 0.012 * i as f64
+        }
+        let jas = 0.5
+            + 0.38 * textura(a * 65., b * 65.)
+            + 0.31 * textura(a * 31., b * 31.)
+            + 0.23 * textura(a * 132., b * 132.);
+        [(ev * jas + 0.008 * sum(x as i32 + i as i32 * 113, y as i32)) as f32; 3]
+    })
+}
+fn trepani(i: usize) -> Poza {
+    let t = i as f64;
+    Poza::ze_slozek([
+        0.064 * (t * 1.44).sin(),
+        0.048 * (t * 2.17).sin(),
+        3f64.to_radians() * (t * 2.7).sin(),
+        0.02 * (t * 0.76).sin(),
+    ])
+}
+fn pokus(
+    n: usize,
+    g: f64,
+    z: f32,
+    mraky: bool,
+    f: impl Fn(usize) -> Poza,
+) -> (MereniPohybu, f64, f64) {
+    let mut cas = Duration::ZERO;
+    let s: Vec<_> = (0..n)
+        .map(|i| {
+            let o = obraz(640, i, f(i), g, z, mraky);
+            let t = Instant::now();
+            let r = rysy(&o);
+            cas += t.elapsed();
+            Some(r)
+        })
+        .collect();
+    let t = Instant::now();
+    let m = zmer(&s, Z, || Ok(()), |_, _| {}).unwrap();
+    let doba = t.elapsed();
+    let mut chyby = Vec::new();
+    for (i, p) in m.pozy.iter().enumerate() {
+        let mat = krat(&inverze(&f(i).matice(g)), &p.matice(m.perspektiva));
+        for x in [-0.65, 0., 0.65] {
+            for y in [-0.48, 0., 0.48] {
+                let [a, b] = zobraz(&mat, [x, y]);
+                chyby.push(400. * (a - x).hypot(b - y))
+            }
+        }
+    }
+    let rms = (chyby.iter().map(|x| x * x).sum::<f64>() / chyby.len() as f64).sqrt();
+    let max = chyby.into_iter().fold(0., f64::max);
+    eprintln!(
+        "n={n} g={} z={} RMS={rms:.4} max={max:.4} odhad={} rysy={:?} zmer={doba:?}",
+        m.perspektiva,
+        m.zkresleni,
+        m.pozy.iter().filter(|p| p.odhad).count(),
+        cas / n as u32
+    );
+    (m, rms, max)
+}
+#[test]
+fn chveni() {
+    assert!(pokus(18, 0., 0., false, trepani).1 < 0.7)
+}
+#[test]
+fn viseni() {
+    assert!(pokus(200, 0., 0., false, trepani).2 < 1.5)
+}
+#[test]
+fn perspektiva() {
+    let (m, r, _) = pokus(22, 0.8, 0., false, |i| {
+        let mut p = trepani(i);
+        p.meritko = 0.;
+        p
+    });
+    assert!((m.perspektiva - 0.8).abs() < 0.15 && r < 1.)
+}
+#[test]
+fn soudek() {
+    let (m, _, _) = pokus(22, 0., 40., false, trepani);
+    assert!((m.zkresleni - 40.).abs() <= 10.)
+}
+#[test]
+fn mraky() {
+    assert!(pokus(30, 0., 0., true, trepani).1 < 0.7)
+}
+#[test]
+fn otocka() {
+    let (m, r, _) = pokus(61, 0., 0., false, |i| {
+        Poza::ze_slozek([0., 0., i as f64 * std::f64::consts::TAU / 60., 0.])
+    });
+    assert!(r < 1. && m.pozy.windows(2).all(|p| p[1].natoceni > p[0].natoceni))
+}
+#[test]
+fn mezery() {
+    let a = Some(rysy(&obraz(640, 0, Poza::default(), 0., 0., false)));
+    let b = Some(rysy(&obraz(640, 1, trepani(1), 0., 0., false)));
+    let c = Some(rysy(&Obraz::z_funkce(640, 480, |_, _| [0.; 3])));
+    let s = [a.clone(), None, b.clone(), a, c, b];
+    let m = zmer(&s, Zadani { strihy: &[3], ..Z }, || Ok(()), |_, _| {}).unwrap();
+    for p in m.pozy.chunks(3) {
+        assert!(p[1].odhad && p[0] == Poza::default() && p[1].x == p[2].x * 0.5)
+    }
+}
+#[test]
+fn jen_sum() {
+    let s: Vec<_> = (0..5)
+        .map(|i| {
+            Some(rysy(&Obraz::z_funkce(640, 480, |x, y| {
+                [(0.5 + sum(x as i32 + 1100 * i, y as i32)) as f32; 3]
+            })))
+        })
+        .collect();
+    assert!(zmer(&s, Z, || Ok(()), |_, _| {}).is_err())
+}
+#[test]
+fn rychlost() {
+    let o = obraz(1024, 0, Poza::default(), 0., 0., false);
+    let t = Instant::now();
+    for _ in 0..10 {
+        assert!(rysy(&o).body.len() > 800)
+    }
+    eprintln!("1024 {:?}", t.elapsed() / 10);
+}
+
+#[test]
+fn dlouhe_otaceni_kamery() {
+    let g = 0.8;
+    let n = 141;
+    let krok = std::f64::consts::TAU / (n - 1) as f64;
+    let s: Vec<_> = (0..n)
+        .map(|i| {
+            let o = Obraz::z_funkce(640, 480, |x, y| {
+                let u = ((x as f64 + 0.5) / 400. - 0.8) * g;
+                let v = ((y as f64 + 0.5) / 400. - 0.6) * g;
+                let a = (u.atan() + i as f64 * krok + std::f64::consts::PI)
+                    .rem_euclid(std::f64::consts::TAU);
+                let b = v / (1. + u * u).sqrt();
+                let jas = 0.5 + 0.54 * textura(a * 85., b * 85.) + 0.35 * textura(a * 41., b * 41.);
+                [jas as f32; 3]
+            });
+            Some(rysy(&o))
+        })
+        .collect();
+    let m = zmer(&s, Z, || Ok(()), |_, _| {}).unwrap();
+    let max = m
+        .pozy
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.x * m.perspektiva - i as f64 * krok).abs())
+        .fold(0., f64::max);
+    eprintln!(
+        "g={} z={} max úhel={max} odhad={}",
+        m.perspektiva,
+        m.zkresleni,
+        m.pozy.iter().filter(|p| p.odhad).count()
+    );
+    assert!((m.perspektiva - g).abs() < 0.1 && max < 0.03);
+}
+
+#[test]
+fn ruzne_rozmery() {
+    let s: Vec<_> = [640, 448, 640, 896, 640]
+        .into_iter()
+        .enumerate()
+        .map(|(i, w)| Some(rysy(&obraz(w, i, trepani(i), 0., 0., false))))
+        .collect();
+    let m = zmer(&s, Z, || Ok(()), |_, _| {}).unwrap();
+    for (i, p) in m.pozy.iter().enumerate() {
+        assert!(!p.odhad && (p.x - trepani(i).x).abs() < 0.002, "{i} {p:?}")
+    }
+}
+
+#[test]
+fn opakovatelnost_a_prubeh() {
+    let s: Vec<_> = (0..7)
+        .map(|i| Some(rysy(&obraz(640, i, trepani(i), 0., 30., false))))
+        .collect();
+    let z = Zadani {
+        zkresleni: 30.,
+        zkresleni_auto: false,
+        ..Z
+    };
+    let spust = |vlakna| {
+        let prubeh = std::sync::Mutex::new(Vec::new());
+        let m = rayon::ThreadPoolBuilder::new()
+            .num_threads(vlakna)
+            .build()
+            .unwrap()
+            .install(|| {
+                zmer(&s, z, || Ok(()), |i, n| prubeh.lock().unwrap().push((i, n))).unwrap()
+            });
+        let kroky = prubeh.into_inner().unwrap();
+        let n = kroky.len() - 1;
+        assert!(kroky.iter().copied().eq((0..=n).map(|i| (i, n))));
+        assert_eq!(m.zkresleni, 30.);
+        m
+    };
+    assert_eq!(spust(1), spust(3));
+    let zrusit = std::sync::atomic::AtomicBool::new(false);
+    let vysledek = zmer(
+        &s,
+        z,
+        || {
+            if zrusit.load(std::sync::atomic::Ordering::Relaxed) {
+                Err(jadro::Chyba::Zruseno)
+            } else {
+                Ok(())
+            }
+        },
+        |i, _| zrusit.store(i > 0, std::sync::atomic::Ordering::Relaxed),
+    );
+    assert!(matches!(vysledek, Err(jadro::Chyba::Zruseno)));
+}
+
+#[test]
+fn malo_pohybu_a_malo_snimku() {
+    let a = Some(rysy(&obraz(640, 0, Poza::default(), 0., 0., false)));
+    let b = Some(rysy(&obraz(
+        640,
+        1,
+        Poza::ze_slozek([0.002, 0., 0., 0.]),
+        0.,
+        0.,
+        false,
+    )));
+    let s = [a, b, None, None, None];
+    let z = Zadani {
+        zkresleni: 15.,
+        ..Z
+    };
+    let m = zmer(&s[..4], z, || Ok(()), |_, _| {}).unwrap();
+    assert_eq!(m.zkresleni, 15.);
+    assert!(m.pozy[2..].iter().all(|p| p.odhad));
+    assert!(zmer(&s, z, || Ok(()), |_, _| {}).is_err());
+}
