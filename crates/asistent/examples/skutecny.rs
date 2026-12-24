@@ -1,12 +1,12 @@
-//! Ruční zkouška skutečných služeb: skutecny <claude|chatgpt> <zadání> [náhled.jpg]. Spotřebuje část předplatného.
+//! Ruční zkouška skutečných služeb: skutecny <claude|chatgpt|lokalni> <zadání> [náhled.jpg]. Spotřebuje část předplatného.
 use asistent::*;
 use std::sync::atomic::AtomicBool;
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    let s = if a[1] == "claude" {
-        Sluzba::Claude
-    } else {
-        Sluzba::ChatGpt
+    let s = match a[1].as_str() {
+        "claude" => Sluzba::Claude,
+        "lokalni" => Sluzba::Lokalni,
+        _ => Sluzba::ChatGpt,
     };
     println!(
         "{:?} {:?}",
@@ -46,6 +46,8 @@ fn main() {
         upravy: Default::default(),
         deflicker: Default::default(),
         export: Default::default(),
+        klice: vec![],
+        upravy_oznacenych: vec![],
     };
     let nahledy = a
         .get(3)
