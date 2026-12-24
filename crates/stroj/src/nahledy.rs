@@ -244,9 +244,22 @@ fn zmena_mereni(a: &Projekt, b: &Projekt) -> bool {
         })
 }
 
+fn plan(p: &Projekt, stara: Option<&Verze>) -> Option<Arc<jadro::Plan>> {
+    if let Some(v) = stara
+        && v.p.stabilizace == p.stabilizace
+        && v.p.geometrie == p.geometrie
+        && v.p.deflicker.strihy == p.deflicker.strihy
+        && v.p.snimky == p.snimky
+    {
+        return v.plan.clone();
+    }
+    p.plan_stabilizace().map(Arc::new)
+}
+
 impl Stroj {
     pub(super) fn zmena(&self, p: &Projekt) {
-        let stara = self.verze().filter(|v| {
+        let stara = self.verze();
+        let stejna = stara.as_ref().filter(|v| {
             v.p.raw == p.raw
                 && v.p.snimky.len() == p.snimky.len()
                 && v.p.snimky.iter().zip(&p.snimky).all(|(a, b)| {
@@ -255,7 +268,6 @@ impl Stroj {
                         && a.jen_reference == b.jen_reference
                 })
         });
-        let stejna = stara.as_ref();
         if stejna.is_some_and(|v| v.p.as_ref() == p) {
             return;
         }
@@ -283,9 +295,11 @@ impl Stroj {
                 mereni: AtomicU64::new(0),
             })
         };
+        let plan = plan(p, stara.as_ref());
         let merit = stejna.is_none_or(|v| {
             zmena_mereni(&v.p, p)
                 || v.p.geometrie != p.geometrie
+                || v.plan != plan
                 || v.p.deflicker != p.deflicker
                 || v.p
                     .snimky
@@ -295,6 +309,7 @@ impl Stroj {
         });
         let v = Verze {
             data,
+            plan,
             p: Arc::new(p.clone()),
             rev: stejna.map_or(1, |v| v.rev + 1),
         };
@@ -302,6 +317,9 @@ impl Stroj {
             let mut stav = zam(&self.0.stav);
             if merit {
                 stav.zrus_deflicker();
+            }
+            if stejna.is_some() {
+                stav.zrus_stabilizaci(p);
             }
             stav.v = Some(v.clone());
             merit.then(|| v.data.mereni.fetch_add(1, Relaxed) + 1)
@@ -615,6 +633,7 @@ impl Verze {
     fn param_pro(&self, s: &Stroj, i: usize, r: Rezim, max: Option<u32>, dopln: bool) -> Parametry {
         let mut q = Parametry {
             geometrie: self.p.geometrie.clone(),
+            zobrazeni: self.plan.as_ref().map(|plan| plan.zobrazeni[i]),
             raw: je_raw(&self.p.snimky[i].hlavni().cesta),
             max_strana: max,
             ..Default::default()
@@ -713,7 +732,8 @@ impl Verze {
                 };
                 let pomer =
                     ((pravy - l) * x as f32).max((b - t) * y as f32) / w.max(h).max(1) as f32;
-                let cil = ((max as f32 / pomer).ceil() as u32).min(w.max(h));
+                let priblizeni = self.plan.as_ref().map_or(1., |p| p.priblizeni);
+                let cil = ((max as f32 * priblizeni / pomer).ceil() as u32).min(w.max(h));
                 let z = if ostry && cil > 1024 {
                     let ulozeny = {
                         let mut a = zam(ram);
@@ -918,5 +938,81 @@ fn pamet_nahledu() {
         assert_eq!(limit(n, false), (n as usize / 16).min(1_500_000_000));
         assert_eq!(kopie(n, false), gpu);
         assert_eq!(limit(n, true), 200_000_000);
+    }
+}
+
+#[test]
+fn dron_plan_a_zruseni_mereni() {
+    let f = Fotka {
+        cesta: "dron.jpg".into(),
+        meta: jadro::Metadata {
+            sirka: 1024,
+            vyska: 768,
+            ..Default::default()
+        },
+    };
+    let mut p = Projekt::novy("Test", jadro::seskup(vec![f; 3], 1).0);
+    p.stabilizace = Some(jadro::Stabilizace {
+        mereni: Some(jadro::MereniPohybu {
+            pozy: vec![jadro::Poza::default(); 3],
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let v = Verze {
+        p: Arc::new(p.clone()),
+        plan: plan(&p, None),
+        rev: 1,
+        data: Arc::new(Data {
+            ram: Mutex::new(Ram::default()),
+            zamky: vec![],
+            priorita: Priorita::default(),
+            mereni: AtomicU64::new(0),
+        }),
+    };
+    let puvodni = v.plan.as_ref().unwrap();
+    p.klice.insert(0, Upravy::default());
+    assert!(Arc::ptr_eq(puvodni, &plan(&p, Some(&v)).unwrap()));
+    p.geometrie.orez = [0.1, 0.1, 0.9, 0.9];
+    assert!(!Arc::ptr_eq(puvodni, &plan(&p, Some(&v)).unwrap()));
+    p.stabilizace.as_mut().unwrap().zapnuto = false;
+    assert!(plan(&p, Some(&v)).is_none());
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut stav = Stav {
+        v: Some(v),
+        udalosti: vec![Udalost::Stabilizace(jadro::MereniPohybu::default())],
+        ..Default::default()
+    };
+    stav.bezi.insert(
+        Uloha::Stabilizace,
+        (
+            stop.clone(),
+            Prubeh {
+                uloha: Uloha::Stabilizace,
+                hotovo: 0,
+                celkem: 3,
+                popis: String::new(),
+                zacatek: Instant::now(),
+            },
+        ),
+    );
+    stav.zrus_stabilizaci(&p);
+    assert!(!stop.load(Relaxed));
+    for uprav in [
+        (|p: &mut Projekt| p.snimky[0].fotky[0].cesta = "jiny.jpg".into()) as fn(&mut Projekt),
+        |p| p.snimky[0].vynechan = true,
+        |p| p.deflicker.strihy.push(1),
+    ] {
+        let mut novy = p.clone();
+        uprav(&mut novy);
+        stop.store(false, Relaxed);
+        stav.udalosti = vec![Udalost::Stabilizace(jadro::MereniPohybu::default())];
+        stav.zrus_stabilizaci(&novy);
+        assert!(stop.load(Relaxed));
+        assert!(matches!(
+            stav.udalosti.as_slice(),
+            [Udalost::Zruseno(Uloha::Stabilizace)]
+        ));
     }
 }
