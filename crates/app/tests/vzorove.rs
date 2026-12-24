@@ -1,0 +1,129 @@
+mod spolecne;
+
+use eframe::egui::{Event, Key, Modifiers, PointerButton, pos2, vec2};
+use egui_kittest::kittest::Queryable;
+use jadro::Upravy;
+use spolecne::*;
+use timelapse::aplikace::Krok;
+
+fn pas(h: &mut H, i: usize, modifiers: Modifiers) {
+    let r = h.state().osa.plocha.unwrap();
+    let bod = pos2(
+        r.left() + r.width() * (i as f32 + 0.5) / h.state().n() as f32,
+        r.bottom() - 12.,
+    );
+    h.event(Event::ModifiersChanged(modifiers));
+    h.event(Event::PointerMoved(bod));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos: bod,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers,
+        });
+        h.run_steps(1);
+    }
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(2);
+}
+
+#[test]
+fn pas_vybere_jednotlive_fotky_i_rozsah_a_preda_je_ai() {
+    let _cip = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = s_projektem(d.path(), VELKE, 1., 10);
+    klavesa(&mut h, Modifiers::COMMAND, Key::A);
+    assert!(h.state().oznacene().is_empty());
+    pas(&mut h, 7, Modifiers::COMMAND);
+    assert_eq!(h.state().oznacene(), [7]);
+    pas(&mut h, 2, Modifiers::COMMAND);
+    assert_eq!(h.state().vzorove_pro_ai(), [2, 7]);
+    pas(&mut h, 7, Modifiers::COMMAND);
+    assert_eq!(h.state().oznacene(), [2]);
+    pas(&mut h, 5, Modifiers::SHIFT);
+    assert_eq!(h.state().oznacene(), [5, 6, 7]);
+    pas(&mut h, 1, Modifiers::NONE);
+    assert_eq!(h.state().pohled.snimek, 1);
+    assert!(h.state().vzorove_pro_ai().is_empty());
+}
+
+#[test]
+fn oznaceni_zachova_vzhled_a_tah_upravi_jen_vybrane_klice() {
+    let _cip = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = s_projektem(d.path(), VELKE, 1., 10);
+    let u = Upravy {
+        kontrast: 18.,
+        ..Default::default()
+    };
+    h.state_mut().pouzij_vzhled(u.clone());
+    pas(&mut h, 3, Modifiers::COMMAND);
+    pas(&mut h, 8, Modifiers::COMMAND);
+    klepni(&mut h, "Označit jako vzorové");
+    assert_eq!(p(&h).klice.len(), 3);
+    for i in 0..10 {
+        let upravy = p(&h).upravy(i);
+        assert!((upravy.kontrast - u.kontrast).abs() < 0.001);
+        assert_eq!(upravy.expozice, u.expozice);
+    }
+    let r = h.get_by_label("Expozice").rect();
+    tahni(&mut h, r.center(), r.center() + vec2(35., 0.));
+    assert!(p(&h).klice[&3].expozice > 0.);
+    assert_eq!(p(&h).klice[&3], p(&h).klice[&8]);
+    assert_eq!(p(&h).klice[&0], u);
+    klavesa(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(p(&h).klice.len(), 3);
+    assert!(p(&h).klice.values().all(|v| *v == u));
+    klavesa(&mut h, Modifiers::NONE, Key::Escape);
+    assert_eq!(h.state().vzorove_pro_ai(), [8]);
+    pas(&mut h, 6, Modifiers::NONE);
+    assert!(h.state().vzorove_pro_ai().is_empty());
+}
+
+#[test]
+fn vlozeni_na_jednu_oznacenou_vytvori_dalsi_klic() {
+    let _cip = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = s_projektem(d.path(), VELKE, 1., 10);
+    h.state_mut().pouzij_vzhled(Upravy::default());
+    pas(&mut h, 4, Modifiers::COMMAND);
+    let u = Upravy {
+        expozice: 1.,
+        ..Default::default()
+    };
+    h.state_mut()
+        .vloz_upravy(Some(&serde_json::to_string(&u).unwrap()));
+    assert_eq!(p(&h).klice[&4], u);
+    assert_eq!(p(&h).klice[&0], Upravy::default());
+    h.run_steps(2);
+    klepni(&mut h, "Upravit pomocí AI");
+    assert!(h.state().pohled.asistent);
+    assert_eq!(h.state().pohled.krok, Krok::Upravy);
+}
+
+#[test]
+fn dopocet_zustane_v_upravach_a_zapnuti_lze_vratit_s_korekcemi() {
+    let _cip = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = s_projektem(d.path(), VELKE, 1., 5);
+    h.state_mut().uprav(|p| {
+        p.deflicker.zapnuto = false;
+        p.klice.insert(0, Upravy::default());
+    });
+    h.run_steps(3);
+    klepni(&mut h, "Dopočítat zbytek");
+    for _ in 0..40 {
+        if h.state().deflicker_plati() == Some(true) {
+            break;
+        }
+        cekej(&mut h);
+    }
+    assert_eq!(h.state().pohled.krok, Krok::Upravy);
+    assert_eq!(h.state().deflicker_plati(), Some(true));
+    assert!(p(&h).deflicker.zapnuto);
+    h.state_mut().zpet(false);
+    assert!(!p(&h).deflicker.zapnuto);
+    assert!(p(&h).korekce.is_empty());
+    assert_eq!(p(&h).klice.len(), 1);
+}

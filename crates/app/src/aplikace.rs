@@ -374,7 +374,13 @@ impl Aplikace {
         let mut h = std::hash::DefaultHasher::new();
         let mut d = p.deflicker.clone();
         d.zapnuto = true;
-        serde_json::to_string(&(&p.klice, &p.geometrie, &d, p.snimky.len()))
+        let mut klice = p.klice.clone();
+        let vychozi = Detail::default();
+        for u in klice.values_mut() {
+            u.detail.zrno = vychozi.zrno;
+            u.detail.velikost_zrna = vychozi.velikost_zrna;
+        }
+        serde_json::to_string(&(&klice, &p.skvrny, &d, p.snimky.len()))
             .unwrap_or_default()
             .hash(&mut h);
         for s in &p.snimky {
@@ -1070,7 +1076,9 @@ impl Aplikace {
     /// Který klíč se úpravou na současném snímku změní.
     pub fn cilovy_klic(&self) -> usize {
         match self.projekt() {
-            Some(p) if p.klice.len() > 1 => self.pohled.snimek,
+            Some(p) if p.klice.len() > 1 || self.osa.vyber().contains(&self.pohled.snimek) => {
+                self.pohled.snimek
+            }
             Some(p) => p.klice.keys().next().copied().unwrap_or(0),
             None => 0,
         }
@@ -1079,9 +1087,25 @@ impl Aplikace {
         self.sleduj_vyber_uprav();
         u.omez();
         let k = self.cilovy_klic();
+        let vyber = self.oznacene();
+        let i = self.pohled.snimek;
         self.uprav(|p| {
-            p.klice.insert(k, u);
+            if vyber.len() >= 2 && vyber.contains(&i) {
+                Self::uprav_vyber(p, &vyber, k, &u);
+            } else {
+                p.klice.insert(k, u);
+            }
         });
+    }
+
+    fn uprav_vyber(p: &mut Projekt, vyber: &[usize], i: usize, u: &Upravy) {
+        let pred = p.upravy(i);
+        // Všechny výchozí hodnoty musí pocházet ze stejné interpolace.
+        let zmeny: Vec<_> = vyber
+            .iter()
+            .map(|&j| (j, Self::sluc_upravy(&p.upravy(j), &pred, u)))
+            .collect();
+        p.klice.extend(zmeny);
     }
     /// Přenese celé hodnoty parametrů, které se od základu liší.
     pub fn sluc_upravy(cil: &Upravy, zaklad: &Upravy, aktualni: &Upravy) -> Upravy {
@@ -1276,6 +1300,9 @@ impl Aplikace {
         }
         if self.otevreny.is_none() {
             return;
+        }
+        if self.pohled.tabulka && zkratka(P, Key::A) {
+            self.osa.vyber_vse(self.n(), self.pohled.snimek);
         }
         if zkratka(PS, Key::S) {
             self.uloz(true);
@@ -1985,4 +2012,66 @@ fn pouziti_beze_zmen_neprepise_klice() {
         }
     );
     assert!(Aplikace::zmeny_klicu(&p, &aktualni, &aktualni).is_none());
+}
+
+#[test]
+fn vzorove_prenos_vychazi_z_puvodni_interpolace() {
+    let mut p = Projekt::novy("test", vec![]);
+    for (i, kontrast) in [(0, 0.), (6, 30.), (10, 10.)] {
+        p.klice.insert(
+            i,
+            Upravy {
+                kontrast,
+                ..Default::default()
+            },
+        );
+    }
+    let pred = p.upravy(4);
+    let mut nova = p.upravy(2);
+    nova.expozice = 1.5;
+    nova.masky.push(Maska {
+        id: 1,
+        tvar: Tvar::Prechod {
+            stred: [0.5; 2],
+            uhel: 0.,
+            sirka: 0.1,
+        },
+        mekkost: 10.,
+        sila: 90.,
+        obratit: false,
+        jas: None,
+        upravy: Mistni::default(),
+    });
+    Aplikace::uprav_vyber(&mut p, &[2, 4], 2, &nova);
+    assert_eq!(p.upravy(2), nova);
+    assert_eq!(
+        p.upravy(4),
+        Upravy {
+            expozice: 1.5,
+            masky: nova.masky,
+            ..pred
+        }
+    );
+    assert_eq!(p.upravy(6).expozice, 0.);
+}
+
+#[test]
+fn vzorove_otisk_zahrnuje_retuse_a_detail_bez_zrna_a_geometrie() {
+    let mut p = Projekt::novy("test", vec![]);
+    p.klice.insert(0, Upravy::default());
+    let otisk = Aplikace::otisk(&p);
+    p.geometrie.ctvrtky = 1;
+    let u = p.klice.get_mut(&0).unwrap();
+    u.detail.zrno = 45.;
+    u.detail.velikost_zrna = 73.;
+    assert_eq!(otisk, Aplikace::otisk(&p));
+    p.klice.get_mut(&0).unwrap().detail.textura = 12.;
+    assert_ne!(otisk, Aplikace::otisk(&p));
+    p.klice.insert(0, Upravy::default());
+    p.skvrny.push(Skvrna {
+        cil: [0.2; 2],
+        zdroj: [0.3; 2],
+        polomer: 0.02,
+    });
+    assert_ne!(otisk, Aplikace::otisk(&p));
 }

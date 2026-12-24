@@ -8,7 +8,7 @@ use eframe::egui::{
     WidgetInfo, accesskit::Role, pos2, vec2,
 };
 use jadro::{Projekt, Upravy};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 use stroj::{Krivky, Maly, StavSnimku};
@@ -34,19 +34,37 @@ pub struct Osa {
     tah: Option<(usize, usize, BTreeMap<usize, Upravy>)>,
     k_radku: Option<usize>,
     kotva: Option<usize>,
-    vyber: Option<Range<usize>>,
+    vyber: BTreeSet<usize>,
     /// Vodorovná osa na obrazovce, pro testy.
     pub plocha: Option<Rect>,
     pub radek_klicu: Option<Rect>,
 }
 impl Osa {
-    /// Snímky vybrané v tabulce.
-    pub fn vyber(&self) -> Option<&Range<usize>> {
-        self.vyber.as_ref()
+    pub fn vyber(&self) -> &BTreeSet<usize> {
+        &self.vyber
     }
     pub fn zrus_vyber(&mut self) {
-        self.vyber = None;
+        self.vyber.clear();
         self.kotva = None;
+    }
+    pub(crate) fn vyber_vse(&mut self, n: usize, aktualni: usize) {
+        self.vyber = (0..n).collect();
+        self.kotva = Some(aktualni);
+    }
+    fn klepni(&mut self, i: usize, aktualni: usize, m: egui::Modifiers) -> usize {
+        if m.shift {
+            let k = *self.kotva.get_or_insert(aktualni);
+            self.vyber = (i.min(k)..=i.max(k)).collect();
+        } else {
+            self.kotva = Some(i);
+            if !m.command {
+                self.vyber.clear();
+            } else if !self.vyber.insert(i) {
+                self.vyber.remove(&i);
+                return self.vyber.last().copied().unwrap_or(i);
+            }
+        }
+        i
     }
     pub fn zapomen(&mut self, _rs: Option<&eframe::egui_wgpu::RenderState>) {
         *self = Self::default();
@@ -154,19 +172,38 @@ pub fn lze_nastavit_vynechani(p: &Projekt, rozsah: &Range<usize>, vynechat: bool
     })
 }
 
+enum AkceSnimku {
+    Rozsah(Range<usize>, bool),
+    Vyber(bool),
+    Vzor(usize),
+    Zrusit,
+    ZrusitVzor(usize),
+}
+
+fn lze_zmenit_vyber(p: &Projekt, vyber: &BTreeSet<usize>, vynechat: bool) -> bool {
+    vyber
+        .iter()
+        .any(|&i| p.snimky.get(i).is_some_and(|s| s.vynechan != vynechat))
+        && (!vynechat
+            || p.snimky
+                .iter()
+                .enumerate()
+                .any(|(i, s)| !s.vynechan && !vyber.contains(&i)))
+}
+
 fn nabidka_snimku(
     ui: &mut Ui,
     p: &Projekt,
     i: usize,
-    vyber: Option<&Range<usize>>,
-) -> Option<(Range<usize>, bool)> {
+    vyber: &BTreeSet<usize>,
+) -> Option<AkceSnimku> {
     ui.set_width(220.);
     let n = p.snimky.len();
     let mut akce = None;
     let mut radek = |popis, rozsah: Range<usize>, vynechat: bool| {
         let lze = lze_nastavit_vynechani(p, &rozsah, vynechat);
         if ui.add_enabled_ui(lze, |ui| polozka(ui, popis)).inner && lze {
-            akce = Some((rozsah, vynechat));
+            akce = Some(AkceSnimku::Rozsah(rozsah, vynechat));
             ui.close();
         }
     };
@@ -182,18 +219,6 @@ fn nabidka_snimku(
     );
     radek(jadro::t!("Začátek zde", "Start here"), 0..i, true);
     radek(jadro::t!("Konec zde", "End here"), i + 1..n, true);
-    if let Some(vyber) = vyber {
-        radek(
-            jadro::t!("Vynechat vybrané", "Skip selected"),
-            vyber.clone(),
-            true,
-        );
-        radek(
-            jadro::t!("Vrátit vybrané", "Restore selected"),
-            vyber.clone(),
-            false,
-        );
-    }
     if p.snimky.iter().any(|s| s.vynechan) {
         radek(
             jadro::t!("Vrátit všechny snímky", "Restore all frames"),
@@ -201,10 +226,61 @@ fn nabidka_snimku(
             false,
         );
     }
+    if !vyber.is_empty() {
+        for (popis, vynechat) in [
+            (jadro::t!("Vynechat vybrané", "Skip selected"), true),
+            (jadro::t!("Vrátit vybrané", "Restore selected"), false),
+        ] {
+            let lze = lze_zmenit_vyber(p, vyber, vynechat);
+            if ui.add_enabled_ui(lze, |ui| polozka(ui, popis)).inner && lze {
+                akce = Some(AkceSnimku::Vyber(vynechat));
+                ui.close();
+            }
+        }
+    }
+    if !p.klice.contains_key(&i)
+        && polozka(ui, jadro::t!("Označit jako vzorovou", "Mark as reference"))
+    {
+        akce = Some(AkceSnimku::Vzor(i));
+        ui.close();
+    }
+    if p.klice.contains_key(&i)
+        && polozka(ui, jadro::t!("Odebrat vzorovou fotku", "Remove reference"))
+    {
+        akce = Some(AkceSnimku::ZrusitVzor(i));
+        ui.close();
+    }
+    if !vyber.is_empty() && polozka(ui, jadro::t!("Zrušit označení", "Unmark")) {
+        akce = Some(AkceSnimku::Zrusit);
+        ui.close();
+    }
     akce
 }
 
 impl Aplikace {
+    fn proved_akci_snimku(&mut self, akce: AkceSnimku) {
+        match akce {
+            AkceSnimku::Rozsah(r, v) => self.nastav_vynechani(r, v),
+            AkceSnimku::Vyber(v) => {
+                if self
+                    .projekt()
+                    .is_some_and(|p| lze_zmenit_vyber(p, &self.osa.vyber, v))
+                {
+                    let vyber = self.oznacene();
+                    self.uprav(|p| {
+                        for i in vyber {
+                            p.snimky[i].vynechan = v;
+                        }
+                    });
+                }
+            }
+            AkceSnimku::Vzor(i) => self.oznac_vzorove(&[i]),
+            AkceSnimku::Zrusit => self.osa.zrus_vyber(),
+            AkceSnimku::ZrusitVzor(i) => self.uprav(|p| {
+                p.klice.remove(&i);
+            }),
+        }
+    }
     pub fn nastav_vynechani(&mut self, rozsah: Range<usize>, vynechat: bool) {
         if let Some(p) = self.projekt()
             && lze_nastavit_vynechani(p, &rozsah, vynechat)
@@ -280,10 +356,20 @@ impl Aplikace {
                 Sense::click_and_drag(),
             );
             if (o.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down())
-                || o.dragged_by(egui::PointerButton::Primary))
+                || o.dragged_by(egui::PointerButton::Primary)
+                || (o.clicked() && ui.input(|v| v.pointer.primary_pressed())))
                 && let Some(b) = o.interact_pointer_pos()
             {
                 let i = m.snimek(b.x, n);
+                let (modifikatory, stisk) =
+                    ui.input(|v| (v.modifiers, v.pointer.primary_pressed()));
+                let i = if k == 0 {
+                    i
+                } else if stisk || !(modifikatory.shift || modifikatory.command) {
+                    self.osa.klepni(i, self.pohled.snimek, modifikatory)
+                } else {
+                    self.pohled.snimek
+                };
                 if i != self.pohled.snimek || self.pohled.hraje.is_some() {
                     self.jdi(i);
                 }
@@ -308,15 +394,23 @@ impl Aplikace {
                     if let Some(i) = i.filter(|&i| i < n)
                         && let Some(p) = self.projekt()
                     {
-                        akce = nabidka_snimku(ui, p, i, None);
+                        akce = nabidka_snimku(ui, p, i, &self.osa.vyber);
                     }
                 });
-                if let Some((rozsah, vynechat)) = akce {
-                    self.nastav_vynechani(rozsah, vynechat);
+                if let Some(akce) = akce {
+                    self.proved_akci_snimku(akce);
                 }
             }
         }
         self.pas_ui(ui, r_pas, &m, n);
+        let malir = ui.painter().with_clip_rect(r_pas);
+        for &i in self.osa.vyber.range(m.rozsah(n)) {
+            let pruh = Rect::from_center_size(
+                pos2(m.stred(i), r_pas.bottom() - 2.),
+                vec2(m.ppf().max(4.), 4.),
+            );
+            malir.rect_filled(pruh, 0., MODRA_SVETLA);
+        }
         self.klice_ui(ui, r_klice, &m, n);
 
         // Ukazatel současného snímku přes všechny řádky.
@@ -1114,13 +1208,20 @@ impl Aplikace {
                         ui.allocate_exact_size(vec2(ui.available_width(), H), Sense::click());
                     let q = ui.painter();
                     let ted = i == self.pohled.snimek;
-                    let vybran = self.osa.vyber.as_ref().is_some_and(|v| v.contains(&i));
+                    let vybran = self.osa.vyber.contains(&i);
                     if ted {
                         q.rect_filled(c, 0., Color32::from_rgb(35, 62, 98));
                     } else if vybran {
                         q.rect_filled(c, 0., Color32::from_rgb(30, 48, 73));
                     } else if o.hovered() {
                         q.rect_filled(c, 0., PRVEK.gamma_multiply(0.6));
+                    }
+                    if vybran {
+                        q.rect_filled(
+                            Rect::from_min_size(c.min, vec2(4., c.height())),
+                            0.,
+                            MODRA_SVETLA,
+                        );
                     }
                     let s = &p.snimky[i];
                     let f = s.hlavni();
@@ -1193,7 +1294,7 @@ impl Aplikace {
                         WidgetInfo::selected(
                             Role::Row,
                             true,
-                            ted || vybran,
+                            vybran,
                             jadro::tf!(
                                 "Snímek {cislo_}, {nazev}, {stav}",
                                 "Frame {cislo_}, {nazev}, {stav}"
@@ -1204,23 +1305,19 @@ impl Aplikace {
                         jdi = Some(i);
                     }
                     o.context_menu(|ui| {
-                        vynechej = nabidka_snimku(ui, p, i, self.osa.vyber.as_ref());
+                        vynechej = nabidka_snimku(ui, p, i, &self.osa.vyber);
                     });
                 }
             });
         if let Some(i) = jdi {
-            if ui.input(|v| v.modifiers.shift) {
-                let kotva = *self.osa.kotva.get_or_insert(self.pohled.snimek);
-                self.osa.vyber = Some(i.min(kotva)..i.max(kotva) + 1);
-            } else {
-                self.osa.kotva = Some(i);
-                self.osa.vyber = None;
-            }
+            let i = self
+                .osa
+                .klepni(i, self.pohled.snimek, ui.input(|v| v.modifiers));
             self.jdi(i);
             self.osa.k_radku = None;
         }
-        if let Some((rozsah, vynechat)) = vynechej {
-            self.nastav_vynechani(rozsah, vynechat);
+        if let Some(akce) = vynechej {
+            self.proved_akci_snimku(akce);
         }
     }
 }
@@ -1263,4 +1360,39 @@ mod tests {
         assert!(c.iter().flatten().any(|p| p.y == 3.));
         assert_eq!(m.snimek(m.stred(1234), 5000), 1234);
     }
+}
+
+#[test]
+fn vzorove_vyber_drzi_kotvu_a_prvni_klik_nepridava_aktualni() {
+    use egui::Modifiers;
+    let mut osa = Osa::default();
+    osa.klepni(6, 0, Modifiers::COMMAND);
+    assert_eq!(osa.vyber, BTreeSet::from([6]));
+    osa.klepni(2, 6, Modifiers::COMMAND);
+    assert_eq!(osa.vyber, BTreeSet::from([2, 6]));
+    assert_eq!(osa.klepni(6, 2, Modifiers::COMMAND), 2);
+    osa.klepni(4, 2, Modifiers::SHIFT);
+    assert_eq!(osa.vyber, BTreeSet::from([4, 5, 6]));
+    osa.klepni(7, 4, Modifiers::SHIFT);
+    assert_eq!(osa.vyber, BTreeSet::from([6, 7]));
+    osa.klepni(3, 7, Modifiers::NONE);
+    assert!(osa.vyber.is_empty());
+}
+
+#[test]
+fn vzorove_vynechani_nesouvisleho_vyberu_ponecha_snimek() {
+    let snimek = jadro::Snimek {
+        fotky: vec![],
+        reference: 0,
+        vynechan: false,
+        jen_reference: false,
+    };
+    let mut p = Projekt::novy("test", vec![snimek; 3]);
+    let vyber = BTreeSet::from([0, 2]);
+    assert!(lze_zmenit_vyber(&p, &vyber, true));
+    assert!(!lze_zmenit_vyber(&p, &vyber, false));
+    p.snimky[1].vynechan = true;
+    assert!(!lze_zmenit_vyber(&p, &vyber, true));
+    p.snimky[0].vynechan = true;
+    assert!(lze_zmenit_vyber(&p, &vyber, false));
 }

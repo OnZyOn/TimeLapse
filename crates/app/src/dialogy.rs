@@ -452,24 +452,30 @@ impl Aplikace {
                     ui,
                     t!("Navrhnout klíče", "Suggest keyframes"),
                     Some(t!(
-                        "Podle průběhu jasu se rozmístí klíče, včetně prvního a posledního snímku. Současné klíče i vzhled zůstanou, na nových místech ho pak upravíte.",
-                        "Keyframes follow changes in brightness and include the first and last frames. Existing keyframes and appearance are preserved. You can adjust the look at the new keyframes."
+                        "Podle změn jasu vybereme vzorové fotky (klíče) včetně první a poslední. Zachovají si současné úpravy.",
+                        "We’ll pick reference photos (keyframes) based on brightness changes, including the first and last photos. They keep their current edits."
                     )),
                 );
-                let mut v = *k as f32;
-                posuvnik(
-                    ui,
-                    t!("Počet klíčů", "Number of keyframes"),
-                    &mut v,
-                    Rozsah {
-                        od: 2.,
-                        do_: 12f32.min(n.max(3) as f32),
-                        vychozi: 5.,
-                        znamenko: false,
-                        ..Rozsah::STO
-                    },
-                );
-                *k = v as usize;
+                let maximum = n.clamp(2, 12);
+                *k = (*k).clamp(2, maximum);
+                if maximum > 2 {
+                    let mut v = *k as f32;
+                    posuvnik_id(
+                        ui,
+                        "pruvodce-pocet",
+                        t!("Počet klíčů", "Number of keyframes"),
+                        &mut v,
+                        Rozsah {
+                            od: 2.,
+                            do_: maximum as f32,
+                            vychozi: maximum.min(5) as f32,
+                            znamenko: false,
+                            ..Rozsah::STO
+                        },
+                        None,
+                    );
+                    *k = v as usize;
+                }
                 let mut co = Co::Zustat;
                 tlacitka(ui, |ui| {
                     if Tl::hlavni(t!("Vytvořit klíče", "Create keyframes"))
@@ -522,21 +528,8 @@ impl Aplikace {
     pub fn navrhni_klice(&mut self, pocet_: usize) {
         self.synchronizuj();
         let nove = self.stroj.navrhni_klice(pocet_);
-        let n = self.n();
-        self.uprav(|p| {
-            let u: Vec<_> = nove
-                .iter()
-                .filter(|i| **i < n)
-                .map(|&i| (i, p.upravy(i)))
-                .collect();
-            // Jediný dosavadní klíč platil pro celou sekvenci, nové klíče ho plně nahrazují.
-            if p.klice.len() == 1 {
-                p.klice.clear();
-            }
-            for (i, u) in u {
-                p.klice.entry(i).or_insert(u);
-            }
-        });
+        self.oznac_vzorove(&nove);
+        self.osa.zrus_vyber();
         let k = self.projekt().map_or(0, |p| p.klice.len());
         self.hlaska(tf!(
             "Sekvence má {}.",
@@ -1236,6 +1229,7 @@ fn dialog_zkratek(ui: &mut Ui) -> Co {
         ("⇧⌘Z", t!("Vpřed", "Redo")),
         ("⌘C", t!("Kopírovat úpravy", "Copy edits")),
         ("⌘V", t!("Vložit úpravy", "Paste edits")),
+        ("⌘A", t!("Vybrat vše v tabulce", "Select all in table")),
         ("⌘E", "Export"),
         (
             t!("⌘1 až ⌘5", "⌘1 to ⌘5"),
@@ -1262,12 +1256,20 @@ fn dialog_zkratek(ui: &mut Ui) -> Co {
             t!("Před úpravami a po nich", "Before and after edits"),
         ),
         ("Z", t!("Celek nebo 100 %", "Fit or 100 %")),
+        (
+            t!("⌘ + klik", "⌘-click"),
+            t!("Přidat nebo odebrat fotku", "Toggle photo selection"),
+        ),
+        (
+            t!("⇧ + klik", "⇧-click"),
+            t!("Vybrat rozsah", "Select range"),
+        ),
         ("Esc", t!("Zrušit výběr", "Deselect")),
         ("?", t!("Tento přehled", "Show shortcuts")),
     ];
     let w = (ui.available_width() - 32.) / 2.;
     let (r, _) = ui.allocate_exact_size(
-        vec2(ui.available_width(), l.len() as f32 * 28.),
+        vec2(ui.available_width(), l.len().max(p.len()) as f32 * 28.),
         Sense::hover(),
     );
     for (sl, v) in [&l[..], &p[..]].iter().enumerate() {
