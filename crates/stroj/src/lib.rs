@@ -174,6 +174,7 @@ mod nahledy;
 mod snimek;
 mod ukazka;
 mod uloha_deflicker;
+mod uloha_stabilizace;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::thread;
@@ -189,6 +190,24 @@ struct Stav {
     udalosti: Vec<Udalost>,
 }
 impl Stav {
+    fn zrus_stabilizaci(&mut self, p: &Projekt) {
+        if self
+            .v
+            .as_ref()
+            .is_some_and(|v| v.p.snimky == p.snimky && v.p.deflicker.strihy == p.deflicker.strihy)
+        {
+            return;
+        }
+        if let Some((stop, _)) = self.bezi.get(&Uloha::Stabilizace) {
+            stop.store(true, Relaxed);
+        }
+        for u in &mut self.udalosti {
+            if matches!(u, Udalost::Stabilizace(_)) {
+                *u = Udalost::Zruseno(Uloha::Stabilizace);
+            }
+        }
+    }
+
     fn zrus_deflicker(&mut self) {
         if let Some((stop, _)) = self.bezi.get(&Uloha::Deflicker) {
             stop.store(true, Relaxed);
@@ -206,6 +225,7 @@ struct Verze {
     p: Arc<Projekt>,
     data: Arc<nahledy::Data>,
     rev: u64,
+    plan: Option<Arc<jadro::Plan>>,
 }
 #[derive(Clone)]
 struct Prace {
@@ -317,9 +337,7 @@ impl Stroj {
     }
     /// Změří pohyb kamery podle `Projekt::stabilizace`. Výsledek přijde jako událost.
     pub fn zmer_pohyb(&self) {
-        self.spust(Uloha::Stabilizace, |_| {
-            Err("Měření pohybu zatím chybí.".into())
-        })
+        self.spust(Uloha::Stabilizace, Prace::zmer_pohyb)
     }
     /// Exportuje do souboru videa, nebo do nové složky u JPG a TIFF. Existující cíl nepřepíše.
     /// Úsek používá indexy projektu před vynecháním snímků.
@@ -417,18 +435,27 @@ impl Stroj {
     }
     fn zavreni(&self, zmena: bool) {
         let mut s = zam(&self.0.stav);
-        let zruseno = zmena
-            && (s.bezi.contains_key(&Uloha::Deflicker)
-                || s.udalosti
-                    .iter()
-                    .any(|u| matches!(u, Udalost::Deflicker { .. })));
+        let zrusene: Vec<_> = [Uloha::Deflicker, Uloha::Stabilizace]
+            .into_iter()
+            .filter(|u| {
+                zmena
+                    && (s.bezi.contains_key(u)
+                        || s.udalosti.iter().any(|e| {
+                            matches!(
+                                (u, e),
+                                (Uloha::Deflicker, Udalost::Deflicker { .. })
+                                    | (Uloha::Stabilizace, Udalost::Stabilizace(_))
+                            )
+                        }))
+            })
+            .collect();
         s.generace += 1;
         for (_, (b, _)) in s.bezi.drain() {
             b.store(true, Relaxed)
         }
         s.udalosti.clear();
-        if zruseno {
-            s.udalosti.push(Udalost::Zruseno(Uloha::Deflicker));
+        if !zrusene.is_empty() {
+            s.udalosti.extend(zrusene.into_iter().map(Udalost::Zruseno));
             self.bud();
         }
         let stare = s.v.take();
@@ -459,6 +486,19 @@ impl Stroj {
             // Zrušení předchozího výpočtu už nesmí ukončit nově zadaný.
             s.udalosti
                 .retain(|e| !matches!(e, Udalost::Zruseno(Uloha::Deflicker)));
+        }
+        if u == Uloha::Stabilizace {
+            s.udalosti.retain(|e| {
+                !matches!(
+                    e,
+                    Udalost::Stabilizace(_)
+                        | Udalost::Zruseno(Uloha::Stabilizace)
+                        | Udalost::Chyba {
+                            uloha: Uloha::Stabilizace,
+                            ..
+                        }
+                )
+            });
         }
         let stop = Arc::new(AtomicBool::new(false));
         if let Some((b, _)) = s.bezi.insert(
@@ -492,8 +532,8 @@ impl Stroj {
             let _dohled = dohled;
             let r = hlidej(|| {
                 pr.over()?;
-                let _cinnost =
-                    matches!(u, Uloha::Export | Uloha::Deflicker).then(apple::zacni_cinnost);
+                let _cinnost = matches!(u, Uloha::Export | Uloha::Deflicker | Uloha::Stabilizace)
+                    .then(apple::zacni_cinnost);
                 f(&pr)
             });
             pr.konec(r.map(Some))

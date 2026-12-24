@@ -4,7 +4,7 @@ use rayon::prelude::*;
 use std::sync::LazyLock;
 
 // Tři současné přenosy přes GPU, společný limit pro graf i deflicker.
-static MERENI: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
+pub(super) static MERENI: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
     rayon::ThreadPoolBuilder::new()
         .num_threads(3)
         .build()
