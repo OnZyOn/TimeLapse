@@ -111,6 +111,7 @@ pub fn zmer(
         pozy,
         perspektiva: g,
         zkresleni,
+        strihy: z.strihy.to_vec(),
     })
 }
 #[cfg(test)]

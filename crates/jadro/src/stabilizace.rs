@@ -56,6 +56,8 @@ pub struct MereniPohybu {
     pub zkresleni: f32,
     /// Stejně dlouhé jako snímky projektu.
     pub pozy: Vec<Poza>,
+    /// Začátky částí s vlastním počátkem: střihy při měření a místa bez společných bodů.
+    pub strihy: Vec<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
@@ -390,6 +392,13 @@ fn obvod([w, h]: [f32; 2], g: &Geometrie) -> Vec<[f64; 2]> {
 }
 
 impl Projekt {
+    /// Měření patří k dnešním snímkům, například po změně sérií HDR už ne.
+    pub fn pohyb_zmeren(&self) -> bool {
+        self.stabilizace
+            .as_ref()
+            .and_then(|s| s.mereni.as_ref())
+            .is_some_and(|m| m.pozy.len() == self.snimky.len())
+    }
     pub fn plan_stabilizace(&self) -> Option<Plan> {
         let s = self.stabilizace.as_ref()?;
         let n = self.snimky.len();
@@ -430,6 +439,7 @@ mod testy {
                 perspektiva,
                 zkresleni: 0.,
                 pozy,
+                ..Default::default()
             }),
             ..Default::default()
         }
