@@ -303,7 +303,7 @@ impl Aplikace {
                 if let Some(q) = self.uloha(Uloha::Export) {
                     pruh(ui, q.podil());
                 }
-                self.ctx.request_repaint_after_secs(0.2);
+                self.obnov_prubeh(0.2);
                 let mut co = Co::Zustat;
                 tlacitka(ui, |ui| {
                     if Tl::hlavni(t!("Nechat doběhnout", "Let export finish"))

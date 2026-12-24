@@ -791,7 +791,9 @@ impl Aplikace {
         if let Some(d) = &self.asist.dotaz {
             let t = d.od.elapsed().as_secs_f64();
             ui.horizontal(|ui| {
-                cekani(ui);
+                if !self.setri_cpu() {
+                    cekani(ui);
+                }
                 popisek(
                     ui,
                     jadro::t!("Asistent připravuje návrh…", "Preparing a suggestion…"),

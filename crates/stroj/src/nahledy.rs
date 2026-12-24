@@ -550,7 +550,16 @@ impl Stroj {
         {
             self.zadej(&v, Ukol::Ostry(k), 0)
         }
-        for d in (1..=if hra { 6 } else { 2 }).rev() {
+        // WARP sdílí procesor s exportem. Viditelný snímek má dál
+        // přednost, sousedy zatím nevykreslujeme do zásoby.
+        let predem = if exportuje && self.0.motor.softwarovy() {
+            0
+        } else if hra {
+            6
+        } else {
+            2
+        };
+        for d in (1..=predem).rev() {
             if let Some(j) = i.checked_add_signed(d * smer).filter(|&j| j < n) {
                 let k = (j, r, max, v.rev);
                 let a = zam(&v.data.ram);

@@ -1082,7 +1082,7 @@ impl Aplikace {
                 z.klic = klic;
             }
         } else if znovu {
-            self.ctx.request_repaint();
+            self.obnov_prubeh(0.);
         }
         let z = self.osa.pas.get_mut(&i)?;
         z.pouzito = tik;

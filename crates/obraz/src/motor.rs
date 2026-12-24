@@ -6,6 +6,7 @@ use wgpu::{util::DeviceExt, *};
 #[derive(Clone)]
 pub struct Motor(Arc<Jadro>);
 struct Jadro {
+    softwarovy: bool,
     d: Device,
     q: Queue,
     programy: [ComputePipeline; 8],
@@ -18,6 +19,10 @@ const KOD: &str = include_str!("shadery/editor.wgsl");
 const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 impl Motor {
+    pub fn softwarovy(&self) -> bool {
+        self.0.softwarovy
+    }
+
     #[cfg(windows)]
     pub fn adapter() -> Result<(Instance, Adapter), RequestAdapterError> {
         let mut popis = InstanceDescriptor::new_without_display_handle();
@@ -87,6 +92,7 @@ impl Motor {
             ..Default::default()
         });
         Self(Arc::new(Jadro {
+            softwarovy: cfg!(windows) && device.adapter_info().device_type == DeviceType::Cpu,
             d: device,
             q: queue,
             programy,

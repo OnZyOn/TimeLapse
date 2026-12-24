@@ -13,7 +13,7 @@ use eframe::egui_wgpu::RenderState;
 use jadro::*;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use stroj::{Prubeh, Stroj, Udalost, Uloha};
 
@@ -21,6 +21,36 @@ pub const REPOZITAR: &str = "OnZyOn/TimeLapse";
 pub const VERZE: &str = env!("CARGO_PKG_VERSION");
 /// Místo pro ovládací tlačítka okna vlevo nahoře.
 const SEMAFOR: f32 = 84.;
+fn prekresli_prubeh(ctx: &egui::Context, omezit: bool, sekundy: f32) {
+    ctx.request_repaint_after_secs(if omezit { 0.33 } else { sekundy });
+}
+
+#[test]
+fn prubeh_na_cpu_neblokuje_vstup() {
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        ctx.run_pass(Default::default(), |_| {})
+            .drop_without_applying_deltas();
+    }
+    let vystup = ctx.run_pass(Default::default(), |ctx| {
+        for s in [0., 0.1, 0.2] {
+            prekresli_prubeh(ctx, true, s);
+        }
+    });
+    let cekani = vystup.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert!((0.25..0.5).contains(&cekani.as_secs_f32()));
+    vystup.drop_without_applying_deltas();
+    let vystup = ctx.run_pass(Default::default(), |ctx| {
+        prekresli_prubeh(ctx, true, 0.);
+        ctx.request_repaint();
+    });
+    assert!(
+        vystup.viewport_output[&egui::ViewportId::ROOT]
+            .repaint_delay
+            .is_zero()
+    );
+    vystup.drop_without_applying_deltas();
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Krok {
@@ -219,6 +249,7 @@ pub struct Aplikace {
     pub ukazka: Option<Prace<Result<PathBuf, String>>>,
     ukladac: Ukladac,
     probuzeni: Arc<AtomicU64>,
+    pomaly_prubeh: Option<Arc<AtomicBool>>,
     /// Co má stroj právě nastavené: revize projektu a zda jde o návrh asistenta.
     odeslano: Option<(u64, bool)>,
     plan_dronu: PlanDronu,
@@ -236,6 +267,14 @@ pub struct Aplikace {
 }
 
 impl Aplikace {
+    pub(crate) fn setri_cpu(&self) -> bool {
+        self.pomaly_prubeh.as_ref().is_some_and(|b| b.load(Relaxed))
+    }
+
+    pub(crate) fn obnov_prubeh(&self, sekundy: f32) {
+        prekresli_prubeh(&self.ctx, self.setri_cpu(), sekundy);
+    }
+
     pub fn nova(cc: &eframe::CreationContext<'_>, prostredi: Prostredi, k_vymene: KVymene) -> Self {
         let ctx = cc.egui_ctx.clone();
         nastav(&ctx);
@@ -244,6 +283,8 @@ impl Aplikace {
             Some(r) => obraz::Motor::ze_zarizeni(r.device.clone(), r.queue.clone()),
             None => obraz::Motor::samostatny().expect("Grafický čip není dostupný."),
         };
+        let pomaly_prubeh = motor.softwarovy().then(|| Arc::new(AtomicBool::new(false)));
+        let omezit = pomaly_prubeh.clone();
         let probuzeni = Arc::new(AtomicU64::new(0));
         let (p, c) = (probuzeni.clone(), ctx.clone());
         let limity = rs.as_ref().map_or((8192, 256 << 20), |r| {
@@ -255,7 +296,7 @@ impl Aplikace {
             prostredi.mezipamet.clone(),
             Box::new(move || {
                 p.fetch_add(1, Relaxed);
-                c.request_repaint();
+                prekresli_prubeh(&c, omezit.as_ref().is_some_and(|b| b.load(Relaxed)), 0.);
             }),
             limity,
         );
@@ -282,6 +323,7 @@ impl Aplikace {
             ukazka: None,
             ukladac: Ukladac::novy(&ctx),
             probuzeni,
+            pomaly_prubeh,
             odeslano: None,
             plan_dronu: PlanDronu::default(),
             meri_pohyb: None,
@@ -1994,7 +2036,7 @@ impl Aplikace {
                 ukaz(&mut u, s, TEXT3);
             }
         } else {
-            self.ctx.request_repaint_after_secs(0.1);
+            self.obnov_prubeh(0.1);
         }
         let mut v = ui.new_child(
             egui::UiBuilder::new()
@@ -2248,6 +2290,11 @@ impl eframe::App for Aplikace {
         }
         if self.smi_zavrit {
             return;
+        }
+        // Vstup dál probouzí eframe ihned. Odložené žádosti od pracovníků
+        // se sloučí a na rozdíl od request_repaint nevyžádají druhý snímek.
+        if let Some(b) = &self.pomaly_prubeh {
+            b.store(!self.stroj.prubeh().is_empty(), Relaxed);
         }
         self.udalosti();
         self.uloz_zmereny_pohyb();

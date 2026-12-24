@@ -147,6 +147,10 @@ impl Parametry {
         }
         p[28][3] = u.tonovani.vyvazeni * 0.002;
         p[29][3] = 0.025 + u.tonovani.prolnuti * 0.0025;
+        // Volná složka posledního kola. Pevné rameno nad 0,99 platí i bez úprav.
+        p[31][3] =
+            u8::from(cfg!(windows) && u.kontrast == 0. && u.krivka == [0., 0.25, 0.5, 0.75, 1.])
+                .into();
         let delka = w.max(h);
         let vlastni;
         let masky = if let Some(v) = &self.masky {
@@ -155,7 +159,12 @@ impl Parametry {
             vlastni = u.masky.into_iter().map(Into::into).collect();
             &vlastni
         };
-        for (i, m) in masky.iter().take(2 * jadro::MASEK).enumerate() {
+        for (i, m) in masky
+            .iter()
+            .take(2 * jadro::MASEK)
+            .filter(|m| !cfg!(windows) || (m.vaha != 0. && m.upravy != jadro::Mistni::default()))
+            .enumerate()
+        {
             let j = MASKY + i * 6;
             let ([x, y], uhel, [rx, ry]) = match m.tvar {
                 jadro::Tvar::Prechod { stred, uhel, sirka } => (stred, uhel, [sirka, 0.]),
@@ -394,6 +403,14 @@ mod testy {
             assert_eq!(b[230], [400. / s, 100. / s, 600. / s, 200. / s]);
             assert_eq!(b[231][0], 100. / s);
         }
+        let mut prazdna = jadro::MaskaSnimku::from(m);
+        prazdna.upravy = Default::default();
+        p.masky = Some(vec![prazdna, m.into()]);
+        let (_, b) = p.blok(800, 400).unwrap();
+        assert_eq!(b[18][3], if cfg!(windows) { 1. } else { 2. });
+        if cfg!(windows) {
+            assert_eq!(b[MASKY + 3][0], 1.);
+        }
         p.upravy.masky.push(m);
         p.masky = None;
         assert_eq!(p.blok(800, 400).unwrap().1[18][3], 1.);
@@ -440,6 +457,9 @@ mod testy {
         let (_, b) = p.blok(1, 1).unwrap();
         assert_eq!(b[2], [1., 1., 1., 0.]);
         assert_eq!(b[3], [1., 1., 1., 0.]);
+        assert_eq!(b[31][3] > 0., cfg!(windows));
+        p.upravy.krivka[2] = 0.6;
+        assert_eq!(p.blok(1, 1).unwrap().1[31][3], 0.);
         p.korekce = Korekce {
             skok: 2.,
             blikani: -0.5,

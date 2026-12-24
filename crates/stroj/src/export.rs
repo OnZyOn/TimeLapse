@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(any(windows, test))]
+mod neutralni;
 use crate::dokresleni::{chybi, pripravi_zdroj};
 use obraz::Vystup;
 use rayon::prelude::*;
@@ -866,6 +868,18 @@ fn nahrada_snimku() {
 }
 
 impl Prace {
+    fn vykresli_export(&self, o: Obraz, q: &Parametry) -> Vysledek<Vystup> {
+        let motor = &self.s.0.motor;
+        #[cfg(windows)]
+        if motor.softwarovy() && neutralni::lze(&o, q) {
+            return Ok(neutralni::vykresli(&o));
+        }
+        let z = motor.nahraj(&o);
+        drop(o);
+        self.over()?;
+        motor.vykresli(&z, q)
+    }
+
     pub(super) fn export(
         &self,
         cil: PathBuf,
@@ -1056,8 +1070,7 @@ impl Prace {
                 if nouzove {
                     zam(&prodlouzene).push(i + 1);
                 }
-                let z = self.s.0.motor.nahraj(&o);
-                drop(o);
+
                 self.over()?;
                 let mut q = v.param(&self.s, i, Rezim::Po, None);
                 v.nastav_okraj(&mut q, i, okraj);
@@ -1069,8 +1082,7 @@ impl Prace {
                     q.max_strana = Some(delsi_strana(a, b, rw, rh));
                 }
                 self.over()?;
-                let o = self.s.0.motor.vykresli(&z, &q)?;
-                drop(z);
+                let o = self.vykresli_export(o, &q)?;
                 self.over()?;
                 if pevne && (o.sirka, o.vyska) != (rw, rh) {
                     let mut data = Vec::new();

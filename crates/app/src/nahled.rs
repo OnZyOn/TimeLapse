@@ -311,7 +311,7 @@ impl Aplikace {
             }
         }
         if self.nahled.docasny {
-            self.ctx.request_repaint_after_secs(0.1);
+            self.obnov_prubeh(0.1);
         }
     }
 
@@ -452,7 +452,11 @@ impl Aplikace {
         } else {
             p.rect_filled(obraz.intersect(plocha), 0., Color32::from_rgb(30, 30, 30));
             let r = Rect::from_center_size(plocha.center(), Vec2::splat(24.));
-            ui.put(r, egui::Spinner::new().size(24.).color(TEXT2));
+            if self.setri_cpu() {
+                p.circle_stroke(r.center(), 10., egui::Stroke::new(2., TEXT2));
+            } else {
+                ui.put(r, egui::Spinner::new().size(24.).color(TEXT2));
+            }
         }
 
         if orezava {

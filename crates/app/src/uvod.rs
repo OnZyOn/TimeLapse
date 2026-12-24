@@ -176,7 +176,7 @@ impl Aplikace {
                 self.ukazka = None;
                 self.importuje = false;
             }
-            self.ctx.request_repaint_after_secs(0.1);
+            self.obnov_prubeh(0.1);
         } else {
             let s = Rect::from_center_size(pos2(x, y - 50.), Vec2::splat(48.));
             p.circle_filled(s.center(), 24., PRVEK);

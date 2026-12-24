@@ -174,7 +174,18 @@ impl Stroj {
                         thread::sleep(Duration::from_millis(8));
                         continue;
                     }
-                    let konec = (dalsi + 24).min(poradi.pripravene.len());
+                    // Během exportu pozastavíme jen automatický graf. Nezabíráme
+                    // přitom vlákna sdílená s ručně spuštěným deflickerem.
+                    let davka = if s.0.motor.softwarovy() {
+                        if zam(&s.0.stav).bezi.contains_key(&Uloha::Export) {
+                            thread::sleep(Duration::from_millis(100));
+                            continue;
+                        }
+                        3
+                    } else {
+                        24
+                    };
+                    let konec = (dalsi + davka).min(poradi.pripravene.len());
                     let cast = MERENI.install(|| {
                         poradi.pripravene[dalsi..konec]
                             .par_iter()

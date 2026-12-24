@@ -830,16 +830,29 @@ pub fn nacti(c: &Path, max_strana: Option<u32>, raw: Option<&VolbyRaw>) -> Vysle
         if (w, h) != (im.width(), im.height()) {
             im = im.resize_exact(w, h, image::imageops::FilterType::Lanczos3)
         }
-        let lut: Vec<_> = (0..65536)
-            .map(|i| {
-                let x = i as f32 / 65535.;
-                if adobe {
-                    x.powf(2.199_218_8)
-                } else {
-                    linearni(x)
-                }
-            })
-            .collect();
+        let preved = |i: u32| {
+            let x = i as f32 / 65535.;
+            if adobe {
+                x.powf(2.199_218_8)
+            } else {
+                linearni(x)
+            }
+        };
+        // JPEG je zpravidla RGB8. Stejné rozšíření na 16 bitů jako
+        // into_rgba16, ale pouze pro tabulku, bez mezikopie celé fotografie.
+        if let DynamicImage::ImageRgb8(rgb) = &im {
+            let lut: [f32; 256] = from_fn(|i| preved(i as u32 * 257));
+            let data = rgb
+                .as_raw()
+                .par_chunks_exact(3)
+                .map(|p| {
+                    let [r, g, b] = mv(&m, &from_fn(|i| lut[p[i] as usize])).map(f16::from_f32);
+                    [r, g, b, f16::ONE]
+                })
+                .collect();
+            return Ok(Obraz::novy(w, h, data));
+        }
+        let lut: Vec<_> = (0..65536).map(preved).collect();
         let data = im
             .into_rgba16()
             .as_raw()
@@ -1034,7 +1047,8 @@ fn uloz(c: &Path, w: u32, h: u32, rgba: &[[u16; 4]], jpg: Option<u8>) -> Vyslede
             let mut e = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut b, q.clamp(1, 100));
             e.set_icc_profile(icc()).map_err(chyba)?;
             let rgb: Vec<[u8; 3]> = rgba
-                .iter()
+                .par_iter()
+                .with_min_len(16384)
                 .map(|p| from_fn(|i| ((p[i] as u32 + 128) / 257) as u8))
                 .collect();
             e.encode(
@@ -1178,4 +1192,59 @@ fn orientace_a_barvy() {
     assert!(profil(b"Adobe RGB (1998)").1);
     assert_eq!(profil(&icc()), (SRGB, false));
     assert!(!uplny_jpeg(&[255, 216, 255, 225, 0, 4, 255, 217]));
+}
+
+#[test]
+#[ignore = "Měření JPEG v režimu release"]
+fn rychlost_jpeg() {
+    use std::time::Instant;
+    let d = tempfile::tempdir().unwrap();
+    let data: Vec<_> = (0..1500 * 1000u32)
+        .map(|i| {
+            let v = i.wrapping_mul(2654435761);
+            [v as u16, (v >> 8) as u16, (v >> 16) as u16, 65535]
+        })
+        .collect();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    pool.install(|| {
+        let od = Instant::now();
+        for i in 0..10 {
+            uloz_jpg(&d.path().join(format!("{i}.jpg")), 1500, 1000, &data, 90).unwrap();
+        }
+        eprintln!("Zápis JPG: {:?}/snímek", od.elapsed() / 10);
+        let od = Instant::now();
+        for i in 0..10 {
+            std::hint::black_box(nacti(&d.path().join(format!("{i}.jpg")), None, None).unwrap());
+        }
+        eprintln!("Čtení JPG: {:?}/snímek", od.elapsed() / 10);
+    });
+}
+
+#[test]
+fn rgb8_shodne_s_rgba16() {
+    let d = tempfile::tempdir().unwrap();
+    let cesta = d.path().join("barvy.jpg");
+    let pixely: Vec<_> = (0..4096u32)
+        .map(|i| {
+            let v = i.wrapping_mul(2654435761);
+            [v as u16, (v >> 8) as u16, (v >> 16) as u16, 65535]
+        })
+        .collect();
+    uloz_jpg(&cesta, 256, 16, &pixely, 95).unwrap();
+    let (im, icc) = rastr(&cesta, true).unwrap().1.unwrap();
+    assert!(matches!(im, DynamicImage::ImageRgb8(_)));
+    let (m, adobe) = profil(&icc);
+    assert!(!adobe);
+    let stary: Vec<_> = im
+        .into_rgba16()
+        .pixels()
+        .map(|p| {
+            let [r, g, b] = mv(&m, &from_fn(|i| linearni(p[i] as f32 / 65535.))).map(f16::from_f32);
+            [r, g, b, f16::from_f32(p[3] as f32 / 65535.)]
+        })
+        .collect();
+    assert_eq!(nacti(&cesta, None, None).unwrap().data, stary);
 }

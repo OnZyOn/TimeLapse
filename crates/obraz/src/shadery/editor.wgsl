@@ -176,6 +176,8 @@ fn geometrie(@builtin(global_invocation_id) id:vec3u){
     var a:vec3f;
     if p[232].x!=0. {
         a=stabilizovany_vzorek(uv);
+    }else if all(p[0]==vec4f(1,0,0,1)) && all(p[1].xy==vec2f(0)) {
+        a=cti(vec2i(id.xy)+vec2i(pocatek()));
     }else{
         a=prevzorkuj(p[1].xy+uv.x*p[0].xy+uv.y*p[0].zw-0.5+pocatek(),p[9]);
     }
@@ -183,11 +185,13 @@ fn geometrie(@builtin(global_invocation_id) id:vec3u){
         a=vyvaz(a,p[3].rgb);
     }
     a=max(a*p[2].rgb,vec3f(0));
-    let svetlo=p[4].rgb;
-    let hustota=saturate(dno(a/max(svetlo,vec3f(0.001))));
-    let zisk=exp2(p[3].w*(0.16+0.72*hustota))-1.;
-    let rozdil=(a-svetlo)*zisk;
-    a+=rozdil/(1.+max(-rozdil,vec3f(0))/max(a,vec3f(0.000001)));
+    if p[3].w!=0. {
+        let svetlo=p[4].rgb;
+        let hustota=saturate(dno(a/max(svetlo,vec3f(0.001))));
+        let zisk=exp2(p[3].w*(0.16+0.72*hustota))-1.;
+        let rozdil=(a-svetlo)*zisk;
+        a+=rozdil/(1.+max(-rozdil,vec3f(0))/max(a,vec3f(0.000001)));
+    }
     textureStore(cil,id.xy,vec4f(clamp(a,vec3f(0),vec3f(65504)),1));
 }
 
@@ -247,9 +251,12 @@ fn ton(a:vec3f)->vec3f{
     let y=max(jas(a),0.000001);
     let nad=max(y-0.99,0.);
     let b=min(y,0.99)+nad/(1.+100.*nad);
-    let k=exp2(0.75*p[6].x);
+    if p[31].w>0. {
+        return (a/y)*b;
+    }
     var t=b*4.;
     if p[6].x!=0. {
+        let k=exp2(0.75*p[6].x);
         let svetle=0.18*pow(b/0.18,k);
         let tmave=0.82*pow(max(0.,1.-b)/0.82,k);
         t=4.*svetle/(svetle+tmave);
@@ -392,15 +399,17 @@ fn uprava(@builtin(global_invocation_id) id:vec3u){
     }
     if p[8].z>0.{a=barvy(a);}
     if p[30].w>0. {a=tonovani(a);}
-    let d=(vec2f(x)+0.5)/p[1].zw*2.-1.;
-    if all(p[20].xyz==vec3f(0)){
-        a*=exp2(p[6].w*dot(d,d)*0.9);
-    }else if p[6].w!=0. {
-        let kruh=d*p[1].zw/max(p[1].z,p[1].w);
-        let hranaty=max(d.x*d.x,d.y*d.y);
-        let r=mix(dot(d,d),select(hranaty,dot(kruh,kruh),p[20].y>0.),abs(p[20].y));
-        let t=saturate(r*0.5*exp2(-p[20].x*1.5));
-        a*=exp2(p[6].w*1.8*pow(t,exp2(-p[20].z*1.5)));
+    if p[6].w!=0. {
+        let d=(vec2f(x)+0.5)/p[1].zw*2.-1.;
+        if all(p[20].xyz==vec3f(0)){
+            a*=exp2(p[6].w*dot(d,d)*0.9);
+        }else{
+            let kruh=d*p[1].zw/max(p[1].z,p[1].w);
+            let hranaty=max(d.x*d.x,d.y*d.y);
+            let r=mix(dot(d,d),select(hranaty,dot(kruh,kruh),p[20].y>0.),abs(p[20].y));
+            let t=saturate(r*0.5*exp2(-p[20].x*1.5));
+            a*=exp2(p[6].w*1.8*pow(t,exp2(-p[20].z*1.5)));
+        }
     }
     // Kontrast a vinětace mohou překročit rozsah mezitextury.
     if p[18].x>0. {a=clamp(a,vec3f(-65504),vec3f(65504));}

@@ -114,3 +114,30 @@ mod testy {
         assert_eq!(tok(8192, 8192, 120, 100, 0), i32::MAX as u32);
     }
 }
+
+#[test]
+#[ignore = "Měření převodu pro video v režimu release"]
+fn rychlost_videa() {
+    let data: Vec<_> = (0..1500 * 1000u32)
+        .map(|i| {
+            let v = i.wrapping_mul(2654435761);
+            [v as u16, (v >> 8) as u16, (v >> 16) as u16, 65535]
+        })
+        .collect();
+    for n in [1, 4] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            for deset in [false, true] {
+                std::hint::black_box(preved(&data, 1500, deset));
+                let od = std::time::Instant::now();
+                for _ in 0..30 {
+                    std::hint::black_box(preved(&data, 1500, deset));
+                }
+                eprintln!("{n} vláken, P010={deset}: {:?}/snímek", od.elapsed() / 30);
+            }
+        });
+    }
+}
