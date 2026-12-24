@@ -209,6 +209,12 @@ fn main() {
         mereni: Some(m),
         ..Default::default()
     });
+    if let Some(v) = std::env::var("PLYNULOST").ok().and_then(|v| v.parse().ok()) {
+        p.stabilizace.as_mut().unwrap().plynulost = v;
+    }
+    if std::env::var_os("VYPNOUT").is_some() {
+        p.stabilizace.as_mut().unwrap().sila = 0.;
+    }
     let plan = p.plan_stabilizace().expect(jadro::t!(
         "Chybí plán stabilizace.",
         "The stabilization plan is missing."

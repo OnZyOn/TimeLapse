@@ -563,7 +563,7 @@ impl Aplikace {
                     },
                 );
                 if dron {
-                    self.zmer_pohyb(jadro::RezimStabilizace::Zamknout);
+                    self.zmer_pohyb();
                 }
             }
             Dalsi::Restart => self.restart = true,
@@ -878,7 +878,8 @@ impl Aplikace {
             && self.uloha(Uloha::Export).is_none()
     }
 
-    pub(crate) fn zmer_pohyb(&mut self, rezim: jadro::RezimStabilizace) {
+    /// První měření pozná, jestli dron visel, nebo letěl. Další nechá volbu uživatele.
+    pub(crate) fn zmer_pohyb(&mut self) {
         if !self.lze_zmerit_pohyb() {
             return;
         }
@@ -886,7 +887,6 @@ impl Aplikace {
             .projekt()
             .and_then(|p| p.stabilizace.clone())
             .unwrap_or_default();
-        nastaveni.rezim = rezim;
         nastaveni.mereni = None;
         self.asist.ukaz_navrh = false;
         self.synchronizuj();
@@ -921,6 +921,15 @@ impl Aplikace {
             s.zkresleni = m.zkresleni;
         }
         s.mereni = Some(m);
+        let Some(p) = self.projekt() else { return };
+        // Kameru, která se posouvá dál, než dovolí přiblížení, nejde zamknout na místě.
+        if p.stabilizace.is_none() {
+            let mut p = p.clone();
+            p.stabilizace = Some(s.clone());
+            if p.plan_stabilizace().is_some_and(|x| s.sila - x.sila > 1.) {
+                s.rezim = jadro::RezimStabilizace::Plynule;
+            }
+        }
         let (rezim, sila) = (s.rezim, s.sila);
         self.uzavri_tah();
         self.uprav(|p| p.stabilizace = Some(s));

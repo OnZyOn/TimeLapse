@@ -25,7 +25,6 @@ type Histogram = Arc<[[u32; 256]; 4]>;
 pub struct Panel {
     pub export: export::Stav,
     pub hdr: Option<usize>,
-    rezim_dronu: jadro::RezimStabilizace,
     pub mezipamet: Option<(Option<u64>, crate::prace::Prace<u64>)>,
     pub usek_od: Option<usize>,
     pub histogram: Option<Histogram>,

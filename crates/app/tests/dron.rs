@@ -177,8 +177,8 @@ fn dron_sekce_rezim_varovani_a_reset() {
     assert!(h.query_by_label("Vyrovnat záběr z dronu").is_none());
     klepni(&mut h, "Dron");
     h.get_by_label("Vyrovnat záběr z dronu");
-    klepni(&mut h, "Let dronu: Dron letí");
-    assert!(p(&h).stabilizace.is_none());
+    // Před prvním měřením se režim nevolí, aplikace ho pozná sama.
+    assert!(h.query_by_label("Let dronu: Dron letí").is_none());
 
     h.state_mut()
         .uprav(|p| p.korekce = vec![Default::default(); 6]);
@@ -284,16 +284,12 @@ fn dron_neuspesne_prvni_mereni_neprida_krok_zpet() {
     assert_eq!(p(&h).nazev, nazev);
 }
 
-#[test]
-fn dron_prvni_mereni_a_omezena_sila() {
-    let _c = cip();
-    let d = tempfile::tempdir().unwrap();
-    let mut h = aplikace(d.path(), vec2(1512., 2250.), 1.);
-    let mut fotky = fotky(d.path(), 6);
-    for (i, f) in fotky.iter_mut().enumerate() {
+fn zmereny_let(d: &std::path::Path, posun: [u32; 6]) -> H {
+    let mut h = aplikace(d, vec2(1512., 2250.), 1.);
+    let mut fotky = fotky(d, 6);
+    for (f, posun) in fotky.iter_mut().zip(posun) {
         let o = image::RgbImage::from_fn(512, 384, |x, y| {
-            let x = x + [0, 16, 0, 24, 8, 16][i];
-            let mut k = x.wrapping_mul(376_047_383) ^ y.wrapping_mul(1_103_515_245);
+            let mut k = (x + posun).wrapping_mul(376_047_383) ^ y.wrapping_mul(1_103_515_245);
             k ^= k >> 13;
             k = k.wrapping_mul(1_274_126_177);
             image::Rgb([(k >> 24) as u8; 3])
@@ -306,13 +302,40 @@ fn dron_prvni_mereni_a_omezena_sila() {
         .otevri_projekt(projekt, None, timelapse::soubory::Bok::default());
     cekej(&mut h);
     klepni(&mut h, "Dron");
-    klepni(&mut h, "Let dronu: Dron letí");
     klepni(&mut h, "Vyrovnat záběr z dronu");
     pockej_na_mereni(&mut h);
+    h
+}
+
+#[test]
+fn dron_sam_pozna_let() {
+    let _c = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = zmereny_let(d.path(), [0, 60, 120, 180, 240, 300]);
     assert!(p(&h).pohyb_zmeren());
     assert_eq!(
         p(&h).stabilizace.as_ref().unwrap().rezim,
         RezimStabilizace::Plynule
+    );
+    // Volba uživatele platí i po novém měření.
+    klepni(&mut h, "Let dronu: Dron visí");
+    klepni(&mut h, "Změřit znovu");
+    pockej_na_mereni(&mut h);
+    assert_eq!(
+        p(&h).stabilizace.as_ref().unwrap().rezim,
+        RezimStabilizace::Zamknout
+    );
+}
+
+#[test]
+fn dron_prvni_mereni_a_omezena_sila() {
+    let _c = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = zmereny_let(d.path(), [0, 16, 0, 24, 8, 16]);
+    assert!(p(&h).pohyb_zmeren());
+    assert_eq!(
+        p(&h).stabilizace.as_ref().unwrap().rezim,
+        RezimStabilizace::Zamknout
     );
     h.state_mut().zpet(false);
     assert!(p(&h).stabilizace.is_none());

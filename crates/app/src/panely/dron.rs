@@ -26,7 +26,6 @@ impl Aplikace {
             },
         ) {
             self.zrus_mereni_pohybu();
-            self.panel.rezim_dronu = RezimStabilizace::default();
             self.uprav(|p| p.stabilizace = None);
         }
     }
@@ -59,26 +58,25 @@ impl Aplikace {
             odstavec(
                 ui,
                 t!(
-                    "Vyrovná natáčení, posuny a zkreslení záběru z dronu.",
-                    "Corrects rotation, drift, and distortion in drone footage."
+                    "Vyrovná natáčení, posuny a zkreslení záběru z dronu. Aplikace sama pozná, jestli dron visel, nebo letěl.",
+                    "Corrects rotation, drift, and distortion in drone footage. It detects whether the drone was hovering or flying."
                 ),
             );
         }
 
-        if puvodni.is_none() {
-            s.rezim = self.panel.rezim_dronu;
+        if puvodni.is_some() {
+            prepinac_s_id(
+                ui,
+                "Let",
+                t!("Let dronu", "Drone flight"),
+                &mut s.rezim,
+                &[
+                    (RezimStabilizace::Zamknout, t!("Dron visí", "Hovering")),
+                    (RezimStabilizace::Plynule, t!("Dron letí", "Flying")),
+                ],
+                w,
+            );
         }
-        prepinac_s_id(
-            ui,
-            "Let",
-            t!("Let dronu", "Drone flight"),
-            &mut s.rezim,
-            &[
-                (RezimStabilizace::Zamknout, t!("Dron visí", "Hovering")),
-                (RezimStabilizace::Plynule, t!("Dron letí", "Flying")),
-            ],
-            w,
-        );
 
         if let Some(m) = s.mereni.as_ref().filter(|_| zmereno) {
             let procenta = Rozsah {
@@ -212,13 +210,11 @@ impl Aplikace {
             .povoleno(self.lze_zmerit_pohyb())
             .ukaz(ui)
             .clicked();
-        let rezim = s.rezim;
         if puvodni.is_some_and(|p| *p != s) {
             self.uprav(|p| p.stabilizace = Some(s));
         }
-        self.panel.rezim_dronu = rezim;
         if spustit {
-            self.zmer_pohyb(rezim);
+            self.zmer_pohyb();
         }
     }
 }
