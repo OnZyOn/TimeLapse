@@ -75,6 +75,72 @@ fn fotografie() {
     assert!(nacti(&vadny, None, None).is_err());
 }
 
+#[test]
+fn useknute_png_a_chybejici_prava() {
+    let d = tempfile::tempdir().unwrap();
+    let cesta = d.path().join("obraz.png");
+    image::RgbImage::from_fn(640, 480, |x, y| image::Rgb([x as u8, y as u8, 90]))
+        .save(&cesta)
+        .unwrap();
+    nacti(&cesta, None, None).unwrap();
+    let data = std::fs::read(&cesta).unwrap();
+    // Uprostřed obrazových dat i těsně před koncovým blokem.
+    for delka in [data.len() / 2, data.len() - 12] {
+        std::fs::write(&cesta, &data[..delka]).unwrap();
+        for chyba in [
+            metadata(&cesta).map(drop),
+            nacti(&cesta, Some(240), None).map(drop),
+            nahled(&cesta, 240).map(drop),
+        ] {
+            let text = chyba.unwrap_err().to_string();
+            assert!(text.contains("PNG je poškozený"), "{text}");
+        }
+    }
+    std::fs::write(&cesta, &data).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&cesta, std::fs::Permissions::from_mode(0o000)).unwrap();
+    for chyba in [
+        metadata(&cesta).map(drop),
+        nacti(&cesta, None, None).map(drop),
+        volby_raw(&cesta).map(drop),
+    ] {
+        let text = chyba.unwrap_err().to_string();
+        assert!(text.contains("oprávnění"), "{text}");
+    }
+}
+
+#[test]
+fn zlomek_sekundy_doplneny_mezerami() {
+    let d = tempfile::tempdir().unwrap();
+    let cesta = d.path().join("cas.jpg");
+    uloz_jpg(&cesta, 8, 8, &[pixel(90, 90, 90); 64], 90).unwrap();
+    let jpg = std::fs::read(&cesta).unwrap();
+    // Nejmenší EXIF: ukazatel na blok s časem pořízení a jeho zlomkem.
+    let mut t = b"II*\0\x08\0\0\0".to_vec();
+    let polozka = |t: &mut Vec<u8>, tag: u16, typ: u16, pocet: u32, hodnota: u32| {
+        t.extend(tag.to_le_bytes());
+        t.extend(typ.to_le_bytes());
+        t.extend(pocet.to_le_bytes());
+        t.extend(hodnota.to_le_bytes());
+    };
+    t.extend(1u16.to_le_bytes());
+    polozka(&mut t, 0x8769, 4, 1, 26);
+    t.extend(0u32.to_le_bytes());
+    t.extend(2u16.to_le_bytes());
+    polozka(&mut t, 0x9003, 2, 20, 56);
+    polozka(&mut t, 0x9291, 2, 8, 76);
+    t.extend(0u32.to_le_bytes());
+    t.extend(b"2026:12:24 10:00:00\0");
+    t.extend(b"25     \0");
+    let mut b = vec![255, 216, 255, 225];
+    b.extend((t.len() as u16 + 8).to_be_bytes());
+    b.extend(b"Exif\0\0");
+    b.extend(t);
+    b.extend(&jpg[2..]);
+    std::fs::write(&cesta, b).unwrap();
+    assert_eq!(metadata(&cesta).unwrap().cas, Some(1_798_106_400.25));
+}
+
 unsafe extern "C" {
     fn tl_test_fotka(
         cesta: *const std::ffi::c_char,

@@ -272,6 +272,28 @@ fn import_bez_gpu() {
     assert_eq!(v[0].cesta, f[0].cesta);
 }
 #[test]
+fn import_bez_citelne_fotky_hlasi_duvod() {
+    let c = slozka();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let nacti = || snimek::nacti_import(&pool, vec![c.path().into()], || Ok(()), |_, _| {});
+    // Prázdná složka není chyba, rozhraní ji ohlásí samo.
+    assert!(nacti().unwrap().vadne.is_empty());
+    fs::write(c.path().join("prázdná.jpg"), []).unwrap();
+    assert!(nacti().unwrap_err().to_string().contains("prázdná.jpg"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let prava = |m| fs::set_permissions(c.path(), fs::Permissions::from_mode(m)).unwrap();
+        prava(0o000);
+        let r = nacti();
+        prava(0o700);
+        assert!(r.unwrap_err().to_string().contains("Složku"));
+    }
+}
+#[test]
 fn soumrak() {
     let c = slozka();
     ukazka(c.path()).unwrap();

@@ -110,16 +110,44 @@ func testJpeg(_ cesta: UnsafePointer<CChar>, _ cely: Bool) -> Bool {
     (try? overJpeg(adresa(cesta), cely: cely)) == true
 }
 
-func zdroj(_ url: URL, cely: Bool = false) throws -> CGImageSource {
+// Bez téhle kontroly by chybějící oprávnění vypadalo jako poškozený soubor.
+private func overPristup(_ url: URL) throws {
     guard FileManager.default.fileExists(atPath: url.path) else {
         throw Zprava(t("Soubor neexistuje.", "The file doesn’t exist."))
     }
+    guard FileManager.default.isReadableFile(atPath: url.path) else {
+        throw Zprava(t("Soubor nejde přečíst, chybí oprávnění.", "You don’t have permission to read the file."))
+    }
+}
+
+// ImageIO vrátí i z useknutého PNG úplný, ale černý obraz. Projdeme délky bloků až ke koncovému.
+private func uplnyPng(_ data: Data) -> Bool {
+    data.withUnsafeBytes { bajty in
+        var i = 8
+        while i <= bajty.count - 8 {
+            if bajty[(i + 4)..<(i + 8)].elementsEqual("IEND".utf8) { return true }
+            let delka = bajty[i..<(i + 4)].reduce(0) { $0 << 8 | Int($1) }
+            guard delka <= bajty.count - i - 12 else { return false }
+            i += 12 + delka
+        }
+        return false
+    }
+}
+
+func zdroj(_ url: URL, cely: Bool = false) throws -> CGImageSource {
+    try overPristup(url)
     guard let s = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
           CGImageSourceGetCount(s) > 0 else {
         throw Zprava(t("Soubor je poškozený nebo má nepodporovaný formát.", "The file is damaged or uses an unsupported format."))
     }
-    if CGImageSourceGetType(s) as String? == UTType.jpeg.identifier {
+    let typ = CGImageSourceGetType(s) as String?
+    if typ == UTType.jpeg.identifier {
         guard try overJpeg(url, cely: cely) else { throw Zprava(t("Obrázek JPEG je poškozený nebo neúplný.", "The JPEG image is damaged or incomplete.")) }
+    }
+    if typ == UTType.png.identifier {
+        guard uplnyPng(try Data(contentsOf: url, options: .mappedIfSafe)) else {
+            throw Zprava(t("Obrázek PNG je poškozený nebo neúplný.", "The PNG image is damaged or incomplete."))
+        }
     }
     return s
 }
@@ -190,7 +218,9 @@ func metadata(_ cesta: UnsafePointer<CChar>, _ rozmer: UnsafeMutablePointer<UInt
             format.dateFormat = "yyyy:MM:dd HH:mm:ss"
             if let cas = format.date(from: datum) {
                 let podsekunda = exif[kCGImagePropertyExifSubsecTimeOriginal] as? String ?? ""
-                cisla[4] = cas.timeIntervalSince1970 + (Double("0." + podsekunda) ?? 0)
+                // Některé fotoaparáty text doplňují mezerami.
+                let cislice = podsekunda.trimmingCharacters(in: .whitespacesAndNewlines)
+                cisla[4] = cas.timeIntervalSince1970 + (Double("0." + cislice) ?? 0)
             }
         }
         texty[0] = strdup(tiff[kCGImagePropertyTIFFModel] as? String ?? "")
@@ -199,7 +229,7 @@ func metadata(_ cesta: UnsafePointer<CChar>, _ rozmer: UnsafeMutablePointer<UInt
 }
 
 func raw(_ url: URL) throws -> CIRAWFilter {
-    guard FileManager.default.fileExists(atPath: url.path) else { throw Zprava(t("Soubor neexistuje.", "The file doesn’t exist.")) }
+    try overPristup(url)
     guard let filtr = CIRAWFilter(imageURL: url) else {
         throw Zprava(t("RAW je poškozený nebo tento fotoaparát není podporovaný.", "The RAW file is damaged or the camera is unsupported."))
     }

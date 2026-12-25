@@ -26,7 +26,15 @@ pub(super) fn nacti_import(
         if c.is_dir() {
             match najdi_fotky(&c) {
                 Ok(f) => seznam.extend(f),
-                Err(e) => vadne.push((c, e.to_string())),
+                Err(e) => {
+                    let text = jadro::tf!(
+                        "Složku {} nejde přečíst: {}",
+                        "Couldn’t read the folder {}: {}",
+                        c.display(),
+                        e
+                    );
+                    vadne.push((c, text))
+                }
             }
         } else {
             seznam.push(c)
@@ -53,6 +61,12 @@ pub(super) fn nacti_import(
             Ok(meta) => fotky.push(Fotka { cesta, meta }),
             Err(e) => vadne.push((cesta, e.to_string())),
         }
+    }
+    // Bez jediné fotografie se důvody v importu nezobrazí, ohlásíme proto první z nich.
+    if fotky.is_empty()
+        && let Some((_, duvod)) = vadne.first()
+    {
+        return Err(duvod.clone().into());
     }
     serad(&mut fotky);
     let mut upozorneni = vec![];

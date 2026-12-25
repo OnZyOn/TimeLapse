@@ -416,7 +416,17 @@ impl Projekt {
         } else {
             2
         };
-        serde_json::to_writer_pretty(&mut t, &zapis)?;
+        let data = serde_json::to_vec_pretty(&zapis)?;
+        // JSON nezná NaN ani nekonečno a zapíše místo nich null. Takový soubor by
+        // nešel otevřít, proto jím předchozí uložení nepřepíšeme.
+        if serde_json::from_slice::<Self>(&data).is_err() {
+            return Err(crate::t!(
+                "Projekt obsahuje neplatné číslo, proto se neuložil. Předchozí uložení zůstalo beze změny.",
+                "The project contains an invalid number and wasn’t saved. The previous save is unchanged."
+            )
+            .into());
+        }
+        t.write_all(&data)?;
         t.flush()?;
         t.as_file().sync_all()?;
         t.persist(slozka.join("projekt.json"))
@@ -455,6 +465,24 @@ impl Projekt {
         d.strihy.retain(|&i| i < n);
         d.rucni_skoky.retain(|&i| i < n);
         d.dlouhodoba.retain(|i, _| *i < n);
+        d.dlouhodoba.retain(|_, ev| ev.is_finite());
+        d.perioda = mez(d.perioda, 5., 300., 30.);
+        d.sila = mez(d.sila, 0., 1., 1.);
+        d.limit = mez(d.limit, 0.1, 3., 1.);
+        d.pruchody = d.pruchody.clamp(1, 6);
+        let g = &mut p.geometrie;
+        g.orez = g.orez.map(|v| mez(v, 0., 1., 0.));
+        if g.orez[0] >= g.orez[2] || g.orez[1] >= g.orez[3] {
+            g.orez = Geometrie::default().orez;
+        }
+        g.narovnani = mez(g.narovnani, -45., 45., 0.);
+        g.ctvrtky %= 4;
+        let e = &mut p.export;
+        e.otoceni %= 4;
+        e.posun = mez(e.posun, 0., 1., 0.5);
+        e.fps = e.fps.clamp(1, 240);
+        e.rozmazani = e.rozmazani.clamp(1, 9);
+        e.kvalita = e.kvalita.clamp(1, 100);
         p.klice.retain(|i, _| *i < n);
         p.uklid_rozlozeni();
         p.klice.values_mut().for_each(Upravy::omez);
@@ -468,7 +496,8 @@ impl Projekt {
             s.omez();
             s.mereni = s.mereni.take().filter(|m| m.pozy.len() == n);
         }
-        if p.korekce.len() != n {
+        let cisla = |k: &Korekce| [k.skok, k.blikani, k.barva[0], k.barva[1]];
+        if p.korekce.len() != n || p.korekce.iter().flat_map(cisla).any(|v| !v.is_finite()) {
             p.korekce.clear();
         }
         Ok(p)
@@ -619,6 +648,15 @@ impl Projekt {
     }
 }
 
+/// Hodnotu z ručně upraveného nebo poškozeného souboru vrátí do mezí.
+fn mez(v: f32, od: f32, do_: f32, vychozi: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(od, do_)
+    } else {
+        vychozi
+    }
+}
+
 /// Zpět a vpřed nad celým projektem.
 #[derive(Default)]
 pub struct Historie {
@@ -744,6 +782,56 @@ mod tests {
         );
         std::fs::write(d.path().join("projekt.json"), "{").unwrap();
         assert!(Projekt::otevri(d.path()).is_err());
+    }
+
+    #[test]
+    fn neplatne_cislo_neprepise_ulozeny_projekt() {
+        let d = tempfile::tempdir().unwrap();
+        let mut p = projekt(Path::new("/a.jpg"));
+        p.uloz(d.path()).unwrap();
+        p.korekce = vec![Korekce {
+            skok: f32::NAN,
+            ..Default::default()
+        }];
+        assert!(p.uloz(d.path()).is_err());
+        assert!(Projekt::otevri(d.path()).unwrap().korekce.is_empty());
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn hodnoty_mimo_meze_pri_nacteni() {
+        let d = tempfile::tempdir().unwrap();
+        projekt(Path::new("/a.jpg")).uloz(d.path()).unwrap();
+        let soubor = d.path().join("projekt.json");
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&soubor).unwrap()).unwrap();
+        // 1e39 se do f32 nevejde a načte se jako nekonečno.
+        v["geometrie"] = serde_json::json!(
+            {"orez": [5., 5., -1., -1.], "narovnani": 1e39, "ctvrtky": 255});
+        v["export"] = serde_json::json!(
+            {"fps": 0, "rozmazani": 0, "kvalita": 0, "posun": 1e39, "otoceni": 201});
+        v["deflicker"] = serde_json::json!(
+            {"perioda": 0., "sila": -5., "limit": 1e39, "pruchody": 0, "dlouhodoba": {"0": 1e39}});
+        v["korekce"] = serde_json::json!([{"skok": 1e39}]);
+        std::fs::write(&soubor, v.to_string()).unwrap();
+        let p = Projekt::otevri(d.path()).unwrap();
+        assert_eq!(
+            p.geometrie,
+            Geometrie {
+                ctvrtky: 3,
+                ..Default::default()
+            }
+        );
+        let e = &p.export;
+        assert_eq!(
+            (e.fps, e.rozmazani, e.kvalita, e.posun, e.otoceni),
+            (1, 1, 1, 0.5, 1)
+        );
+        let n = &p.deflicker;
+        assert_eq!((n.perioda, n.sila, n.limit, n.pruchody), (5., 0., 1., 1));
+        assert!(n.dlouhodoba.is_empty() && p.korekce.is_empty());
+        p.uloz(d.path()).unwrap();
+        assert_eq!(Projekt::otevri(d.path()).unwrap().geometrie, p.geometrie);
     }
 
     #[test]
