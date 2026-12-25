@@ -35,6 +35,7 @@ impl Prace {
                 strihy: &p.deflicker.strihy,
                 zkresleni: nast.zkresleni,
                 zkresleni_auto: nast.zkresleni_auto,
+                vitr: nast.profil == Some(jadro::ProfilZaberu::StativVitr),
             },
             over,
             postup,

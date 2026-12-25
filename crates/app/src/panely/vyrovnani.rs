@@ -1,6 +1,6 @@
 use crate::aplikace::Aplikace;
 use crate::ikony::Ikona;
-use crate::prvky::{Tl, odstavec, text_do};
+use crate::prvky::{Tl, odstavec, sirka, text_do};
 use crate::vzhled::*;
 use eframe::egui::{
     Align2, Sense, Stroke, StrokeKind, Ui, WidgetInfo, accesskit::Role, pos2, vec2,
@@ -36,8 +36,8 @@ impl Aplikace {
                 Some(StativVitr),
                 t!("Stativ ve větru", "Tripod in wind"),
                 t!(
-                    "Kamera stojí, ale chvěje se.",
-                    "The camera stays in place but shakes."
+                    "Kamera se chvěje, listí a voda se hýbou samy.",
+                    "The camera shakes while leaves and water move on their own."
                 ),
             ),
             (
@@ -91,6 +91,16 @@ impl Aplikace {
                     TEXT,
                     r.right() - x - 8.,
                 );
+                let sirka_popisu = r.right() - x - 8.;
+                let popis = if profil == Some(StativVitr) && sirka(ui, popis, male()) > sirka_popisu
+                {
+                    t!(
+                        "Kamera se chvěje, listí i voda se hýbou.",
+                        "Camera shakes. Leaves and water move freely."
+                    )
+                } else {
+                    popis
+                };
                 text_do(
                     p,
                     pos2(x, r.top() + 31.),
@@ -98,7 +108,7 @@ impl Aplikace {
                     popis,
                     male(),
                     TEXT2,
-                    r.right() - x - 8.,
+                    sirka_popisu,
                 );
                 o.widget_info(|| {
                     WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), vybrano, nazev)

@@ -634,8 +634,12 @@ fn fullauto_na_skutecnych_fotkach() {
         h.run_steps(1);
         std::thread::sleep(std::time::Duration::from_millis(20));
     };
-    h.state_mut().nastaveni.sluzba = asistent::Sluzba::Lokalni;
-    // Místní AI běží na tomto počítači, kvůli ní se povolí spojení.
+    // Bez výslovného výběru jen místní AI, aby skutečné fotky neopustily počítač.
+    h.state_mut().nastaveni.sluzba = match std::env::var("TIMELAPSE_AI").as_deref() {
+        Ok("claude") => asistent::Sluzba::Claude,
+        Ok("chatgpt") => asistent::Sluzba::ChatGpt,
+        _ => asistent::Sluzba::Lokalni,
+    };
     h.state_mut().prostredi.offline = false;
     h.state_mut().obnov_ucty();
     h.state_mut().prijmi(fotky);

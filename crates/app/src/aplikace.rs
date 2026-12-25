@@ -163,6 +163,115 @@ fn cekajici_premereni_nesmaze_vpred() {
     assert!(!h.lze_vpred());
     assert_eq!(h.zpet.len(), 2);
 }
+#[test]
+fn vitr_se_premeri_jednou_a_vrati_jednim_krokem() {
+    for auto in [false, true] {
+        let slozka = tempfile::tempdir().unwrap();
+        let prostredi = Prostredi {
+            data: slozka.path().join("data"),
+            mezipamet: slozka.path().join("mezipamet"),
+            offline: true,
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .wgpu()
+            .build_eframe(|cc| Aplikace::nova(cc, prostredi, Default::default()));
+        let a = h.state_mut();
+        let fotka = Fotka {
+            cesta: slozka.path().join("snimek.jpg"),
+            meta: Metadata {
+                sirka: 4000,
+                vyska: 3000,
+                ..Default::default()
+            },
+        };
+        let snimky = (0..5)
+            .map(|_| Snimek {
+                fotky: vec![fotka.clone()],
+                reference: 0,
+                vynechan: false,
+                jen_reference: false,
+                dopocet: None,
+            })
+            .collect();
+        let mut p = Projekt::novy("Vítr", snimky);
+        if auto {
+            let mut s = Stabilizace::default();
+            s.nastav_profil(ProfilZaberu::StativVitr);
+            s.mereni = Some(MereniPohybu {
+                pozy: vec![Poza::default(); 5],
+                ..Default::default()
+            });
+            p.stabilizace = Some(s);
+        }
+        let pred = p.stabilizace.clone();
+        a.otevri_projekt(p, None, Bok::default());
+        if auto {
+            a.panel.auto = crate::panely::auto::FullAuto::test_ceka_na_pohyb();
+        }
+        a.zmer_pohyb();
+        assert_ne!(
+            a.meri_pohyb.as_ref().unwrap().profil,
+            Some(ProfilZaberu::StativVitr)
+        );
+        let posun = Poza {
+            x: 0.003,
+            ..Default::default()
+        };
+        let zpet = Poza {
+            x: -posun.x,
+            ..Default::default()
+        };
+        a.zmereny_pohyb = Some(MereniPohybu {
+            pozy: vec![
+                Poza::default(),
+                posun,
+                Poza::default(),
+                posun,
+                Poza::default(),
+            ],
+            kroky: vec![None, Some(posun), Some(zpet), Some(posun), Some(zpet)],
+            ..Default::default()
+        });
+        a.uloz_zmereny_pohyb();
+        assert_eq!(a.projekt().unwrap().stabilizace, pred);
+        assert!(!a.otevreny.as_ref().unwrap().historie.lze_zpet());
+        assert_eq!(
+            a.meri_pohyb.as_ref().unwrap().profil,
+            Some(ProfilZaberu::StativVitr)
+        );
+        if auto {
+            assert!(a.panel.auto.ceka(Faze::Pohyb));
+        }
+
+        // Klidný druhý výsledek už nesmí změnit jednou zvolený profil.
+        let m = MereniPohybu {
+            pozy: vec![Poza::default(); 5],
+            kroky: vec![
+                None,
+                Some(Poza::default()),
+                Some(Poza::default()),
+                Some(Poza::default()),
+                Some(Poza::default()),
+            ],
+            ..Default::default()
+        };
+        a.zmereny_pohyb = Some(m.clone());
+        a.uloz_zmereny_pohyb();
+        assert!(a.meri_pohyb.is_none());
+        let s = a.projekt().unwrap().stabilizace.as_ref().unwrap();
+        assert_eq!(s.profil, Some(ProfilZaberu::StativVitr));
+        assert_eq!(s.mereni, Some(m));
+        if auto {
+            assert_eq!(a.panel.auto.faze(), Some(Faze::Porovnani));
+        }
+        a.zpet(false);
+        assert_eq!(a.projekt().unwrap().stabilizace, pred);
+        assert!(!a.otevreny.as_ref().unwrap().historie.lze_zpet());
+        a.zpet(true);
+        assert!(a.projekt().unwrap().pohyb_zmeren());
+    }
+}
+
 impl Historie {
     fn zapis_mereni(&mut self, pred: StavHistorie, automaticke: bool, obnov: bool) {
         // Export může zahájit čekající přeměření ještě před dalším průchodem UI.
@@ -1215,8 +1324,29 @@ impl Aplikace {
             .and_then(|p| p.stabilizace.clone())
             .unwrap_or_default();
         nastaveni.mereni = None;
+        if self.panel.auto.ceka(Faze::Pohyb) && nastaveni.profil == Some(ProfilZaberu::StativVitr) {
+            nastaveni.profil = None;
+        }
+        self.spust_mereni_pohybu(nastaveni);
+    }
+
+    fn spust_mereni_pohybu(&mut self, nastaveni: Stabilizace) {
         self.asist.ukaz_navrh = false;
         self.synchronizuj();
+        let stejne_zadani = |s: &Stabilizace| {
+            s.profil == nastaveni.profil
+                && s.zkresleni == nastaveni.zkresleni
+                && s.zkresleni_auto == nastaveni.zkresleni_auto
+        };
+        if let Some(p) = self.projekt()
+            && !stejne_zadani(p.stabilizace.as_ref().unwrap_or(&Stabilizace::default()))
+        {
+            // Stroj si vezme snímek zadání při startu. Projekt zapíšeme až s výsledkem.
+            let mut p = p.clone();
+            p.stabilizace = Some(nastaveni.clone());
+            self.stroj.nastav(&p);
+            self.odeslano = None;
+        }
         self.meri_pohyb = Some(nastaveni);
         self.stroj.zmer_pohyb();
     }
@@ -1253,7 +1383,7 @@ impl Aplikace {
         let Some(p) = self.projekt() else { return };
         let prvni = p.stabilizace.is_none();
         let auto = self.panel.auto.ceka(Faze::Pohyb);
-        if prvni || auto {
+        if (prvni || auto) && s.profil != Some(ProfilZaberu::StativVitr) {
             let mut p = p.clone();
             p.stabilizace = Some(s);
             let kontrola = p.nastav_stabilizaci();
@@ -1261,13 +1391,14 @@ impl Aplikace {
                 return;
             };
             s = nastaveni;
-            if auto {
-                crate::panely::auto::profil(
-                    &p,
-                    &mut s,
-                    kontrola.as_ref().is_some_and(|k| k.klidny),
-                    kontrola.is_none_or(|k| k.pred >= 0.3),
-                );
+            let klidny = kontrola.as_ref().is_some_and(|k| k.klidny);
+            let chveje_se = kontrola.as_ref().is_some_and(|k| k.pred >= 0.3);
+            if auto || (s.rezim == RezimStabilizace::Zamknout && chveje_se) {
+                crate::panely::auto::profil(&p, &mut s, klidny, chveje_se);
+                if s.mereni.is_none() {
+                    self.spust_mereni_pohybu(s);
+                    return;
+                }
             }
         }
         if s.profil == Some(jadro::ProfilZaberu::Dron) {
@@ -1282,15 +1413,17 @@ impl Aplikace {
         let (rezim, sila, zapnuto) = (s.rezim, s.sila, s.zapnuto);
         self.uzavri_tah();
         let export = std::mem::take(&mut self.panel.export);
-        self.zapis_auto(Faze::Pohyb, |a| a.uprav(|p| p.stabilizace = Some(s)));
-        let automaticke = std::mem::take(&mut self.automaticke_mereni);
-        let obnov = std::mem::take(&mut self.obnov_mereni);
-        if let Some(o) = &mut self.otevreny
-            && let Some(pred) = o.tah.take()
-            && pred.0 != o.p
-        {
-            o.historie.zapis_mereni(pred, automaticke, obnov);
-        }
+        self.zapis_auto(Faze::Pohyb, |a| {
+            a.uprav(|p| p.stabilizace = Some(s));
+            let automaticke = std::mem::take(&mut a.automaticke_mereni);
+            let obnov = std::mem::take(&mut a.obnov_mereni);
+            if let Some(o) = &mut a.otevreny
+                && let Some(pred) = o.tah.take()
+                && pred.0 != o.p
+            {
+                o.historie.zapis_mereni(pred, automaticke, obnov);
+            }
+        });
         self.panel.export = export;
         self.obnov_plan_dronu();
         let castecne = self.plan_dronu().is_some_and(|plan| sila - plan.sila > 1.);

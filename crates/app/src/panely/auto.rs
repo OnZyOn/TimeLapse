@@ -75,6 +75,14 @@ impl FullAuto {
             ..Default::default()
         }
     }
+    #[cfg(test)]
+    pub(crate) fn test_ceka_na_pohyb() -> Self {
+        Self {
+            aktualni: Some(Pohyb),
+            spusteno: true,
+            ..Default::default()
+        }
+    }
     pub fn faze(&self) -> Option<Faze> {
         self.aktualni
     }

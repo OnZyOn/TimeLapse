@@ -53,10 +53,16 @@ fn derivace(mat: &[Matice; 4], b: Shoda, v: [f64; 2]) -> [V; 2] {
     let d = mat.map(|m| zobraz(&m, b.a));
     from_fn(|i| from_fn(|j| (d[j][i] - v[i]) / KROK))
 }
-pub fn dolad(mut p: Poza, g: f64, body: &[Shoda], mez: f64) -> Poza {
+pub fn dolad(p: Poza, g: f64, body: &[Shoda], mez: f64) -> Poza {
+    dolad_model(p, g, body, mez, false)
+}
+pub(super) fn dolad_model(mut p: Poza, g: f64, body: &[Shoda], mez: f64, stativ: bool) -> Poza {
     for l in 0..6 {
         let m = p.matice(g);
-        let dm = from_fn(|i| zmena(p, i).matice(g));
+        let mut dm = from_fn(|i| zmena(p, i).matice(g));
+        if stativ {
+            dm[3] = m;
+        }
         let mut a = [[0.; 4]; 4];
         let mut r = [0.; 4];
         let s = mez * if l == 0 { 2. } else { 1. };
@@ -212,13 +218,18 @@ struct Rovnice {
     u: V,
     v: V,
 }
-fn sestav(p: &Par, pozy: &[Poza], g: f64) -> Rovnice {
+fn sestav(p: &Par, pozy: &[Poza], g: f64, stativ: bool) -> Rovnice {
     let (a, b) = (pozy[p.i], pozy[p.j]);
     let l = inverze(&b.matice(g));
     let r = a.matice(g);
     let m = krat(&l, &r);
-    let di = from_fn(|i| krat(&l, &zmena(a, i).matice(g)));
-    let dj = from_fn(|i| krat(&inverze(&zmena(b, i).matice(g)), &r));
+    let mut di = from_fn(|i| krat(&l, &zmena(a, i).matice(g)));
+    let mut dj = from_fn(|i| krat(&inverze(&zmena(b, i).matice(g)), &r));
+    if stativ {
+        // Nulové derivace vyřadí změnu měřítka z obou póz.
+        di[3] = m;
+        dj[3] = m;
+    }
     let mut t = Rovnice {
         ii: [[0.; 4]; 4],
         jj: [[0.; 4]; 4],
@@ -483,6 +494,16 @@ pub(super) fn spocitej(
     g: f64,
     over: &(impl Fn() -> Vysledek<()> + Sync),
 ) -> Vysledek<Vec<Poza>> {
+    optimalizuj(pary, meze, g, false, over)
+}
+
+pub(super) fn optimalizuj(
+    pary: &[Par],
+    meze: &[usize],
+    g: f64,
+    stativ: bool,
+    over: &(impl Fn() -> Vysledek<()> + Sync),
+) -> Vysledek<Vec<Poza>> {
     let n = *meze.last().unwrap();
     let mut pozy = vec![Poza::default(); n];
     let mut pevne = vec![true; n];
@@ -519,6 +540,9 @@ pub(super) fn spocitej(
                     b
                 };
                 pozy[l] = navaz(pozy[j], rel, g);
+                if stativ {
+                    pozy[l].meritko = 0.;
+                }
                 pevne[l] = false;
                 zname[l] = true;
                 fronta.push(std::cmp::Reverse(l));
@@ -539,7 +563,10 @@ pub(super) fn spocitej(
     }
     for _ in 0..12 {
         over()?;
-        let rov: Vec<_> = pary.par_iter().map(|p| sestav(p, &pozy, g)).collect();
+        let rov: Vec<_> = pary
+            .par_iter()
+            .map(|p| sestav(p, &pozy, g, stativ))
+            .collect();
         let d = pcg(pary, &rov, &pevne, over)?;
         if skalar(&d, &d) < 1e-14 {
             break;

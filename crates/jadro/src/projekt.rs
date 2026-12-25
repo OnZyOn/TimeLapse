@@ -971,4 +971,22 @@ mod zachytne_testy {
         p.stabilizace = Some(s);
         assert_eq!(ulozeny(&p).verze, 4);
     }
+    #[test]
+    fn projekt_1_4_se_zmerenym_stativem_ve_vetru() {
+        let d = tempfile::tempdir().unwrap();
+        let mut p = rada();
+        p.stabilizace = Some(Stabilizace {
+            profil: Some(ProfilZaberu::StativVitr),
+            mereni: Some(crate::MereniPohybu {
+                pozy: vec![crate::Poza::default(); p.snimky.len()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        p.uloz(d.path()).unwrap();
+        let otevreny = Projekt::otevri(d.path()).unwrap();
+        assert_eq!(otevreny.verze, 4);
+        assert!(otevreny.pohyb_zmeren());
+        assert_eq!(otevreny.stabilizace, p.stabilizace);
+    }
 }

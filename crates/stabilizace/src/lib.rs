@@ -1,6 +1,7 @@
 //! Měření pohybu kamery ze shodných bodů v sekvenci.
 mod parovani;
 mod rysy;
+mod vitr;
 mod vypocet;
 
 use jadro::stabilizace::koeficient;
@@ -16,6 +17,8 @@ pub struct Zadani<'a> {
     pub zkresleni: f32,
     /// Zkreslení odhadnout, `zkresleni` je jen výchozí hodnota.
     pub zkresleni_auto: bool,
+    /// Pevný stativ vystavený větru.
+    pub vitr: bool,
 }
 
 /// Spočítá pózu každého snímku. `None` je nečitelný snímek.
@@ -88,10 +91,17 @@ pub fn zmer(
             "The photos share too little detail. Try a different selection."
         ))
     };
+    let mut vitr = Vec::new();
     let mut mistni = Vec::new();
     for m in meze.windows(2) {
         let rozsah = pary.partition_point(|p| p.i < m[0])..pary.partition_point(|p| p.i < m[1]);
         let cast = &mut pary[rozsah];
+        if z.vitr
+            && let Some(p) = vitr::zmer(cast, m[0], m[1] - m[0], &over)?
+        {
+            vitr.push((m[0]..m[1], p));
+            continue;
+        }
         if let Some((_, bunky)) = drzaky.iter().find(|(i, _)| *i == m[0]) {
             parovani::bez_drzaku(cast, bunky, k);
         }
@@ -104,17 +114,22 @@ pub fn zmer(
         );
         parovani::vyber_pohyb(cast, k, &over)?;
     }
-    if pary.is_empty() && male.is_empty() {
+    if !vitr.is_empty() {
+        pary.retain(|p| !vitr.iter().any(|(r, _)| r.contains(&p.i)));
+    } else if pary.is_empty() && male.is_empty() {
         return Err(chyba());
     }
     postup(n + 1, celkem);
-    let (g, zkresleni) = if pary.is_empty() {
+    let (g, zkresleni) = if !vitr.is_empty() {
+        // Všechny části sdílejí jedinou kalibraci.
+        (0., 0.)
+    } else if pary.is_empty() {
         (0., z.zkresleni)
     } else {
         vypocet::kalibrace(&pary, z, &over)?
     };
     postup(n + 2, celkem);
-    let (mut pozy, kroky) = vypocet::vyres(
+    let (mut pozy, mut kroky) = vypocet::vyres(
         &mut pary,
         &mut mistni,
         &mut meze,
@@ -122,6 +137,10 @@ pub fn zmer(
         koeficient(zkresleni),
         &over,
     )?;
+    for (r, (p, k)) in vitr {
+        kroky[r.clone()].copy_from_slice(&k);
+        pozy[r].copy_from_slice(&p);
+    }
     let mut pocet = indexy.len();
     for (rozsah, p) in male {
         pocet += rozsah.len();

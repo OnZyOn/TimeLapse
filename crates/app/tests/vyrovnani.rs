@@ -61,6 +61,16 @@ fn stare_nastaveni_ma_odvozeny_profil_a_zmena_nezrusi_blikani() {
         assert_eq!(s.zkresleni_auto, profil == ProfilZaberu::Dron);
         assert_eq!(s.sila, 72.);
         assert_eq!(h.state().deflicker_plati(), Some(true));
+        // Vítr měří pohyb jinak, výsledek ostatních profilů se s ním nesdílí.
+        let vitr = profil == ProfilZaberu::StativVitr;
+        assert_eq!(s.mereni.is_none(), vitr);
+        if vitr {
+            h.state_mut()
+                .uprav(|p| p.stabilizace.as_mut().unwrap().mereni = pred.clone().unwrap().mereni);
+            h.state_mut()
+                .uprav(|p| p.stabilizace.as_mut().unwrap().profil = Some(ProfilZaberu::Stativ));
+            h.run_steps(2);
+        }
     }
     h.get_by_label("Dokreslit okraje pomocí AI");
     klepni(&mut h, "Nevyrovnávat");

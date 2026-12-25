@@ -472,6 +472,27 @@ fn vyhlad(y: &[f64], perioda: f64) -> Vec<f64> {
     x
 }
 
+#[test]
+fn mereni_se_sdili_jen_mimo_vitr() {
+    use ProfilZaberu::*;
+    let m = MereniPohybu::default();
+    let mut s = Stabilizace {
+        mereni: Some(m.clone()),
+        ..Default::default()
+    };
+    for profil in [Stativ, Kolejnice, Dron] {
+        s.nastav_profil(profil);
+        assert_eq!(s.mereni.as_ref(), Some(&m));
+    }
+    s.nastav_profil(StativVitr);
+    assert!(s.mereni.is_none());
+    s.mereni = Some(m.clone());
+    s.nastav_profil(StativVitr);
+    assert_eq!(s.mereni.as_ref(), Some(&m));
+    s.nastav_profil(Stativ);
+    assert!(s.mereni.is_none());
+}
+
 impl Stabilizace {
     pub fn profil_zaberu(&self) -> ProfilZaberu {
         self.profil.unwrap_or(match (self.dokresleni, self.rezim) {
@@ -482,6 +503,9 @@ impl Stabilizace {
     }
 
     pub fn nastav_profil(&mut self, profil: ProfilZaberu) {
+        if (self.profil == Some(ProfilZaberu::StativVitr)) != (profil == ProfilZaberu::StativVitr) {
+            self.mereni = None;
+        }
         self.profil = Some(profil);
         self.rezim = match profil {
             ProfilZaberu::Stativ | ProfilZaberu::StativVitr => RezimStabilizace::Zamknout,

@@ -5,6 +5,7 @@ const Z: Zadani = Zadani {
     strihy: &[],
     zkresleni: 0.,
     zkresleni_auto: true,
+    vitr: false,
 };
 fn sum(x: i32, y: i32) -> f64 {
     let mut v = (x as u32).wrapping_mul(2342317) ^ (y as u32).wrapping_mul(17771377);
@@ -1094,4 +1095,216 @@ fn drzak_v_rohu_za_letu() {
 #[test]
 fn prach_za_letu() {
     roh_pod_mraky(true, 0., true)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ScenaVetru {
+    Koruna,
+    Klid,
+    Cista,
+    Zakryta,
+}
+
+fn pokus_vitr(scena_vetru: ScenaVetru, jizda: f64) -> [f64; 2] {
+    use ScenaVetru::*;
+    let strom = matches!(scena_vetru, Koruna | Klid);
+    let klid = scena_vetru == Klid;
+    let zakryti = scena_vetru == Zakryta;
+    let pravda = |i| {
+        let p = trepani(i);
+        let k = if klid { 0. } else { 0.12 };
+        Poza::ze_slozek([p.x * k + jizda * i as f64, p.y * k, p.natoceni * k, 0.])
+    };
+    let snimky: Vec<_> = (0..16)
+        .into_par_iter()
+        .map(|i| {
+            let p = pravda(i);
+            if !strom {
+                let mut r = rysy(&scena(1024, i, p, 0., 0., 0.));
+                if zakryti {
+                    // Jen deset buněk je vidět trvale, ostatní střídavě zakryté.
+                    r.body
+                        .retain(|b| b.bunka < 10 || sum(b.bunka as i32, i as i32) > 0.06);
+                }
+                return Some(r);
+            }
+            let m = p.matice(0.);
+            let houpani = 0.016 * (i as f64 * 0.83).sin();
+            let o = Obraz::z_funkce(1024, 768, |x, y| {
+                let [mut a, b] = zobraz(
+                    &m,
+                    [(x as f64 + 0.5) / 640. - 0.8, (y as f64 + 0.5) / 640. - 0.6],
+                );
+                let sum = sum(x as i32 + 113 * i as i32, y as i32);
+                if b > 0.32 {
+                    return [(0.5 + 0.35 * sum) as f32; 3];
+                }
+                if ((a + houpani) / 0.72).powi(2) + ((b + 0.23) / 0.50).powi(2) < 1. {
+                    a += houpani;
+                }
+                let jas = 0.5
+                    + 0.38 * textura(a * 65., b * 65.)
+                    + 0.31 * textura(a * 31., b * 31.)
+                    + 0.23 * textura(a * 132., b * 132.);
+                [(jas + 0.008 * sum) as f32; 3]
+            });
+            Some(rysy(&o))
+        })
+        .collect();
+    [false, true].map(|vitr| {
+        let m = zmer(
+            &snimky,
+            Zadani {
+                vitr,
+                zkresleni_auto: false,
+                ..Z
+            },
+            || Ok(()),
+            |_, _| {},
+        )
+        .unwrap();
+        let mut chyba = 0.;
+        let mut meritko = 0f64;
+        for (i, p) in m.pozy.iter().enumerate() {
+            meritko = meritko.max(p.meritko.abs());
+            let mat = krat(&inverze(&pravda(i).matice(0.)), &p.matice(m.perspektiva));
+            for x in [-0.65, 0., 0.65] {
+                for y in [-0.48, 0., 0.48] {
+                    let [a, b] = zobraz(&mat, [x, y]);
+                    chyba += 640. * (a - x).hypot(b - y);
+                }
+            }
+        }
+        chyba /= 9. * snimky.len() as f64;
+        eprintln!("vitr={vitr} chyba={chyba:.5} meritko={meritko:.8}");
+        if vitr && !zakryti && jizda == 0. {
+            assert_eq!(meritko, 0.);
+            assert!(m.kroky.iter().flatten().all(|p| p.meritko == 0.));
+            assert_eq!((m.perspektiva, m.zkresleni), (0., 0.));
+        }
+        chyba
+    })
+}
+#[test]
+fn vitr_koruna() {
+    let [a, b] = pokus_vitr(ScenaVetru::Koruna, 0.);
+    assert!(b < 0.5 && b * 2. < a);
+}
+#[test]
+fn vitr_cisty() {
+    let [a, b] = pokus_vitr(ScenaVetru::Cista, 0.);
+    assert!(b <= a);
+}
+#[test]
+fn vitr_klid() {
+    let [_, b] = pokus_vitr(ScenaVetru::Klid, 0.);
+    assert!(b < 0.1);
+}
+#[test]
+fn vitr_jizda() {
+    let [a, b] = pokus_vitr(ScenaVetru::Cista, 0.012);
+    assert_eq!(a, b);
+}
+#[test]
+fn vitr_malo_bunek() {
+    let [a, b] = pokus_vitr(ScenaVetru::Zakryta, 0.);
+    assert!(b < 0.5);
+    assert_eq!(a, b);
+}
+#[test]
+fn vitr_pomala_jizda() {
+    let [a, b] = pokus_vitr(ScenaVetru::Cista, 0.003);
+    assert_eq!(a, b);
+}
+
+/// Skutečné fotky z klidného stativu dostanou známé chvění, takže známe pravdu.
+#[test]
+#[ignore = "Vyžaduje VITR_DATA se složkami fotek PPM"]
+fn vitr_na_skutecnych_fotkach() {
+    let cesta = std::env::var("VITR_DATA").unwrap();
+    let pravda = |i: usize| {
+        let p = trepani(i);
+        Poza::ze_slozek([p.x * 0.12, p.y * 0.12, p.natoceni * 0.12, 0.])
+    };
+    let mut slozky: Vec<_> = std::fs::read_dir(cesta)
+        .unwrap()
+        .map(|s| s.unwrap().path())
+        .collect();
+    slozky.sort();
+    for slozka in slozky {
+        let mut soubory: Vec<_> = std::fs::read_dir(&slozka)
+            .unwrap()
+            .map(|s| s.unwrap().path())
+            .collect();
+        soubory.sort();
+        let snimky: Vec<_> = soubory
+            .par_iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let d = std::fs::read(f).unwrap();
+                let mut casti = d.splitn(4, |&b| b == b'\n').skip(1);
+                let rozmer = std::str::from_utf8(casti.next().unwrap()).unwrap();
+                let (sirka, vyska) = rozmer.split_once(' ').unwrap();
+                let [sirka, vyska]: [usize; 2] = [sirka, vyska].map(|x| x.parse().unwrap());
+                let data = casti.nth(1).unwrap();
+                let vzorek = |x: f64, y: f64| {
+                    let x = x.clamp(0., (sirka - 2) as f64);
+                    let y = y.clamp(0., (vyska - 2) as f64);
+                    let (a, b) = (x as usize, y as usize);
+                    let (u, v) = (x - a as f64, y - b as f64);
+                    std::array::from_fn(|c| {
+                        let bod =
+                            |x, y| (f64::from(data[(y * sirka + x) * 3 + c]) / 255.).powf(2.2);
+                        ((bod(a, b) * (1. - u) + bod(a + 1, b) * u) * (1. - v)
+                            + (bod(a, b + 1) * (1. - u) + bod(a + 1, b + 1) * u) * v)
+                            as f32
+                    })
+                };
+                // Vnitřní výřez, aby posunutý obraz neměl prázdné okraje.
+                let (w, h) = (1024, 1024 * vyska / sirka);
+                let r = (w as f64).hypot(h as f64) / 2.;
+                let m = pravda(i).matice(0.);
+                let o = Obraz::z_funkce(w as u32, h as u32, |x, y| {
+                    let b = [
+                        (f64::from(x) + 0.5 - w as f64 / 2.) / r,
+                        (f64::from(y) + 0.5 - h as f64 / 2.) / r,
+                    ];
+                    let [a, b] = zobraz(&m, b);
+                    vzorek(
+                        sirka as f64 / 2. + a * r - 0.5,
+                        vyska as f64 / 2. + b * r - 0.5,
+                    )
+                });
+                Some(rysy(&o))
+            })
+            .collect();
+        for vitr in [false, true] {
+            let t = Instant::now();
+            let zadani = Zadani {
+                vitr,
+                zkresleni_auto: false,
+                ..Z
+            };
+            let m = zmer(&snimky, zadani, || Ok(()), |_, _| {}).unwrap();
+            let mut chyby = Vec::new();
+            for (i, p) in m.pozy.iter().enumerate() {
+                let mat = krat(&inverze(&pravda(i).matice(0.)), &p.matice(m.perspektiva));
+                for x in [-0.65, 0., 0.65] {
+                    for y in [-0.42, 0., 0.42] {
+                        let [a, b] = zobraz(&mat, [x, y]);
+                        chyby.push(615. * (a - x).hypot(b - y));
+                    }
+                }
+            }
+            eprintln!(
+                "{:?} vitr={vitr} průměr={:.3} px nejvíc={:.3} px odhad={} pevná={} {:?}",
+                slozka.file_name().unwrap(),
+                chyby.iter().sum::<f64>() / chyby.len() as f64,
+                chyby.iter().copied().fold(0., f64::max),
+                m.pozy.iter().filter(|p| p.odhad).count(),
+                m.pozy.iter().all(|p| p.meritko == 0.),
+                t.elapsed()
+            );
+        }
+    }
 }
