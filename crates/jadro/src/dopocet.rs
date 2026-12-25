@@ -332,9 +332,15 @@ impl Projekt {
         let Some(m) = self.mereni_dronu() else {
             return Vec::new();
         };
-        let Some((kroky, mez)) = self.kroky_otocek(m, vratit) else {
+        let Some((mut kroky, mez)) = self.kroky_otocek(m, vratit) else {
             return Vec::new();
         };
+        // Dlouhý nezměřený úsek je spíš mlha nebo voda, o otočce nic neříká.
+        for usek in kroky.chunk_by_mut(|a, b| a == b) {
+            if usek[0] == Krok::Nezmereny && usek.len() > NEZMERENA_OTOCKA {
+                usek.fill(Krok::Preruseni);
+            }
+        }
         let preruseni = |od: usize, do_: usize| kroky[od..do_].contains(&Krok::Preruseni);
         let rychle: Vec<_> = (0..kroky.len())
             .filter(|&i| match kroky[i] {
@@ -343,20 +349,41 @@ impl Projekt {
                 Krok::Preruseni => false,
             })
             .collect();
-        let otocky = rychle
+        let mut otocky: Vec<_> = rychle
             .chunk_by(|&a, &b| b - a <= 5 && !preruseni(a, b))
             .filter(|usek| {
                 let zmereny = || usek.iter().filter_map(|&i| kroky[i].delka());
                 zmereny().any(|d| d > SPOLECNE)
                     // Samotný nezměřený úsek (mlha, voda) otočka není.
-                    || (zmereny().next().is_some()
+                    || (zmereny().any(|d| d > 2. * mez)
                         && usek.iter().any(|&i| kroky[i] == Krok::Nezmereny))
                     || celkovy_posun(&kroky[usek[0]..=usek[usek.len() - 1]]) >= CELY_OBRAZ
             })
             // Snímky mezi posledním klidným před otočkou a prvním klidným po ní.
-            .map(|usek| usek[0] + 1..usek[usek.len() - 1] + 1);
+            .map(|usek| usek[0] + 1..usek[usek.len() - 1] + 1)
+            .collect();
 
         let n = self.snimky.len();
+        // Pár nezměřených snímků, po kterých obraz na předchozí vůbec nenavazuje:
+        // dron se mezitím otočil úplně jinam.
+        let mut od = 0;
+        for usek in m.pozy.chunk_by(|a, b| a.odhad == b.odhad) {
+            let r = od..od + usek.len();
+            od = r.end;
+            if usek[0].odhad
+                && usek.len() <= NEZMERENA_OTOCKA
+                && r.start > 0
+                && r.end < n
+                && (r.start..=r.end).any(|i| m.strihy.contains(&i))
+                && !(r.start..=r.end).any(|i| self.deflicker.strihy.contains(&i))
+                && (r.clone()).all(|i| {
+                    self.snimky[i].dopocet.is_none() && (vratit || !self.snimky[i].vynechan)
+                })
+            {
+                otocky.push(r);
+            }
+        }
+        otocky.sort_unstable_by_key(|r| r.start);
         let pouzite = |r: Range<usize>| {
             self.snimky[r]
                 .iter()
@@ -368,6 +395,7 @@ impl Projekt {
         let mut spojene: Vec<Range<usize>> = Vec::new();
         for r in otocky {
             match spojene.last_mut() {
+                Some(p) if r.start <= p.end => p.end = p.end.max(r.end),
                 Some(p) if pouzite(p.end..r.start) < NEJKRATSI && !(p.end..=r.start).any(strih) => {
                     p.end = r.end;
                 }
@@ -462,6 +490,8 @@ impl Projekt {
 pub(crate) const SPOLECNE: f64 = 0.4;
 /// Otočka, po které se obraz celý vymění.
 const CELY_OBRAZ: f64 = 1.;
+/// Nejvíc nezměřených kroků po sobě, které ještě mohou patřit k otočce.
+const NEZMERENA_OTOCKA: usize = 15;
 /// Kratší část videa mezi vystřiženými otočkami ani u kraje nezůstane.
 const NEJKRATSI: usize = 25;
 
@@ -680,6 +710,31 @@ mod testy {
         for q in &mut mereni(&mut p).pozy[40..60] {
             q.odhad = true;
         }
+        assert!(p.velke_otocky().is_empty());
+        // Ani když vedle ní dron zrychlí, nebo je u jednoho snímku pohyb jen svižnější.
+        let mut p = let_dronu(100, &[(39, 0.2)]);
+        for q in &mut mereni(&mut p).pozy[40..60] {
+            q.odhad = true;
+        }
+        assert!(p.velke_otocky().is_empty());
+        let mut p = let_dronu(100, &[(50, 0.08)]);
+        mereni(&mut p).pozy[53].odhad = true;
+        assert!(p.velke_otocky().is_empty());
+        // Po pár nezměřených snímcích je vidět něco úplně jiného.
+        let mut p = let_dronu(100, &[]);
+        for q in &mut mereni(&mut p).pozy[50..58] {
+            q.odhad = true;
+        }
+        assert!(p.velke_otocky().is_empty());
+        mereni(&mut p).strihy = vec![58];
+        let otocka = 50..58;
+        assert_eq!(p.velke_otocky(), [otocka.clone()]);
+        assert_eq!(p.vystrihni_velke_otocky(), 8);
+        assert!(p.velke_otocky().is_empty());
+        assert_eq!(p.vystrizene_otocky(), [otocka]);
+        p.snimky.iter_mut().for_each(|s| s.vynechan = false);
+        // Skutečný střih mezi záběry otočka není.
+        p.deflicker.strihy = vec![58];
         assert!(p.velke_otocky().is_empty());
         // Mírné kroky, které dohromady posunou obraz o celou šířku.
         let kroky: Vec<_> = (50..57).map(|i| (i, 0.16)).collect();

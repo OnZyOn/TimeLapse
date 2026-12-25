@@ -264,6 +264,18 @@ fn main() {
     if sam {
         println!("Kontrola {:?}", p.nastav_stabilizaci());
     }
+    // STRIH=1 vystřihne velké otočky jako FullAuto.
+    if std::env::var_os("STRIH").is_some() {
+        p.stabilizace
+            .as_mut()
+            .unwrap()
+            .nastav_profil(jadro::ProfilZaberu::Dron);
+        println!("Velké otočky {:?}", p.velke_otocky());
+        if p.vystrihni_velke_otocky() > 0 {
+            println!("Kontrola {:?}", p.nastav_stabilizaci());
+        }
+        s.nastav(&p);
+    }
     // OTOCKY=1 vloží do rychlých otoček dopočtené snímky jako tlačítko v aplikaci.
     if std::env::var_os("OTOCKY").is_some() {
         p.stabilizace
