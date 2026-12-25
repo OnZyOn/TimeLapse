@@ -45,6 +45,7 @@ fn cekej(s: &Stroj) -> Udalost {
         thread::sleep(Duration::from_millis(2));
     }
 }
+#[cfg(unix)]
 fn chyba(s: &Stroj) -> String {
     match cekej(s) {
         Udalost::Chyba { text, .. } => text,
