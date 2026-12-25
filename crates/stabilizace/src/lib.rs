@@ -154,6 +154,13 @@ pub fn zmer(
         koeficient(zkresleni),
         &over,
     )?;
+    if vitr.is_empty() && male.is_empty() {
+        let k = koeficient(zkresleni);
+        vypocet::dopln_hrube(&mut pozy, &mut kroky, &mut meze, z.strihy, g, |i| {
+            parovani::hruby_krok(snimky, i, i - 1, g, k)
+        });
+        over()?;
+    }
     if g == 0. && zkresleni == 0. && !z.vitr {
         for m in meze.windows(2) {
             let r = m[0]..m[1];

@@ -1735,3 +1735,148 @@ fn kotvy_dlouhe_sekvence_ridnou() {
         assert_eq!(pary.len(), hran);
     }
 }
+
+/// Neklid hotových snímků podle skutečných bodů, bez vlivu měření a plánu vyrovnání.
+/// Vrací medián a 90 % společného cuknutí a medián pohybu ob osm snímků.
+fn neklid_exportu(rysy: &[Rysy]) -> [f64; 3] {
+    let kvantil = |v: &mut Vec<f64>, q: f64| {
+        v.sort_unstable_by(f64::total_cmp);
+        v.get((v.len().saturating_sub(1) as f64 * q) as usize)
+            .copied()
+            .unwrap_or(0.)
+    };
+    let zrychleni = |d: usize| -> Vec<Option<[f64; 2]>> {
+        (d..rysy.len().saturating_sub(d))
+            .into_par_iter()
+            .map(|j| {
+                let [w, h] = rysy[j].rozmer.map(|x| x as f64);
+                let r = w.hypot(h) / 2. * 1920. / w;
+                let zpet = parovani::shody(&rysy[j], &rysy[j - d]);
+                let dal = parovani::shody(&rysy[j], &rysy[j + d]);
+                let mut slozky = [Vec::new(), Vec::new()];
+                for u in &zpet {
+                    if let Some(v) = dal.iter().find(|v| v.a == u.a) {
+                        for c in 0..2 {
+                            slozky[c].push(r * (u.b[c] - 2. * u.a[c] + v.b[c]));
+                        }
+                    }
+                }
+                (slozky[0].len() >= 20).then(|| slozky.map(|mut v| kvantil(&mut v, 0.5)))
+            })
+            .collect()
+    };
+    let z = zrychleni(1);
+    let mut cuknuti: Vec<_> = z
+        .windows(3)
+        .filter_map(|w| {
+            let [a, b, c] = [w[0]?, w[1]?, w[2]?];
+            Some((b[0] - (a[0] + c[0]) / 2.).hypot(b[1] - (a[1] + c[1]) / 2.))
+        })
+        .collect();
+    let mut dlouhe: Vec<_> = zrychleni(8)
+        .into_iter()
+        .flatten()
+        .map(|v| v[0].hypot(v[1]))
+        .collect();
+    [
+        kvantil(&mut cuknuti, 0.5),
+        kvantil(&mut cuknuti, 0.9),
+        kvantil(&mut dlouhe, 0.5),
+    ]
+}
+
+/// Porovná exporty téhož záběru, například ze dvou verzí aplikace.
+#[test]
+#[ignore = "Vyžaduje DRON_EXPORTY, dvě složky s body z dron_priprav_body oddělené čárkou"]
+fn dron_hotove_exporty() {
+    let cesty = std::env::var("DRON_EXPORTY").unwrap();
+    let (a, b) = cesty.split_once(',').unwrap();
+    let mut soubory: Vec<_> = std::fs::read_dir(a)
+        .unwrap()
+        .map(|s| s.unwrap().file_name())
+        .collect();
+    soubory.sort();
+    let mut souhrn = Vec::new();
+    for s in soubory {
+        let [x, y] = [a, b].map(|c| neklid_exportu(&nacti_rysy(&std::path::Path::new(c).join(&s))));
+        eprintln!("EXPORT {s:?} {x:.2?} → {y:.2?}");
+        souhrn.push(std::array::from_fn::<f64, 3, _>(|i| {
+            ((y[i] + 0.1) / (x[i] + 0.1)).ln()
+        }));
+    }
+    let n = souhrn.len() as f64;
+    let p: [f64; 3] = std::array::from_fn(|i| (souhrn.iter().map(|v| v[i]).sum::<f64>() / n).exp());
+    eprintln!(
+        "EXPORTY {n} poměr cuknutí ½ {:.3} 90% {:.3} ob osm {:.3}",
+        p[0], p[1], p[2]
+    );
+}
+
+#[test]
+fn hrube_kroky_spoji_plynuly_zaber() {
+    // Známá dráha: 12 snímků, kamera letí, natáčí se a přibližuje.
+    let draha: Vec<_> = (0..12)
+        .map(|i| {
+            let t = f64::from(i);
+            Poza::ze_slozek([0.03 * t, 0.01 * t, 0.02 * t, 0.005 * t])
+        })
+        .collect();
+    for g in [0., 0.8] {
+        let mezi = |j: usize, i: usize| {
+            let rel = krat(&inverze(&draha[j].matice(g)), &draha[i].matice(g));
+            let body = [[-0.6, -0.4], [0.6, -0.4], [0.6, 0.4], [-0.6, 0.4], [0.; 2]].map(|a| {
+                parovani::Shoda {
+                    a,
+                    b: zobraz(&rel, a),
+                    bunka: 0,
+                    vaha: 1.,
+                }
+            });
+            vypocet::dolad(Poza::default(), g, &body, 0.1)
+        };
+        let krok = |i: usize| Some(mezi(i - 1, i));
+        let nezmereno = Poza {
+            odhad: true,
+            ..Poza::default()
+        };
+        // Druhá část má vlastní počátek a snímky kolem ní se nezměřily.
+        let vychozi = || {
+            let mut pozy = draha.clone();
+            pozy[2] = nezmereno;
+            pozy[5..9].fill(nezmereno);
+            for (i, p) in pozy.iter_mut().enumerate().skip(9) {
+                *p = mezi(9, i);
+            }
+            (pozy, vec![None; 12], vec![0, 7, 12])
+        };
+        let sedi = |pozy: &[Poza]| {
+            for (p, q) in pozy.iter().zip(&draha) {
+                for b in [[0.; 2], [0.5, 0.3]] {
+                    let [x, y] = [p, q].map(|p| zobraz(&p.matice(g), b));
+                    let d = (x[0] - y[0]).hypot(x[1] - y[1]);
+                    assert!(d < 0.003, "{g}: {x:?} {y:?}");
+                }
+            }
+        };
+        let (mut pozy, mut kroky, mut meze) = vychozi();
+        vypocet::dopln_hrube(&mut pozy, &mut kroky, &mut meze, &[], g, krok);
+        assert_eq!(meze, [0, 12]);
+        assert!(pozy.iter().all(|p| !p.odhad) && kroky[5..=9].iter().all(Option::is_some));
+        sedi(&pozy);
+        // Střih zadaný uživatelem se nespojí.
+        let (mut pozy, mut kroky, mut meze) = vychozi();
+        vypocet::dopln_hrube(&mut pozy, &mut kroky, &mut meze, &[7], g, krok);
+        assert_eq!(meze, [0, 7, 12]);
+        assert!(!pozy[6].odhad && pozy[8].odhad && kroky[7].is_none());
+        sedi(&pozy[..7]);
+        // Bez společných bodů zůstane část samostatná, i když chybí až další krok.
+        for (chybi, cekane) in [(7, 7), (9, 9)] {
+            let (mut pozy, mut kroky, mut meze) = vychozi();
+            vypocet::dopln_hrube(&mut pozy, &mut kroky, &mut meze, &[], g, |i| {
+                krok(i).filter(|_| i != chybi)
+            });
+            assert_eq!(meze, [0, cekane, 12]);
+            assert_eq!(pozy[11], mezi(9, 11));
+        }
+    }
+}

@@ -302,6 +302,22 @@ pub fn spoj(
     Ok(rada)
 }
 
+/// Hrubý pohyb mezi sousedními snímky, kde hloubka scény nedovolí přesný model.
+/// Žádá shodu poloviny bodů, takže skutečný střih neprojde.
+pub fn hruby_krok(s: &[Option<Rysy>], i: usize, j: usize, g: f64, k: f64) -> Option<Poza> {
+    let (a, b) = (s[i].as_ref()?, s[j].as_ref()?);
+    let body: Vec<_> = shody(a, b).into_iter().map(|b| b.oprav(k)).collect();
+    if body.len() < 60 {
+        return None;
+    }
+    let [w, h] = a.rozmer.map(|x| x as f64);
+    let mez = 24. / w.hypot(h);
+    let p = crate::vypocet::dolad(model(&body, mez), g, &body, mez * 0.55);
+    // Skok přes větší kus obrazu vyhladit nejde, zůstane střihem.
+    let plynuly = odchylka(&p.matice(g), &JEDNOTKOVA, 2. * w / w.hypot(h)) < 0.18;
+    (plynuly && dost(&body, &p.matice(g), mez * mez, 30, MIN_BUNEK, 2)).then_some(p)
+}
+
 // Snímky bez jediné hrany se dopočítají ze sousedů.
 pub fn skupiny(pary: &[Par], n: usize) -> Vec<Vec<usize>> {
     let mut hrany = vec![Vec::new(); n];

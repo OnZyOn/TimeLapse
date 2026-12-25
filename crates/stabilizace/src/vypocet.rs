@@ -620,6 +620,85 @@ pub(super) fn optimalizuj(
     Ok(pozy)
 }
 
+/// Doplní polohy, které přesný model nezměřil, hrubými kroky mezi sousedy a spojí
+/// části, které od sebe oddělila jen hloubka scény. Vrací začátky zbylých částí.
+pub fn dopln_hrube(
+    pozy: &mut [Poza],
+    kroky: &mut [Option<Poza>],
+    meze: &mut Vec<usize>,
+    pevne: &[usize],
+    g: f64,
+    krok: impl Fn(usize) -> Option<Poza>,
+) {
+    let mut zacatek = 0;
+    while zacatek + 1 < meze.len() {
+        let zac = meze[zacatek];
+        let mut konec = meze[zacatek + 1];
+        let mut i = zac + 1;
+        // Začátek souvislé řady hrubých kroků.
+        let mut rada = None;
+        // Připojená část začala nezměřenými snímky, její zbytek má ještě vlastní počátek.
+        let mut cizi = false;
+        while i < konec || (zacatek + 2 < meze.len() && !pevne.contains(&i)) {
+            let nova_cast = i == konec;
+            let hruby = pozy[i].odhad || rada.is_some() || nova_cast;
+            // Poloha před sebou musí být známá, jinak není na co navázat.
+            let k = (hruby && !pozy[i - 1].odhad).then(|| krok(i)).flatten();
+            let Some(k) = k else {
+                if nova_cast {
+                    break;
+                }
+                if std::mem::take(&mut cizi) {
+                    zacatek += 1;
+                    meze.insert(zacatek, i);
+                }
+                rada = None;
+                i += 1;
+                continue;
+            };
+            if nova_cast {
+                meze.remove(zacatek + 1);
+                konec = meze[zacatek + 1];
+                cizi = true;
+            }
+            // Přesné složení: navaz při změně přiblížení s perspektivou ujíždí.
+            let mut p = rozloz(krat(&pozy[i - 1].matice(g), &k.matice(g)), g);
+            p.natoceni = rozvin(pozy[i - 1].natoceni, p.natoceni);
+            kroky[i] = Some(k);
+            if pozy[i].odhad {
+                pozy[i] = p;
+                rada.get_or_insert(i);
+            } else if std::mem::take(&mut cizi) {
+                pripoj(&mut pozy[i..konec], p, g);
+                rada = None;
+            } else if let Some(od) = rada.take() {
+                // Řada skončila u změřeného snímku, rozdíl se rozloží.
+                let (a, b) = (p.slozky(), pozy[i].slozky());
+                let n = (i - od + 1) as f64;
+                for (j, q) in pozy[od..i].iter_mut().enumerate() {
+                    let t = (j + 1) as f64 / n;
+                    let v = q.slozky();
+                    *q = Poza::ze_slozek(from_fn(|c| v[c] + t * (b[c] - a[c])));
+                }
+            }
+            i += 1;
+        }
+        zacatek += 1;
+    }
+}
+
+/// Přenese celou část tak, aby její první snímek ležel v póze `cil`.
+fn pripoj(pozy: &mut [Poza], cil: Poza, g: f64) {
+    let mut t = rozloz(krat(&cil.matice(g), &inverze(&pozy[0].matice(g))), g);
+    let p = navaz(t, pozy[0], g);
+    t.natoceni += rozvin(cil.natoceni, p.natoceni) - p.natoceni;
+    for p in pozy {
+        let odhad = p.odhad;
+        *p = navaz(t, *p, g);
+        p.odhad = odhad;
+    }
+}
+
 fn rozloz(m: Matice, g: f64) -> Poza {
     if g == 0. {
         return Poza::ze_slozek([
