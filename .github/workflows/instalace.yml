@@ -7,8 +7,6 @@ on:
       vydani:
         description: Značka vydání
         required: true
-  push:
-    branches: [zkouska-instalace]
 
 permissions:
   contents: write # Koncept vydání vidí jen token s právem zápisu.
@@ -24,7 +22,7 @@ jobs:
       - shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          VYDANI: ${{ inputs.vydani || 'zkouska' }}
+          VYDANI: ${{ inputs.vydani }}
         run: scripts/windows/zkouska.ps1
       - uses: actions/upload-artifact@v6
         if: ${{ !cancelled() }}
