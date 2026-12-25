@@ -22,6 +22,15 @@ impl Aplikace {
         let w = ui.available_width();
         let zmereno = p.pohyb_zmeren();
         if !zmereno {
+            if puvodni.mereni.is_some() {
+                odstavec(
+                    ui,
+                    t!(
+                        "Snímky se změnily, změřte pohyb znovu.",
+                        "Frames changed; measure motion again."
+                    ),
+                );
+            }
             odstavec(
                 ui,
                 t!(
@@ -48,7 +57,8 @@ impl Aplikace {
 
         let mut dalsi_misto = None;
         if let Some(m) = s.mereni.as_ref().filter(|_| zmereno) {
-            ui.collapsing(t!("Upřesnit", "Advanced"), |ui| {
+            ui.add_space(8.);
+            sekce(ui, t!("Upřesnit", "Advanced"), false, false, |ui| {
                 let procenta = Rozsah {
                     jednotka: " %",
                     ..Rozsah::KLADNY

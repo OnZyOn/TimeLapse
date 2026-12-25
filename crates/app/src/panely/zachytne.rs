@@ -1,5 +1,5 @@
-use crate::{aplikace::Aplikace, ikony::Ikona, prvky::*};
-use eframe::egui::Ui;
+use crate::{aplikace::Aplikace, ikony::Ikona, prvky::*, vzhled::*};
+use eframe::egui::{Align2, Sense, Stroke, StrokeKind, Ui, WidgetInfo, accesskit::Role, vec2};
 use jadro::{MAX_ZACHYTNYCH, t, tf};
 impl Aplikace {
     pub fn oznacene(&self) -> Vec<usize> {
@@ -91,12 +91,36 @@ impl Aplikace {
         for (j, &i) in klice.iter().enumerate() {
             let nazev = format!("{}. {}", j + 1, self.nazev_fotky(i));
             ui.horizontal(|ui| {
-                if Tl::nove(&nazev)
-                    .sirka(ui.available_width() - 40.)
-                    .ukaz(ui)
-                    .on_hover_text(&nazev)
-                    .clicked()
-                {
+                let (r, o) = ui.allocate_exact_size(
+                    vec2((ui.available_width() - 40.).max(0.), RADEK),
+                    Sense::click(),
+                );
+                let vybrana = i == ted;
+                let vypln = if vybrana {
+                    PRVEK_VYBRANY
+                } else if o.hovered() || o.has_focus() {
+                    PRVEK_NAD
+                } else {
+                    PRVEK
+                };
+                let p = ui.painter();
+                p.rect_filled(r, RADIUS, vypln);
+                if vybrana {
+                    p.rect_stroke(r, RADIUS, Stroke::new(1., MODRA_SVETLA), StrokeKind::Inside);
+                }
+                text_do(
+                    p,
+                    r.left_center() + vec2(10., 0.),
+                    Align2::LEFT_CENTER,
+                    &nazev,
+                    zaklad(),
+                    TEXT,
+                    r.width() - 20.,
+                );
+                o.widget_info(|| {
+                    WidgetInfo::selected(Role::Button, ui.is_enabled(), vybrana, &nazev)
+                });
+                if o.on_hover_text(&nazev).clicked() {
                     self.jdi(i);
                 }
                 if IkonaTl::nova(

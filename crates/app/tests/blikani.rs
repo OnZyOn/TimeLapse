@@ -1,6 +1,6 @@
 mod spolecne;
 
-use eframe::egui::{Event, Key, Modifiers, Pos2, Rect, Shape, pos2, vec2};
+use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Shape, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use jadro::Jazyk;
 use spolecne::*;
@@ -138,16 +138,32 @@ fn tah_bodu_a_smazani_dvojklikem_nebo_delete() {
     h.state_mut().zpet(true);
     h.run_steps(3);
     let bod = bod_cile(&h, Some(od.x));
-    for _ in 0..2 {
-        mys(&mut h, bod, true);
-        mys(&mut h, bod, false);
+    // Krok testu trvá čtvrt sekundy, oba stisky proto musí přijít najednou.
+    for dole in [true, false, true, false] {
+        h.input_mut().events.push(Event::PointerButton {
+            pos: bod,
+            button: PointerButton::Primary,
+            pressed: dole,
+            modifiers: Modifiers::NONE,
+        });
     }
+    h.run_steps(2);
     assert!(p(&h).deflicker.dlouhodoba.is_empty());
     h.state_mut().zpet(false);
     h.run_steps(3);
-    let bod = bod_cile(&h, Some(od.x));
+    assert_eq!(p(&h).deflicker.dlouhodoba.len(), 1);
+    let bod = h
+        .output()
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Circle(c) if c.radius == 4.5 => Some(c.center),
+            _ => None,
+        })
+        .expect("obnovený bod jasu se vykreslil");
     mys(&mut h, bod, true);
     mys(&mut h, bod, false);
+    assert_eq!(p(&h).deflicker.dlouhodoba.len(), 1);
     klavesa(&mut h, Modifiers::NONE, Key::Delete);
     assert!(p(&h).deflicker.dlouhodoba.is_empty());
 }

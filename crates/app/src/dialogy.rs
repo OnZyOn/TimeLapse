@@ -43,6 +43,12 @@ fn prevlada_dron(i: &Import) -> bool {
     i.fotky.iter().filter(|f| je_dron(&f.meta)).count() > i.fotky.len() / 2
 }
 
+#[derive(Default)]
+pub struct VolbyAuto {
+    zapnuto: bool,
+    ucty: bool,
+}
+
 pub enum Dialog {
     Import {
         import: Box<Import>,
@@ -50,6 +56,7 @@ pub enum Dialog {
         jen_stred: bool,
         dron: bool,
         ukaz_hdr: bool,
+        auto: VolbyAuto,
     },
     Nastaveni,
     Ucty,
@@ -70,6 +77,7 @@ impl Dialog {
         let delka = i.serie.as_ref().map_or(1, |s| s.delka);
         let dron = prevlada_dron(&i);
         Self::Import {
+            auto: Default::default(),
             ukaz_hdr: i.serie.is_some(),
             import: Box::new(i),
             delka,
@@ -150,7 +158,17 @@ impl Aplikace {
             .show(&ctx, |ui| {
                 ui.set_width(w);
                 ui.spacing_mut().item_spacing.y = 0.;
-                self.obsah_dialogu(ui, &mut d)
+                if matches!(d, Dialog::Import { .. }) {
+                    let vyska = (ctx.content_rect().height() - 72.).max(200.);
+                    egui::ScrollArea::vertical()
+                        .max_height(vyska)
+                        // Bez toho by okno zůstalo nízké a tlačítka by se schovala.
+                        .min_scrolled_height(vyska)
+                        .show(ui, |ui| self.obsah_dialogu(ui, &mut d))
+                        .inner
+                } else {
+                    self.obsah_dialogu(ui, &mut d)
+                }
             });
         let zavrit = o.inner == Co::Zavrit || (zavira && o.should_close());
         // Akce uvnitř mohla otevřít jiný dialog, ten má přednost.
@@ -167,7 +185,19 @@ impl Aplikace {
                 jen_stred,
                 dron,
                 ukaz_hdr,
-            } => self.dialog_importu(ui, import, delka, jen_stred, dron, ukaz_hdr),
+                auto,
+            } => {
+                if auto.ucty {
+                    if self.dialog_uctu(ui) == Co::Zavrit
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        auto.ucty = false;
+                    }
+                    Co::Zustat
+                } else {
+                    self.dialog_importu(ui, import, delka, jen_stred, dron, ukaz_hdr, auto)
+                }
+            }
             Dialog::Nastaveni => self.dialog_nastaveni(ui),
             Dialog::Ucty => self.dialog_uctu(ui),
             Dialog::Aktualizace => self.dialog_aktualizace(ui),
@@ -564,10 +594,17 @@ impl Aplikace {
 
     pub fn potvrd_import(&mut self, i: Import, delka: usize, jen_stred: bool) {
         let dron = prevlada_dron(&i);
-        self.potvrd_import_s_dronem(i, delka, jen_stred, dron);
+        self.potvrd_import_s_dronem(i, delka, jen_stred, dron, false);
     }
 
-    fn potvrd_import_s_dronem(&mut self, i: Import, delka: usize, jen_stred: bool, dron: bool) {
+    fn potvrd_import_s_dronem(
+        &mut self,
+        i: Import,
+        delka: usize,
+        jen_stred: bool,
+        dron: bool,
+        auto: bool,
+    ) {
         let (mut p, zbytek) = i.projekt(delka);
         for s in &mut p.snimky {
             s.jen_reference = jen_stred && delka > 1;
@@ -579,9 +616,10 @@ impl Aplikace {
             ));
             return;
         }
-        self.prejdi(Dalsi::DokoncitImport(Box::new(p), zbytek, dron));
+        self.prejdi(Dalsi::DokoncitImport(Box::new(p), zbytek, dron, auto));
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn dialog_importu(
         &mut self,
         ui: &mut Ui,
@@ -590,6 +628,7 @@ impl Aplikace {
         jen_stred: &mut bool,
         dron: &mut bool,
         ukaz_hdr: &mut bool,
+        auto: &mut VolbyAuto,
     ) -> Co {
         let n = i.fotky.len();
         titulek(
@@ -787,28 +826,66 @@ impl Aplikace {
                 });
         }
         ui.add_space(8.);
-        zaskrtnuti(
-            ui,
-            dron,
-            t!("Vyrovnat roztřesený záběr", "Stabilize shaky footage"),
-        );
+        zaskrtnuti(ui, &mut auto.zapnuto, "FullAuto");
         odstavec(
             ui,
             t!(
-                "Pro dron, kolejnici i stativ ve větru",
-                "For drones, sliders and tripods in the wind"
+                "AI udělá všechny úpravy za vás. Na konci porovnáte video před a po a spustíte export.",
+                "AI will make all edits for you. At the end, compare the video before and after and start the export."
             ),
         );
+        ui.add_space(8.);
+        let mut prihlasit = false;
+        if auto.zapnuto {
+            self.vyber_sluzby_s_nazvem(ui, t!("Místní AI", "Local AI"));
+            let sluzba = self.nastaveni.sluzba;
+            self.ucet(ui, sluzba);
+            prihlasit = !matches!(self.asist.stav(sluzba), Some(asistent::Stav::Prihlasen(_)));
+            if sluzba != Sluzba::Lokalni {
+                odstavec(
+                    ui,
+                    t!(
+                        "Službě se odešlou zmenšené náhledy záchytných fotek.",
+                        "Reduced-size previews of keyframes will be sent to the service."
+                    ),
+                );
+            }
+        } else {
+            zaskrtnuti(
+                ui,
+                dron,
+                t!("Vyrovnat roztřesený záběr", "Stabilize shaky footage"),
+            );
+            odstavec(
+                ui,
+                t!(
+                    "Pro dron, kolejnici i stativ ve větru",
+                    "For drones, sliders and tripods in the wind"
+                ),
+            );
+        }
         let mut co = Co::Zustat;
         tlacitka(ui, |ui| {
-            if Tl::hlavni(t!("Vytvořit projekt", "Create project"))
-                .vyska(34.)
-                .povoleno(snimku > 0)
-                .ukaz(ui)
-                .clicked()
+            if Tl::hlavni(if prihlasit {
+                if self.nastaveni.sluzba == Sluzba::Lokalni {
+                    t!("Nastavit místní AI", "Set up local AI")
+                } else {
+                    t!("Přihlásit se", "Sign in")
+                }
+            } else {
+                t!("Vytvořit projekt", "Create project")
+            })
+            .vyska(34.)
+            .povoleno(snimku > 0)
+            .ukaz(ui)
+            .clicked()
                 || ui.input(|i| i.key_pressed(egui::Key::Enter)) && snimku > 0
             {
-                self.potvrd_import_s_dronem(i.clone(), *delka, *jen_stred, *dron);
+                if prihlasit {
+                    auto.ucty = true;
+                    return;
+                }
+                self.potvrd_import_s_dronem(i.clone(), *delka, *jen_stred, *dron, auto.zapnuto);
                 co = Co::Zavrit;
             }
             if tl(t!("Zrušit", "Cancel")).ukaz(ui).clicked()
@@ -1009,8 +1086,8 @@ impl Aplikace {
             t!("Účty", "Accounts"),
             Some(t!(
                 crate::platforma(
-                    "Claude a ChatGPT používají vaše předplatné, přihlásíte se na jejich oficiální stránce i účtem Google. Aplikace nikdy nevidí heslo ani přístupový klíč. Lokální AI běží v tomto Macu bez účtu.",
-                    "Claude a ChatGPT používají vaše předplatné, přihlásíte se na jejich oficiální stránce i účtem Google. Aplikace nikdy nevidí heslo ani přístupový klíč. Lokální AI běží v tomto počítači bez účtu."
+                    "Claude a ChatGPT používají vaše předplatné, přihlásíte se na jejich oficiální stránce i účtem Google. Aplikace nikdy nevidí heslo ani přístupový klíč. Místní AI běží v tomto Macu bez účtu.",
+                    "Claude a ChatGPT používají vaše předplatné, přihlásíte se na jejich oficiální stránce i účtem Google. Aplikace nikdy nevidí heslo ani přístupový klíč. Místní AI běží v tomto počítači bez účtu."
                 ),
                 crate::platforma(
                     "Claude and ChatGPT use your subscription. You sign in on their official pages, with Google if you like. TimeLapse never sees your password or access key. Local AI runs on this Mac without an account.",

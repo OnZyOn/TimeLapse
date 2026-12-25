@@ -538,7 +538,7 @@ impl Stroj {
         }
         h
     }
-    pub(super) fn zobraz(&self, i: usize, r: Rezim, max: u32) -> Option<Nahled> {
+    pub(super) fn zobraz(&self, i: usize, r: Rezim, max: u32, hotovy: bool) -> Option<Nahled> {
         let v = self.verze()?;
         let n = v.p.snimky.len();
         if i >= n || max == 0 {
@@ -564,7 +564,7 @@ impl Stroj {
         let hra = a.hra;
         let exportuje = a.exportuje;
         a.obnov_opar(i);
-        if let Some((_, t)) = a.nouzovy.as_ref().filter(|(j, _)| *j == k) {
+        if !hotovy && let Some((_, t)) = a.nouzovy.as_ref().filter(|(j, _)| *j == k) {
             return Some(Nahled {
                 sirka: t.width(),
                 vyska: t.height(),
@@ -582,7 +582,7 @@ impl Stroj {
         drop(a);
         if x.is_none() {
             self.zadej(&v, Ukol::Zobraz(k), 0)
-        } else if !hra
+        } else if (hotovy || !hra)
             && !exportuje
             && x.as_ref().is_some_and(|x| x.1)
             && !zam(&self.0.fronta).zadane.contains(&Ukol::Zobraz(k))
@@ -608,7 +608,12 @@ impl Stroj {
                 }
             }
         }
-        x.or(zaloha).map(|(textura, docasny)| Nahled {
+        let vybrany = if hotovy {
+            x.filter(|(_, docasny)| !docasny)
+        } else {
+            x.or(zaloha)
+        };
+        vybrany.map(|(textura, docasny)| Nahled {
             sirka: textura.width(),
             vyska: textura.height(),
             textura,
@@ -813,7 +818,11 @@ impl Verze {
             max_strana: max,
             ..Default::default()
         };
-        if r != Rezim::Pred {
+        if r == Rezim::PredOrez {
+            q.zobrazeni = None;
+            q.geometrie.narovnani = 0.;
+        }
+        if !matches!(r, Rezim::Pred | Rezim::PredOrez) {
             q.upravy = self.p.upravy(i);
             q.masky = Some(self.p.masky_snimku(i));
             q.skvrny = self.p.skvrny.clone();
@@ -931,7 +940,8 @@ impl Verze {
                 };
                 let pomer =
                     ((pravy - l) * x as f32).max((b - t) * y as f32) / w.max(h).max(1) as f32;
-                let priblizeni = self.plan.as_ref().map_or(1., |p| p.priblizeni);
+                let plan = self.plan.as_deref().filter(|_| r != Rezim::PredOrez);
+                let priblizeni = plan.map_or(1., |p| p.priblizeni);
                 let cil = ((max as f32 * priblizeni / pomer).ceil() as u32).min(w.max(h));
                 let (z, okraj, nouzove) = if ostry && cil > 1024 {
                     let _z = zam(&self.data.ostry);
@@ -954,7 +964,9 @@ impl Verze {
                         if a.exportuje {
                             return Ok(());
                         }
-                        a.velke.dej(&(i, cil, self.rev_zdroje))
+                        (r != Rezim::PredOrez)
+                            .then(|| a.velke.dej(&(i, cil, self.rev_zdroje)))
+                            .flatten()
                     };
                     if let Some(z) = ulozeny {
                         z
@@ -964,7 +976,7 @@ impl Verze {
                         let o = self.dekoduj(i, max, true, &|| over().is_err())?;
                         let (o, b, nouzove) = pripravi_zdroj(
                             o,
-                            self.plan.as_deref().map(|p| (p, &self.p.geometrie)),
+                            plan.map(|p| (p, &self.p.geometrie)),
                             s.0.limity,
                             i,
                             |j| {
@@ -1001,14 +1013,15 @@ impl Verze {
                         if a.exportuje {
                             return Ok(());
                         }
-                        if !nouzove {
+                        if !nouzove && r != Rezim::PredOrez {
                             a.velke.vloz((i, cil, self.rev_zdroje), z.clone(), 2);
                         }
                         z
                     }
                 } else {
                     if viditelny
-                        && !chybi(self.plan.as_deref(), i)
+                        && r != Rezim::PredOrez
+                        && !chybi(plan, i)
                         && let Some(a) = self.rychly(i)
                     {
                         let o = vlozeny(&a);
@@ -1018,7 +1031,13 @@ impl Verze {
                         zam(ram).textury.vloz(k, (tex, true), 8);
                         s.bud()
                     }
-                    let Ok(z) = self.zdroj_pro(s, i, viditelny) else {
+                    let zdroj = if r == Rezim::PredOrez {
+                        self.nacti_pracovni(s, i, viditelny, None)
+                            .map(|o| (m.nahraj(&o), [0; 4], false))
+                    } else {
+                        self.zdroj_pro(s, i, viditelny)
+                    };
+                    let Ok(z) = zdroj else {
                         return Ok(());
                     };
                     z
@@ -1029,7 +1048,9 @@ impl Verze {
                 } else {
                     q
                 };
-                self.nastav_okraj(&mut q, i, okraj);
+                if r != Rezim::PredOrez {
+                    self.nastav_okraj(&mut q, i, okraj);
+                }
                 let tex = m.vykresli_texturu(&z, &q)?;
                 let mut a = zam(ram);
                 if (ostry || max > 1024) && a.exportuje {

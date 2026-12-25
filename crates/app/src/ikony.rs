@@ -31,6 +31,7 @@ pub enum Ikona {
     Export,
     Ulozit,
     Porovnat,
+    DelenePorovnani,
     Orez,
     OtocitVlevo,
     OtocitVpravo,
@@ -281,6 +282,12 @@ pub fn kresli(p: &Painter, stred: Pos2, ikona: Ikona, barva: Color32) {
             i.cara(&[(-3., -6.), (-3., -2.75), (2., -2.75), (2., -6.)]);
             i.cara(&[(-3.5, 6.), (-3.5, 1.5), (3.5, 1.5), (3.5, 6.)]);
         }
+        DelenePorovnani => {
+            i.ram(-7.5, -5.5, 7.5, 5.5, 1.5);
+            i.cara(&[(0., -7.5), (0., 7.5)]);
+            i.cara(&[(-3., -2.), (-5., 0.), (-3., 2.)]);
+            i.cara(&[(3., -2.), (5., 0.), (3., 2.)]);
+        }
         Porovnat => {
             i.ram(-7.5, -5.5, 7.5, 5.5, 1.5);
             i.plny(-7., -5., 0., 5., 0.);
@@ -463,6 +470,7 @@ pub const VSECHNY: &[Ikona] = {
         Export,
         Ulozit,
         Porovnat,
+        DelenePorovnani,
         Orez,
         OtocitVlevo,
         OtocitVpravo,

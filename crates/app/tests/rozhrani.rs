@@ -254,6 +254,7 @@ fn import_vytvori_hdr_projekt_a_preskupeni_nic_neztrati() {
     let mut h = aplikace(d.path(), VELKE, 1.);
     h.state_mut().dialog = Some(Dialog::novy_import(import(d.path())));
     h.run_steps(3);
+    uloz(&mut h, "import-fullauto");
     klepni(&mut h, "Vytvořit projekt");
     assert_eq!(p(&h).snimky.len(), 20);
     assert_eq!(h.state().pohled.krok, Krok::Hdr);
@@ -611,4 +612,139 @@ fn zkratky_na_ceske_klavesnici() {
     uloz(&mut h, "zkratky");
     klavesa(&mut h, Modifiers::NONE, Key::Escape);
     assert!(h.state().dialog.is_none());
+}
+
+/// Celý postup FullAuto na skutečných fotkách s místní AI. Složku jen čte, nic neodesílá:
+/// TIMELAPSE_FOTKY=/cesta TIMELAPSE_POCET=120 cargo test --release -p timelapse -- --ignored fullauto_na
+#[test]
+#[ignore = "potřebuje složku skutečných fotografií a místní AI"]
+fn fullauto_na_skutecnych_fotkach() {
+    let _c = cip();
+    let zdroj = PathBuf::from(std::env::var_os("TIMELAPSE_FOTKY").expect("TIMELAPSE_FOTKY"));
+    let n: usize = std::env::var("TIMELAPSE_POCET")
+        .ok()
+        .and_then(|x| x.parse().ok())
+        .unwrap_or(120);
+    let stitek = std::env::var("TIMELAPSE_STITEK").unwrap_or_else(|_| "auto".into());
+    let fotky: Vec<_> = najdi_fotky(&zdroj).unwrap().into_iter().take(n).collect();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = aplikace(d.path(), VELKE, 2.);
+    let zacatek = std::time::Instant::now();
+    let krok = |h: &mut H| {
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    h.state_mut().nastaveni.sluzba = asistent::Sluzba::Lokalni;
+    // Místní AI běží na tomto počítači, kvůli ní se povolí spojení.
+    h.state_mut().prostredi.offline = false;
+    h.state_mut().obnov_ucty();
+    h.state_mut().prijmi(fotky);
+    while h.state().dialog.is_none() {
+        assert!(zacatek.elapsed().as_secs() < 120, "import trvá moc dlouho");
+        krok(&mut h);
+    }
+    h.run_steps(3);
+    klepni(&mut h, "FullAuto");
+    for _ in 0..150 {
+        krok(&mut h);
+    }
+    uloz(&mut h, &format!("{stitek}-00-import"));
+    klepni(&mut h, "Vytvořit projekt");
+    let mut posledni = None;
+    let mut poradi = 1;
+    while h.query_by_label("Upravit ručně").is_none() {
+        assert!(
+            zacatek.elapsed().as_secs() < 1500,
+            "FullAuto trvá moc dlouho"
+        );
+        krok(&mut h);
+        let k = h.state().pohled.krok;
+        if posledni != Some(k) {
+            for _ in 0..40 {
+                krok(&mut h);
+            }
+            println!("{:>6.1} s {k:?}", zacatek.elapsed().as_secs_f32());
+            uloz(&mut h, &format!("{stitek}-{poradi:02}-beh-{k:?}"));
+            poradi += 1;
+            posledni = Some(k);
+        }
+        if h.query_by_label("Zkusit znovu").is_some() {
+            uloz(&mut h, &format!("{stitek}-chyba"));
+            panic!("FullAuto skončil chybou, viz obrázek {stitek}-chyba");
+        }
+    }
+    println!("{:>6.1} s porovnání", zacatek.elapsed().as_secs_f32());
+    assert!(h.state().uloha(stroj::Uloha::Export).is_none());
+    let stred = h.state().n() / 2;
+    h.state_mut().jdi(stred);
+    for _ in 0..120 {
+        krok(&mut h);
+    }
+    uloz(&mut h, &format!("{stitek}-20-porovnani"));
+    println!("záchytné {:?}", p(&h).klice.keys().collect::<Vec<_>>());
+    println!("rozložení {:?}", p(&h).rozlozeni);
+    for (i, u) in &p(&h).klice {
+        println!(
+            "úpravy {i}: exp {} kon {} svě {} stí {} bílá {} čer {} tep {} živ {} zře {} opar {}",
+            u.expozice,
+            u.kontrast,
+            u.svetla,
+            u.stiny,
+            u.bila,
+            u.cerna,
+            u.teplota,
+            u.zivost,
+            u.zretelnost,
+            u.opar
+        );
+    }
+    println!(
+        "profil {:?}",
+        p(&h)
+            .stabilizace
+            .as_ref()
+            .map(|s| (s.zapnuto, s.profil_zaberu()))
+    );
+    let bok = &h.state().otevreny.as_ref().unwrap().bok;
+    println!("blikání {:?} -> {:?}", bok.rms_pred, bok.rms_po);
+    // Obloha jako zdroj jasu: maska se má najít a ukázat v náhledu.
+    h.state_mut().nastav_krok(Krok::Deflicker);
+    h.state_mut().uprav(|p| p.deflicker.nebe = true);
+    let hledani = std::time::Instant::now();
+    loop {
+        krok(&mut h);
+        if matches!(
+            h.state().stroj.stav_nebe(),
+            Some(stroj::StavNebe::Nalezena(_) | stroj::StavNebe::Nenalezena)
+        ) {
+            break;
+        }
+        assert!(
+            hledani.elapsed().as_secs() < 60,
+            "hledání oblohy trvá dlouho"
+        );
+    }
+    println!(
+        "nebe: {} za {:.1} s",
+        matches!(
+            h.state().stroj.stav_nebe(),
+            Some(stroj::StavNebe::Nalezena(_))
+        ),
+        hledani.elapsed().as_secs_f32()
+    );
+    for _ in 0..90 {
+        krok(&mut h);
+    }
+    uloz(&mut h, &format!("{stitek}-21-nebe"));
+    h.state_mut().zpet(false);
+    for (i, k) in Krok::VSE.into_iter().enumerate() {
+        if k == Krok::Hdr {
+            continue;
+        }
+        h.state_mut().nastav_krok(k);
+        for _ in 0..90 {
+            krok(&mut h);
+        }
+        uloz(&mut h, &format!("{stitek}-3{i}-krok-{k:?}"));
+    }
 }

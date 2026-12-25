@@ -291,7 +291,8 @@ impl Aplikace {
         match n.over(self.n()) {
             Ok(n) => {
                 self.asist.navrh = Some(n);
-                self.asist.ukaz_navrh = self.pohled.krok == crate::aplikace::Krok::Upravy;
+                self.asist.ukaz_navrh = !self.panel.auto.upravuje_ai()
+                    && self.pohled.krok == crate::aplikace::Krok::Upravy;
                 self.asist.chyba = None;
                 self.pohled.pred = false;
             }
@@ -321,6 +322,7 @@ impl Aplikace {
         if self
             .projekt()
             .is_some_and(|p| (n.jen_klice || p.deflicker.zapnuto) && p.snimky.len() > 1)
+            && !self.panel.auto.upravuje_ai()
             && self.deflicker_plati() != Some(true)
         {
             self.dialog = Some(Dialog::SpustitDeflicker);
@@ -331,7 +333,7 @@ impl Aplikace {
         self.asist.navrh = None;
         self.asist.ukaz_navrh = false;
     }
-    fn zeptej_se(&mut self, oznacene: Vec<usize>) {
+    pub(super) fn zeptej_se(&mut self, oznacene: Vec<usize>, auto: Option<&str>) {
         if self.prostredi.offline {
             return;
         }
@@ -348,8 +350,8 @@ impl Aplikace {
         let (stroj, sluzba, zadani, souhlas, ctx) = (
             self.stroj.clone(),
             self.nastaveni.sluzba,
-            self.asist.zadani.trim().to_owned(),
-            self.nastaveni.sluzba == Sluzba::Lokalni || self.nastaveni.souhlas,
+            auto.unwrap_or(self.asist.zadani.trim()).to_owned(),
+            self.nastaveni.sluzba == Sluzba::Lokalni || self.nastaveni.souhlas || auto.is_some(),
             self.ctx.clone(),
         );
         let model = match sluzba {
@@ -542,6 +544,9 @@ impl Aplikace {
     }
 
     pub(crate) fn vyber_sluzby(&mut self, ui: &mut Ui) {
+        self.vyber_sluzby_s_nazvem(ui, Sluzba::Lokalni.nazev());
+    }
+    pub(crate) fn vyber_sluzby_s_nazvem(&mut self, ui: &mut Ui, mistni: &str) {
         let w = ui.available_width();
         let mut sluzba = self.nastaveni.sluzba;
         if prepinac_s_id(
@@ -549,7 +554,11 @@ impl Aplikace {
             "Služba",
             jadro::t!("Služba", "Service"),
             &mut sluzba,
-            &[Sluzba::Claude, Sluzba::ChatGpt, Sluzba::Lokalni].map(|s| (s, s.nazev())),
+            &[
+                (Sluzba::Claude, Sluzba::Claude.nazev()),
+                (Sluzba::ChatGpt, Sluzba::ChatGpt.nazev()),
+                (Sluzba::Lokalni, mistni),
+            ],
             w,
         ) {
             match crate::soubory::vymen_souhlas(
@@ -775,7 +784,7 @@ impl Aplikace {
             let o = o.on_disabled_hover_text(if muze {
                 jadro::t!("Nejdřív napište zadání.", "Enter a request first.")
             } else if sluzba == Sluzba::Lokalni {
-                jadro::t!("Nejdřív připravte lokální AI.", "Set up Local AI first.")
+                jadro::t!("Nejdřív připravte místní AI.", "Set up Local AI first.")
             } else {
                 jadro::t!(
                     "Nejdřív se přihlaste ke službě.",
@@ -783,7 +792,7 @@ impl Aplikace {
                 )
             });
             if o.clicked() {
-                self.zeptej_se(oznacene);
+                self.zeptej_se(oznacene, None);
             }
         }
         if let Some(e) = &self.asist.chyba {
@@ -931,7 +940,8 @@ impl Aplikace {
                     navrh = None;
                 } else {
                     prepocitej_navrh_hdr(q, stare, self.n());
-                    self.asist.ukaz_navrh = self.pohled.krok == crate::aplikace::Krok::Upravy;
+                    self.asist.ukaz_navrh = !self.panel.auto.upravuje_ai()
+                        && self.pohled.krok == crate::aplikace::Krok::Upravy;
                 }
             }
             self.asist.navrh = navrh;

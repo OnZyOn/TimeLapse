@@ -1,11 +1,13 @@
 //! Pravý panel: podle kroku nahoře, nebo asistent.
 pub mod asistent;
+pub mod auto;
 mod deflicker;
 mod dron;
 pub mod export;
 mod hdr;
 mod import;
 mod masky;
+pub mod porovnani;
 mod rozpocet;
 mod tonovani;
 mod upravy;
@@ -25,6 +27,7 @@ type Histogram = Arc<[[u32; 256]; 4]>;
 
 #[derive(Default)]
 pub struct Panel {
+    pub auto: auto::FullAuto,
     pub export: export::Stav,
     pub hdr: Option<usize>,
     pub mezipamet: Option<(Option<u64>, crate::prace::Prace<u64>)>,
@@ -121,6 +124,7 @@ impl Aplikace {
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.;
                         ui.set_width(ui.available_width());
+                        self.karta_auto(ui);
                         match (self.pohled.asistent, self.pohled.krok) {
                             (true, _) => self.panel_asistent(ui),
                             (_, Krok::Import) => self.panel_import(ui),

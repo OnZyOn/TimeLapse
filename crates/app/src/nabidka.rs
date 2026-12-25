@@ -17,6 +17,7 @@ use std::sync::Mutex;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(isize)]
 pub enum Prikaz {
+    Porovnani = 0,
     OAplikaci = 1,
     Aktualizace,
     Nastaveni,
@@ -88,6 +89,11 @@ impl Prikaz {
             Self::Otevrit => (jadro::t!("Otevřít projekt…", "Open Project…"), "o", false),
             Self::Ulozit => (jadro::t!("Uložit", "Save"), "s", false),
             Self::UlozitJako => (jadro::t!("Uložit jako…", "Save As…"), "s", true),
+            Self::Porovnani => (
+                jadro::t!("Porovnání před a po", "Before and after"),
+                "",
+                false,
+            ),
             Self::Snimek => (
                 jadro::t!("Uložit tento snímek…", "Save This Frame…"),
                 "",
@@ -118,7 +124,7 @@ impl Prikaz {
         })
     }
 
-    const VSE: [Self; 30] = [
+    const VSE: [Self; 31] = [
         Self::OAplikaci,
         Self::Aktualizace,
         Self::Nastaveni,
@@ -149,6 +155,7 @@ impl Prikaz {
         Self::Krok7,
         Self::Krok8,
         Self::Krok9,
+        Self::Porovnani,
     ];
 }
 #[cfg(unix)]
@@ -329,12 +336,15 @@ pub fn vytvor(ctx: &eframe::egui::Context) {
     cara(&s);
     polozka(&s, Prikaz::Zavrit);
 
+    let snimek = nabidka(jadro::t!("Snímek", "Frame"));
+    polozka(&snimek, Prikaz::Porovnani);
+
     let u = nabidka(jadro::t!("Úpravy", "Edit"));
     polozka(&u, Prikaz::KopirovatUpravy);
     polozka(&u, Prikaz::VlozitUpravy);
 
     let kroky = nabidka(jadro::t!("Kroky", "Steps"));
-    for &p in &Prikaz::VSE[21..] {
+    for &p in &Prikaz::VSE[21..30] {
         polozka(&kroky, p);
     }
     let o = nabidka(jadro::t!("Okno", "Window"));
@@ -388,6 +398,7 @@ impl Aplikace {
             Prikaz::UlozitJako if ma => {
                 self.uloz(true);
             }
+            Prikaz::Porovnani if ma => self.otevri_porovnani(),
             Prikaz::Snimek if ma && self.uloha(stroj::Uloha::Export).is_none() => {
                 self.nastav_krok(Krok::Export);
                 self.uloz_tento_snimek();
@@ -484,6 +495,16 @@ pub(crate) fn lista(ui: &mut eframe::egui::Ui, aplikace: &mut Aplikace, export: 
                 }
             });
             ui.menu_button(jadro::t!("Snímek", "Frame"), |ui| {
+                if ui
+                    .add_enabled(
+                        aplikace.n() > 0,
+                        eframe::egui::Button::new(Prikaz::Porovnani.popis().0),
+                    )
+                    .clicked()
+                {
+                    aplikace.otevri_porovnani();
+                    ui.close();
+                }
                 let i = aplikace.pohled.snimek;
                 if let Some(p) = aplikace.projekt()
                     && let Some(a) = nabidka_vytvoreneho(ui, p, i, &[i])

@@ -178,7 +178,7 @@ fn prepinac_nabizi_tri_sluzby_v_obou_jazycich() {
     h.state_mut().pohled.asistent = true;
     let puvodni = jazyk();
     for (jazyk, sluzba, lokalni) in [
-        (Jazyk::Cestina, "Služba", "Lokální AI"),
+        (Jazyk::Cestina, "Služba", "Místní AI"),
         (Jazyk::Anglictina, "Service", "Local AI"),
     ] {
         nastav_jazyk(jazyk);

@@ -168,6 +168,10 @@ fn stabilizace_je_rozbalena_ve_vyrovnani() {
     assert!(h.query_by_label("Stabilizace").is_none());
     h.state_mut().nastav_krok(Krok::Vyrovnani);
     h.run_steps(3);
-    h.get_by_label("Stabilizace");
-    h.get_by_label("Vyrovnat roztřesený záběr");
+    h.get_by_label("Stativ");
+    h.get_by_label("Kolejnice");
+    h.get_by_label("Stativ ve větru");
+    h.get_by_label("Dron");
+    h.get_by_label("Nevyrovnávat");
+    h.get_by_label("Poznat pohyb automaticky");
 }

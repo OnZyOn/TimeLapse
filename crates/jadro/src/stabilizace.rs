@@ -959,7 +959,8 @@ impl Projekt {
             }
         }
         let (pred, po) = (rms(|b| b.1), rms(|b| b.2));
-        let klidny = pred < 0.3 && po >= pred && {
+        // Zlepšení pod desetinu bodu není vidět a za přepočet obrazu nestojí.
+        let klidny = pred < 0.3 && po > pred - 0.1 && {
             let pozy: Vec<_> = m
                 .pozy
                 .iter()

@@ -158,6 +158,8 @@ pub struct Maly {
 pub enum Rezim {
     /// Bez úprav a korekcí, jen geometrie.
     Pred,
+    /// Jen ořez v souřadnicích otočené fotografie, bez vyrovnání.
+    PredOrez,
     Po,
     /// S úpravami, bez ořezu. Pro nástroj Ořez.
     BezOrezu,
@@ -405,7 +407,11 @@ impl Stroj {
     /// Náhled snímku podle současného projektu, nejvýš `max` bodů na delší straně.
     /// Hned vrátí nejlepší dostupnou verzi, ostřejší připraví na pozadí.
     pub fn nahled(&self, i: usize, rezim: Rezim, max: u32) -> Option<Nahled> {
-        self.zobraz(i, rezim, max)
+        self.zobraz(i, rezim, max, false)
+    }
+    /// Aktuální vykreslený snímek bez dočasných náhrad.
+    pub fn nahled_pro_porovnani(&self, i: usize, rezim: Rezim, max: u32) -> Option<Nahled> {
+        self.zobraz(i, rezim, max, true)
     }
     /// Histogram R, G, B a jasu upraveného snímku.
     pub fn histogram(&self, i: usize) -> Option<Arc<[[u32; 256]; 4]>> {

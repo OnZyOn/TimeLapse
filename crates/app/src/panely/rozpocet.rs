@@ -18,7 +18,7 @@ pub(super) struct Rozpocet {
     ai: bool,
     dotaz: Option<Dotaz>,
     vysvetleni: Option<(u64, String)>,
-    chyba: Option<String>,
+    pub(super) chyba: Option<String>,
     graf: Graf,
 }
 
@@ -52,6 +52,13 @@ struct Graf {
 fn indexy(n: usize) -> impl Iterator<Item = usize> {
     let pocet = n.min(200);
     (0..pocet).map(move |i| i * n.saturating_sub(1) / pocet.saturating_sub(1).max(1))
+}
+
+pub(super) fn stejne_upravy(p: &Projekt) -> bool {
+    p.klice
+        .values()
+        .zip(p.klice.values().skip(1))
+        .all(|(a, b)| a == b)
 }
 
 fn pouzij_navrh(p: &mut Projekt, navrh: NavrhRozpoctu) {
@@ -103,7 +110,9 @@ impl Aplikace {
             Some(Ok(navrh)) => {
                 let vysvetleni = navrh.vysvetleni.clone();
                 self.uzavri_tah();
-                self.uprav(|p| pouzij_navrh(p, navrh));
+                self.zapis_auto(super::auto::Faze::Rozpocet, |a| {
+                    a.uprav(|p| pouzij_navrh(p, navrh))
+                });
                 self.uzavri_tah();
                 self.asist.rozpocet.vysvetleni =
                     self.otevreny.as_ref().map(|o| (o.revize, vysvetleni));
@@ -118,7 +127,8 @@ impl Aplikace {
         }
     }
 
-    fn spust_rozpocet(&mut self) {
+    pub(super) fn spust_rozpocet(&mut self) {
+        self.asist.rozpocet.ai = true;
         let Some(o) = &self.otevreny else { return };
         let klice: Vec<_> = o.p.klice.keys().copied().collect();
         let Some(kontext) = self.kontext_dotazu(klice.clone()) else {
@@ -155,7 +165,26 @@ impl Aplikace {
         });
     }
 
+    pub(super) fn pouzij_skript_rozpoctu(&mut self) {
+        self.asist.rozpocet.ai = false;
+        self.asist.rozpocet.zrus();
+        self.asist.rozpocet.chyba = None;
+        self.asist.rozpocet.vysvetleni = None;
+        if self.projekt().is_some_and(|p| !p.rozlozeni.is_empty()) {
+            self.uzavri_tah();
+            self.uprav(|p| p.rozlozeni.clear());
+            self.uzavri_tah();
+        }
+    }
+
     pub(super) fn panel_rozpocet(&mut self, ui: &mut Ui) {
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 8.;
+            self.obsah_rozpoctu(ui);
+        });
+    }
+
+    fn obsah_rozpoctu(&mut self, ui: &mut Ui) {
         let Some(o) = &self.otevreny else { return };
         if o.p.klice.len() == 1 {
             odstavec(
@@ -178,18 +207,15 @@ impl Aplikace {
         ) {
             self.asist.rozpocet.ai = ai;
             if !ai {
-                self.asist.rozpocet.zrus();
-                self.asist.rozpocet.chyba = None;
-                self.asist.rozpocet.vysvetleni = None;
-                if self.projekt().is_some_and(|p| !p.rozlozeni.is_empty()) {
-                    self.uzavri_tah();
-                    self.uprav(|p| p.rozlozeni.clear());
-                    self.uzavri_tah();
-                }
+                self.pouzij_skript_rozpoctu();
             }
         }
         if ai {
-            self.panel_ai_rozpoctu(ui);
+            let stejne = self.projekt().is_some_and(stejne_upravy);
+            self.panel_ai_rozpoctu(ui, stejne);
+            if stejne {
+                return;
+            }
         } else {
             odstavec(
                 ui,
@@ -199,10 +225,11 @@ impl Aplikace {
                 ),
             );
         }
+        ui.add_space(4.);
         self.graf_rozpoctu(ui);
     }
 
-    fn panel_ai_rozpoctu(&mut self, ui: &mut Ui) {
+    fn panel_ai_rozpoctu(&mut self, ui: &mut Ui, stejne: bool) {
         odstavec(
             ui,
             t!(
@@ -210,6 +237,21 @@ impl Aplikace {
                 "AI uses changes in light to decide when edits should change faster. A script calculates the actual values to keep the video from flickering."
             ),
         );
+        ui.add_space(4.);
+        if stejne {
+            odstavec(
+                ui,
+                t!(
+                    "Všechny záchytné fotky mají stejné úpravy, není co rozpočítávat.",
+                    "All keyframes have the same edits, so there is nothing to interpolate."
+                ),
+            );
+            Tl::hlavni(t!("Rozpočítat pomocí AI", "Interpolate with AI"))
+                .sirka(ui.available_width())
+                .povoleno(false)
+                .ukaz(ui);
+            return;
+        }
         self.vyber_sluzby(ui);
         let sluzba = self.nastaveni.sluzba;
         self.ucet(ui, sluzba);
@@ -302,12 +344,7 @@ impl Aplikace {
         let Some(&prvni) = g.volby.first() else {
             odstavec(
                 ui,
-                if o.p
-                    .klice
-                    .values()
-                    .zip(o.p.klice.values().skip(1))
-                    .all(|(a, b)| a == b)
-                {
+                if stejne_upravy(&o.p) {
                     t!(
                         "Všechny záchytné fotky mají stejné úpravy.",
                         "All keyframes have the same edits."

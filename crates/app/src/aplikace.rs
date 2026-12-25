@@ -2,6 +2,7 @@
 use crate::dialogy::Dialog;
 use crate::ikony::{self, Ikona};
 use crate::panely::asistent::Asist;
+use crate::panely::auto::Faze;
 use crate::prace::{Potvrzeni, Prace, Ukladac, Umi, Zapis};
 use crate::prvky::*;
 use crate::soubory::*;
@@ -223,7 +224,7 @@ pub enum Dalsi {
     Zavrit,
     Otevrit(PathBuf),
     Importovat(Vec<PathBuf>),
-    DokoncitImport(Box<Projekt>, Vec<Fotka>, bool),
+    DokoncitImport(Box<Projekt>, Vec<Fotka>, bool, bool),
     Restart,
     Ukazka,
 }
@@ -233,6 +234,7 @@ pub struct Pohled {
     pub krok: Krok,
     pub asistent: bool,
     pub pred: bool,
+    pub porovnani: Option<crate::panely::porovnani::Porovnani>,
     pub prepaly: bool,
     pub tabulka: bool,
     /// 0 znamená přizpůsobit oknu, jinak násobek skutečných bodů fotografie.
@@ -256,6 +258,7 @@ impl Default for Pohled {
             krok: Krok::Upravy,
             asistent: false,
             pred: false,
+            porovnani: None,
             prepaly: false,
             tabulka: false,
             meritko: 0.,
@@ -340,7 +343,7 @@ pub struct Aplikace {
     automaticke_mereni: bool,
     pub(crate) meri_pohyb: Option<jadro::Stabilizace>,
     zmereny_pohyb: Option<jadro::MereniPohybu>,
-    otisk_behu: Option<(u64, Vec<usize>)>,
+    pub(crate) otisk_behu: Option<(u64, Vec<usize>)>,
     pub krivky: Arc<stroj::Krivky>,
     krivky_klic: (u64, u64),
     posledni_kontrola: Option<f64>,
@@ -464,6 +467,9 @@ impl Aplikace {
         }
         let pred = &o.tah.as_ref().unwrap().0;
         f(&mut o.p, &mut o.bok.zbytek);
+        let rucni = self.panel.auto.bezi()
+            && !self.panel.auto.zapisuje
+            && (pred != &o.p || o.tah.as_ref().unwrap().1.zbytek != o.bok.zbytek);
         let zmena_indexu = zmena_dopoctu(pred, &o.p);
         let zmena_zdroju = zmena_indexu || !crate::panely::stejne_skupiny(pred, &o.p);
         let obnov_mereni = zmena_indexu
@@ -493,6 +499,9 @@ impl Aplikace {
             self.zrus_dotaz();
             self.zahod_navrh();
         }
+        if rucni {
+            self.zastav_auto(true);
+        }
         self.obnov_mereni |= obnov_mereni;
         self.asist.ukaz_navrh = false;
         if matches!(self.pohled.krok, Krok::Upravy | Krok::Orez) {
@@ -500,7 +509,7 @@ impl Aplikace {
         }
     }
     pub(crate) fn uzavri_tah(&mut self) {
-        if self.ctx.input(|i| i.pointer.any_down()) {
+        if !self.panel.auto.zapisuje && self.ctx.input(|i| i.pointer.any_down()) {
             return;
         }
         if let Some(o) = &mut self.otevreny
@@ -511,6 +520,7 @@ impl Aplikace {
         }
     }
     pub fn zpet(&mut self, vpred: bool) {
+        self.zrus_vyber_bodu_jasu();
         self.uzavri_tah();
         let cas = self.cas();
         let Some(o) = &mut self.otevreny else { return };
@@ -547,6 +557,7 @@ impl Aplikace {
         self.panel.export.zrus_cekani();
         o.revize += 1;
         o.zmeneno = Some(cas);
+        self.zastav_auto(true);
         self.panel.usek_od = None;
         if zmena_skupin || zmena_stabilizace {
             self.zrus_mereni_pohybu();
@@ -649,6 +660,7 @@ impl Aplikace {
     }
 
     pub fn otevri_projekt(&mut self, mut p: Projekt, cesta: Option<PathBuf>, mut bok: Bok) {
+        self.zrus_vyber_bodu_jasu();
         if p.rozlozeni.is_empty() && bok.otisk == Some(Self::otisk_verze(&p, true)) {
             bok.otisk = Some(Self::otisk(&p));
         }
@@ -678,6 +690,7 @@ impl Aplikace {
             self.nastaveni.pridej_nedavny(c, &p);
             self.nastaveni.uloz(&self.prostredi);
         }
+        self.zavri_porovnani();
         self.pohled = Pohled {
             snimek: bok.snimek.min(n.saturating_sub(1)),
             krok: if novy && p.snimky.iter().any(|s| s.pocet_fotek() > 1) {
@@ -749,11 +762,14 @@ impl Aplikace {
         if !self.over_ulozeni(&Dalsi::Zavrit) {
             return;
         }
+        self.panel.auto.zavri();
+        self.zrus_dotaz();
         self.asist.obnov_rozpocet();
         self.stroj.zavri();
         self.ukonci_mereni_pohybu();
         self.plan_dronu = PlanDronu::default();
         self.panel.export.zrus_cekani();
+        self.zavri_porovnani();
         self.otevreny = None;
         self.odeslano = None;
         self.asist.navrh = None;
@@ -763,6 +779,7 @@ impl Aplikace {
 
     /// Provede akci, která opouští projekt. Neuložený projekt se nejdřív nabídne k uložení.
     pub fn prejdi(&mut self, d: Dalsi) {
+        self.zastav_auto(false);
         self.panel.export.zrus_cekani();
         if self.uloha(Uloha::Export).is_some() {
             self.dialog = Some(Dialog::Prerusit(d));
@@ -788,7 +805,7 @@ impl Aplikace {
                 self.importuje = true;
                 self.stroj.importuj(c);
             }
-            Dalsi::DokoncitImport(p, zbytek, dron) => {
+            Dalsi::DokoncitImport(p, zbytek, dron, auto) => {
                 self.otevri_projekt(
                     *p,
                     None,
@@ -797,7 +814,9 @@ impl Aplikace {
                         ..Default::default()
                     },
                 );
-                if dron {
+                if auto {
+                    self.spust_auto();
+                } else if dron {
                     self.zmer_pohyb();
                 }
             }
@@ -962,6 +981,8 @@ impl Aplikace {
         true
     }
     pub fn zahod_rozpracovany(&mut self) {
+        self.panel.auto.zavri();
+        self.zrus_dotaz();
         if let Some(o) = self.otevreny.take()
             && o.cesta.is_none()
         {
@@ -1062,7 +1083,8 @@ impl Aplikace {
     /// takže obraz odpovídá posuvníku ještě ve stejném snímku obrazovky.
     pub fn synchronizuj(&mut self) {
         let Some(o) = &self.otevreny else { return };
-        let navrh = self.asist.ukaz_navrh && self.asist.navrh.is_some();
+        let navrh =
+            self.pohled.porovnani.is_none() && self.asist.ukaz_navrh && self.asist.navrh.is_some();
         let klic = (o.revize, navrh);
         if self.odeslano == Some(klic) {
             return;
@@ -1172,7 +1194,9 @@ impl Aplikace {
 
     pub(crate) fn zmer_pohyb_profilu(&mut self) {
         self.obnov_mereni = false;
-        if self.projekt().is_some_and(Projekt::chybi_mereni_pohybu) {
+        if self.panel.auto.ceka(Faze::Pohyb)
+            || self.projekt().is_some_and(Projekt::chybi_mereni_pohybu)
+        {
             if self.lze_zmerit_pohyb() {
                 self.zmer_pohyb();
             } else {
@@ -1228,14 +1252,23 @@ impl Aplikace {
         s.mereni = Some(m);
         let Some(p) = self.projekt() else { return };
         let prvni = p.stabilizace.is_none();
-        if prvni {
+        let auto = self.panel.auto.ceka(Faze::Pohyb);
+        if prvni || auto {
             let mut p = p.clone();
             p.stabilizace = Some(s);
-            p.nastav_stabilizaci();
-            let Some(nastaveni) = p.stabilizace else {
+            let kontrola = p.nastav_stabilizaci();
+            let Some(nastaveni) = p.stabilizace.take() else {
                 return;
             };
             s = nastaveni;
+            if auto {
+                crate::panely::auto::profil(
+                    &p,
+                    &mut s,
+                    kontrola.as_ref().is_some_and(|k| k.klidny),
+                    kontrola.is_none_or(|k| k.pred >= 0.3),
+                );
+            }
         }
         if s.profil == Some(jadro::ProfilZaberu::Dron) {
             let mut p = p.clone();
@@ -1249,7 +1282,7 @@ impl Aplikace {
         let (rezim, sila, zapnuto) = (s.rezim, s.sila, s.zapnuto);
         self.uzavri_tah();
         let export = std::mem::take(&mut self.panel.export);
-        self.uprav(|p| p.stabilizace = Some(s));
+        self.zapis_auto(Faze::Pohyb, |a| a.uprav(|p| p.stabilizace = Some(s)));
         let automaticke = std::mem::take(&mut self.automaticke_mereni);
         let obnov = std::mem::take(&mut self.obnov_mereni);
         if let Some(o) = &mut self.otevreny
@@ -1300,14 +1333,16 @@ impl Aplikace {
                     let export = self.panel.export.vezmi_blikani();
                     let otisk = self.otisk_behu.take();
                     let krivky = self.stroj.krivky();
-                    if self.n() != korekce.len() {
+                    if otisk.is_none() || self.n() != korekce.len() {
                         continue;
                     }
                     let pred = blikani_pred(&krivky, &korekce);
                     let bez_zmeny = korekce.iter().all(|k| k.ev().abs() < 0.001);
-                    self.uprav(|p| {
-                        p.korekce = korekce;
-                        p.deflicker.zapnuto = true;
+                    self.zapis_auto(Faze::Blikani, |a| {
+                        a.uprav(|p| {
+                            p.korekce = korekce;
+                            p.deflicker.zapnuto = true;
+                        })
                     });
                     if let Some(o) = &mut self.otevreny {
                         (o.bok.otisk, o.bok.vynechane_pri_behu) = otisk.unzip();
@@ -1340,6 +1375,10 @@ impl Aplikace {
                 }
                 Udalost::Upozorneni(s) => self.chyba(s),
                 Udalost::Zruseno(u) => {
+                    self.chyba_auto(
+                        u,
+                        jadro::t!("Výpočet byl zrušen.", "Processing was canceled."),
+                    );
                     skoncilo_blikani |= u == Uloha::Deflicker;
                     if u == Uloha::Stabilizace {
                         self.ukonci_mereni_pohybu();
@@ -1367,6 +1406,7 @@ impl Aplikace {
                     });
                 }
                 Udalost::Chyba { uloha, text } => {
+                    self.chyba_auto(uloha, &text);
                     skoncilo_blikani |= uloha == Uloha::Deflicker;
                     if uloha == Uloha::Stabilizace {
                         self.ukonci_mereni_pohybu();
@@ -1549,7 +1589,7 @@ impl Aplikace {
             return;
         }
         self.pohled.snimek = match self.pohled.krok {
-            Krok::Upravy => self.nejblizsi(i.min(n - 1)),
+            Krok::Upravy if self.pohled.porovnani.is_none() => self.nejblizsi(i.min(n - 1)),
             Krok::Orez => self
                 .projekt()
                 .and_then(|p| p.snimky.iter().position(|s| !s.vynechan))
@@ -1562,7 +1602,7 @@ impl Aplikace {
         self.ctx.request_repaint();
     }
     pub fn posun(&mut self, o: isize) {
-        if self.pohled.krok == Krok::Upravy {
+        if self.pohled.krok == Krok::Upravy && self.pohled.porovnani.is_none() {
             if let Some(i) = self.sousedni_klic(o > 0) {
                 self.osa.zrus_vyber();
                 self.jdi(i);
@@ -1572,7 +1612,8 @@ impl Aplikace {
         }
     }
     pub fn prehraj(&mut self) {
-        if matches!(self.pohled.krok, Krok::Upravy | Krok::Orez) {
+        if self.pohled.porovnani.is_none() && matches!(self.pohled.krok, Krok::Upravy | Krok::Orez)
+        {
             return;
         }
         let cas = self.cas();
@@ -1589,6 +1630,10 @@ impl Aplikace {
             return;
         };
         let (fps, n) = (p.export.fps.max(1) as f64, self.n());
+        if self.pohled.porovnani.is_some() {
+            self.hraj_porovnani(od, fps, n);
+            return;
+        }
         let krok = ((self.cas() - od) * fps) as usize;
         // Vynechané snímky se přeskočí stejně jako ve výsledku.
         let hrane: Vec<usize> = (0..n).filter(|&i| !p.snimky[i].vynechan).collect();
@@ -1874,12 +1919,14 @@ impl Aplikace {
         }
     }
     pub fn nastav_krok(&mut self, k: Krok) {
+        self.zavri_porovnani();
         if k != Krok::Orez
             && let Some(o) = self.pohled.orez.take()
         {
             self.pohled.snimek = o.snimek.min(self.n().saturating_sub(1));
         }
         if self.pohled.krok != k {
+            self.zrus_vyber_bodu_jasu();
             self.osa.zrus_vyber();
             self.asist.ukaz_navrh = false;
             self.pohled.zaklad_uprav = None;
@@ -2008,11 +2055,29 @@ impl Aplikace {
                 _ => {}
             }
         }
-        // Zaměřený ovládací prvek má před zkratkami bez klávesy ⌘ přednost.
-        if ctx.memory(|m| m.focused().is_some()) {
-            return;
+        if self.pohled.porovnani.is_some() {
+            if zkratka(Modifiers::NONE, Key::Escape) {
+                self.zavri_porovnani();
+                return;
+            }
+            if zkratka(Modifiers::NONE, Key::Space) {
+                self.prehraj();
+                return;
+            }
         }
         const N: Modifiers = Modifiers::NONE;
+        let fokus = ctx.memory(|m| m.focused().is_some());
+        if (zkratka(N, Key::Delete) || zkratka(N, Key::Backspace))
+            && !self.smaz_bod_jasu()
+            && !fokus
+            && !self.smaz_v_nastroji()
+        {
+            self.smaz_vybrane();
+        }
+        // Zaměřený ovládací prvek má před zkratkami bez klávesy ⌘ přednost.
+        if fokus {
+            return;
+        }
         if zkratka(N, Key::Space) {
             self.prehraj();
         }
@@ -2047,12 +2112,6 @@ impl Aplikace {
         }
         if zkratka(N, Key::K) {
             self.prepni_klic();
-        }
-        if (zkratka(N, Key::Delete) || zkratka(N, Key::Backspace))
-            && !self.smaz_bod_jasu()
-            && !self.smaz_v_nastroji()
-        {
-            self.smaz_vybrane();
         }
         if zkratka(N, Key::Backslash) || zkratka(N, Key::B) {
             self.pohled.pred = !self.pohled.pred;
@@ -2665,6 +2724,7 @@ impl eframe::App for Aplikace {
         self.asistent_logika();
         self.aktualizuj();
         self.zavirani();
+        self.automat();
         self.hraj();
         self.sleduj_vyber_uprav();
         let cas = self.cas();
@@ -2739,7 +2799,11 @@ impl eframe::App for Aplikace {
                 .show_separator_line(false)
                 .frame(ramec(PANEL))
                 .show(ui, |ui| {
-                    self.pravy_panel(ui);
+                    if self.pohled.porovnani.is_some() {
+                        self.panel_porovnani(ui);
+                    } else {
+                        self.pravy_panel(ui);
+                    }
                     let r = ui.max_rect();
                     ui.painter()
                         .vline(r.left() + 0.5, r.y_range(), Stroke::new(1., LINKA));
@@ -2747,8 +2811,9 @@ impl eframe::App for Aplikace {
             // Panel mohl změnit i počet snímků, osa se proto ptá až na nový stav.
             self.synchronizuj();
             let h = if plocha.height() >= 760. { 268. } else { 220. };
+            let porovnani = self.pohled.porovnani.is_some();
             match self.pohled.krok {
-                Krok::Orez => {
+                Krok::Orez if !porovnani => {
                     Panel::bottom("popis_orezu")
                         .exact_size(40.)
                         .resizable(false)
@@ -2767,7 +2832,7 @@ impl eframe::App for Aplikace {
                             );
                         });
                 }
-                Krok::Upravy => {
+                Krok::Upravy if !porovnani => {
                     Panel::bottom("zachytne")
                         .exact_size(128.)
                         .resizable(false)
@@ -2775,7 +2840,7 @@ impl eframe::App for Aplikace {
                         .show(ui, |ui| self.pas_zachytnych(ui));
                 }
                 _ => {
-                    let blikani = self.pohled.krok == Krok::Deflicker;
+                    let blikani = self.pohled.krok == Krok::Deflicker && !porovnani;
                     Panel::bottom(if blikani { "osa_blikani" } else { "osa" })
                         .default_size(if blikani { plocha.height() * 0.59 } else { h })
                         .size_range(if blikani {

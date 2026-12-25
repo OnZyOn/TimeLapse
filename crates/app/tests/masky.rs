@@ -43,7 +43,7 @@ fn masky_mezi_klici_a_jeden_krok_zpet_za_tah() {
     klepni(&mut h, "Přechod 1");
     h.state_mut().prepni_orez();
     assert_eq!(h.state().pohled.nastroj, Nastroj::Zadny);
-    h.state_mut().prepni_orez();
+    h.state_mut().nastav_krok(Krok::Upravy);
     h.run_steps(2);
     klepni(&mut h, "Přechod 1");
     klavesa(&mut h, Modifiers::NONE, Key::B);

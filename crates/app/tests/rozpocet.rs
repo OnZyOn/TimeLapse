@@ -1,6 +1,6 @@
 mod spolecne;
 
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use spolecne::*;
 use timelapse::aplikace::Krok;
 
@@ -38,4 +38,24 @@ fn skript_smaze_rozlozeni_jednim_krokem() {
     assert!(p(&h).rozlozeni.is_empty());
     h.state_mut().zpet(false);
     assert_eq!(p(&h).rozlozeni, pred);
+}
+
+#[test]
+fn shodne_upravy_vypnou_ai_rozpocet() {
+    let _c = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = s_projektem(d.path(), VELKE, 1., 5);
+    h.state_mut().uprav(|p| {
+        let upravy = p.klice[&0].clone();
+        p.klice.insert(4, upravy);
+    });
+    h.state_mut().nastav_krok(Krok::Rozpocet);
+    h.run_steps(3);
+    klepni(&mut h, "Rozpočítání: AI");
+    h.get_by_label("Všechny záchytné fotky mají stejné úpravy, není co rozpočítávat.");
+    assert!(
+        h.get_by_label("Rozpočítat pomocí AI")
+            .accesskit_node()
+            .is_disabled()
+    );
 }

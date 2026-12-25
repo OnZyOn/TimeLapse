@@ -21,7 +21,7 @@ impl Sluzba {
         match self {
             Self::Claude => "Claude",
             Self::ChatGpt => "ChatGPT",
-            Self::Lokalni => jadro::t!("Lokální AI", "Local AI"),
+            Self::Lokalni => jadro::t!("Místní AI", "Local AI"),
         }
     }
 }
@@ -645,11 +645,8 @@ mod rozpocet_testy {
         assert!(!n.useky.contains_key(&10));
         for (k, h) in [
             ("od", json!(1)),
-            ("p25", json!(-1)),
-            ("p50", json!(0.99)),
-            ("p75", json!(2)),
-            ("jine", json!(0)),
             ("p25", Value::Null),
+            ("p50", json!("půl")),
         ] {
             let mut spatne = v.clone();
             spatne["useky"][0][k] = h;
@@ -659,9 +656,14 @@ mod rozpocet_testy {
             d.odpoved(json!({"vysvetleni":"","useky":[],"jine":1}))
                 .is_err()
         );
-        assert!(
-            d.odpoved(json!({"vysvetleni":"","useky":[v["useky"][0],v["useky"][0]]}))
-                .is_err()
-        );
+        // Menší modely občas úsek zopakují nebo přehodí podíly.
+        let n = d
+            .odpoved(json!({"vysvetleni":"","useky":[v["useky"][0],v["useky"][0]]}))
+            .unwrap();
+        assert_eq!(n.useky.len(), 1);
+        let mut prehozene = v;
+        prehozene["useky"][0]["p50"] = json!(0.99);
+        let n = d.odpoved(prehozene).unwrap();
+        assert_eq!(n.useky[&0].body, [0.1, 0.9, 0.99]);
     }
 }

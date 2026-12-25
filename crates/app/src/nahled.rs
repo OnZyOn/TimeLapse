@@ -76,8 +76,20 @@ pub struct Nahled {
     pub(crate) skvrna: Option<usize>,
     /// Poloha obrázku na obrazovce, pro testy.
     pub obraz: Option<Rect>,
+    dvojice: Option<([TextureId; 2], usize, u64)>,
 }
 impl Nahled {
+    pub(crate) fn uvolni_porovnani(&mut self, rs: Option<&eframe::egui_wgpu::RenderState>) {
+        if let Some((ids, _, _)) = self.dvojice.take()
+            && let Some(rs) = rs
+        {
+            let mut r = rs.renderer.write();
+            for id in ids {
+                r.free_texture(&id);
+            }
+        }
+    }
+
     pub fn zapomen(&mut self) {
         self.skvrna = None;
         self.klic = None;
@@ -364,6 +376,141 @@ impl Aplikace {
         }
     }
 
+    pub(crate) fn hraj_porovnani(&mut self, od: f64, fps: f64, n: usize) {
+        let i = self.pohled.snimek;
+        let cas = self.cas();
+        let hotovo = self
+            .nahled
+            .dvojice
+            .is_some_and(|(_, j, revize)| j == i && revize == self.klic_obrazu().1)
+            || matches!(self.stroj.stav(i), StavSnimku::Vadny(_));
+        if hotovo && cas - od >= 1. / fps {
+            if let Some(j) = (1..=n)
+                .map(|d| (i + d) % n)
+                .find(|&j| self.projekt().is_some_and(|p| !p.snimky[j].vynechan))
+            {
+                self.pohled.snimek = j;
+                self.pohled.hraje = Some((cas, j));
+                self.osa.ukaz(&mut self.pohled, n);
+            } else {
+                self.pohled.hraje = None;
+            }
+        }
+        self.ctx.request_repaint_after_secs((1. / fps) as f32);
+    }
+
+    fn obraz_porovnani(&mut self, ui: &mut Ui, plocha: Rect, obraz: Rect, max: u32) {
+        let i = self.pohled.snimek;
+        let revize = self.klic_obrazu().1;
+        if !self
+            .nahled
+            .dvojice
+            .is_some_and(|(_, j, r)| (j, r) == (i, revize))
+            && let Some(rs) = &self.rs
+        {
+            let pred = self.stroj.nahled_pro_porovnani(i, Rezim::PredOrez, max);
+            let po = self.stroj.nahled_pro_porovnani(i, Rezim::Po, max);
+            if let (Some(pred), Some(po)) = (pred, po) {
+                let mut renderer = rs.renderer.write();
+                let mut n = 0;
+                let ids = [pred, po].map(|nahled| {
+                    let pohled = nahled.textura.create_view(&Default::default());
+                    let filtr = wgpu::FilterMode::Linear;
+                    let id = if let Some((ids, _, _)) = self.nahled.dvojice {
+                        let id = ids[n];
+                        renderer
+                            .update_egui_texture_from_wgpu_texture(&rs.device, &pohled, filtr, id);
+                        id
+                    } else {
+                        renderer.register_native_texture(&rs.device, &pohled, filtr)
+                    };
+                    n += 1;
+                    id
+                });
+                self.nahled.dvojice = Some((ids, i, revize));
+            } else {
+                self.obnov_prubeh(0.1);
+            }
+        }
+
+        let videt = obraz.intersect(plocha);
+        if !videt.is_positive() {
+            return;
+        }
+        let Some(porovnani) = &mut self.pohled.porovnani else {
+            return;
+        };
+        let x = |poloha| egui::lerp(videt.x_range(), poloha);
+        let hit = Rect::from_min_max(
+            pos2(x(porovnani.poloha()) - 12., videt.top()),
+            pos2(x(porovnani.poloha()) + 12., videt.bottom()),
+        );
+        let tah = ui
+            .interact(hit, ui.scope_id().with("cara_porovnani"), Sense::drag())
+            .on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
+        if tah.dragged()
+            && let Some(mys) = tah.interact_pointer_pos()
+        {
+            porovnani.posun_carou((mys.x - videt.left()) / videt.width());
+        }
+        let x = x(porovnani.poloha());
+        let p = ui.painter().with_clip_rect(videt);
+        if let Some((ids, j, r)) = self.nahled.dvojice
+            && r == revize
+            && (i == j || self.pohled.hraje.is_some())
+        {
+            let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
+            for (id, (l, r)) in ids.into_iter().zip([(videt.left(), x), (x, videt.right())]) {
+                if r > l {
+                    p.with_clip_rect(Rect::from_min_max(
+                        pos2(l, videt.top()),
+                        pos2(r, videt.bottom()),
+                    ))
+                    .image(id, obraz, uv, Color32::WHITE);
+                }
+            }
+        } else {
+            p.rect_filled(videt, 0., PLATNO);
+            ui.put(
+                Rect::from_center_size(videt.center(), Vec2::splat(24.)),
+                egui::Spinner::new().size(24.).color(TEXT2),
+            );
+        }
+        let cara = x.clamp(
+            videt.left() + 0.5,
+            (videt.right() - 0.5).max(videt.left() + 0.5),
+        );
+        p.vline(cara, videt.y_range(), Stroke::new(2., Color32::WHITE));
+        let stred = pos2(x, videt.center().y);
+        let uchyt = ui.painter().with_clip_rect(plocha);
+        uchyt.circle_filled(stred, 11., Color32::WHITE);
+        for dx in [-2., 2.] {
+            uchyt.vline(
+                x + dx,
+                stred.y - 4. ..=stred.y + 4.,
+                Stroke::new(1.5, PLATNO),
+            );
+        }
+        for (okraj, zarovnani, popis) in [
+            (
+                videt.left() + 8.,
+                Align2::LEFT_TOP,
+                jadro::t!("Před", "Before"),
+            ),
+            (
+                videt.right() - 8.,
+                Align2::RIGHT_TOP,
+                jadro::t!("Po", "After"),
+            ),
+        ] {
+            let bod = pos2(okraj, videt.top() + 8.);
+            let galley = p.layout_no_wrap(popis.to_owned(), tucne(13.), Color32::WHITE);
+            let r = zarovnani.anchor_size(bod, galley.size());
+            p.rect_filled(r.expand2(vec2(5., 3.)), 4., Color32::from_black_alpha(180));
+            p.galley(r.min, galley, Color32::WHITE);
+        }
+    }
+
     pub fn nahled_ui(&mut self, ui: &mut Ui) {
         let cele = ui.max_rect();
         let lista = Rect::from_min_size(cele.min, vec2(cele.width(), LISTA_NAHLEDU));
@@ -375,7 +522,10 @@ impl Aplikace {
         );
         let plocha = Rect::from_min_max(pos2(cele.left(), lista.bottom()), cele.max);
         self.lista_nahledu(ui, lista);
-        self.over_nastroj();
+        let porovnani = self.pohled.porovnani.is_some();
+        if !porovnani {
+            self.over_nastroj();
+        }
 
         let orezava = self.pohled.orez.is_some();
         let rezim = if orezava {
@@ -387,7 +537,7 @@ impl Aplikace {
         };
         let ppp = ui.ctx().pixels_per_point();
         let Some(v) = self.rozmery(orezava) else {
-            self.textura(rezim, 2048);
+            self.textura(if porovnani { Rezim::Po } else { rezim }, 2048);
             if let StavSnimku::Vadny(duvod) = self.stroj.stav(self.pohled.snimek) {
                 self.vadny(ui, plocha, &duvod);
             }
@@ -454,8 +604,8 @@ impl Aplikace {
         }
         let blikani = self.pohled.krok == Krok::Deflicker && !self.pohled.asistent && !orezava;
         let nebe = blikani && self.projekt().is_some_and(|p| p.deflicker.nebe);
-        let kresli_oblast = blikani && !nebe && self.vybrana_oblast();
-        let tah_nastroje = self.obsluz_nastroj(ui, &o, obraz);
+        let kresli_oblast = blikani && !nebe;
+        let tah_nastroje = !porovnani && self.obsluz_nastroj(ui, &o, obraz);
         if o.dragged() && !tah_nastroje && !kresli_oblast && self.pohled.meritko != 0. {
             self.pohled.stred -= o.drag_delta() / velikost;
             self.pohled.stred = stred(self, velikost);
@@ -474,6 +624,14 @@ impl Aplikace {
         } else {
             ((delsi / 1024.).ceil() as u32 * 1024).max(2048)
         };
+        if porovnani {
+            if let StavSnimku::Vadny(duvod) = self.stroj.stav(self.pohled.snimek) {
+                self.vadny(ui, plocha, &duvod);
+            } else {
+                self.obraz_porovnani(ui, plocha, obraz, 1024);
+            }
+            return;
+        }
         self.textura(rezim, max.min(skutecny.max(64)).min(8192));
 
         // Obrázek.
@@ -676,6 +834,20 @@ impl Aplikace {
             self.pohled.pred = !self.pohled.pred;
         }
         if IkonaTl::nova(
+            Ikona::DelenePorovnani,
+            jadro::t!("Porovnání před a po", "Before and after"),
+        )
+        .aktivni(self.pohled.porovnani.is_some())
+        .ukaz(u)
+        .clicked()
+        {
+            if self.pohled.porovnani.is_some() {
+                self.zavri_porovnani();
+            } else {
+                self.otevri_porovnani();
+            }
+        }
+        if IkonaTl::nova(
             Ikona::Orez,
             jadro::t!("Ořez a narovnání", "Crop and straighten"),
         )
@@ -841,10 +1013,6 @@ impl Aplikace {
                     Color32::WHITE,
                 );
             }
-            self.nahled.nova_oblast = None;
-            return;
-        }
-        if !self.vybrana_oblast() {
             self.nahled.nova_oblast = None;
             return;
         }

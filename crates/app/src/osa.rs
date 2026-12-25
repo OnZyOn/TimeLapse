@@ -311,6 +311,8 @@ fn nabidka_snimku(
         .or(akce)
 }
 
+const VYBRANY_BOD_JASU: &str = "vybrany_bod_jasu";
+
 impl Aplikace {
     fn proved_akci_snimku(&mut self, akce: AkceSnimku) {
         match akce {
@@ -780,25 +782,28 @@ impl Aplikace {
         }
     }
 
+    pub(crate) fn zrus_vyber_bodu_jasu(&self) {
+        self.ctx
+            .data_mut(|d| d.remove::<usize>(egui::Id::unique(VYBRANY_BOD_JASU)));
+    }
+
     pub(crate) fn smaz_bod_jasu(&mut self) -> bool {
         if self.pohled.krok != crate::aplikace::Krok::Deflicker {
             return false;
         }
-        let id = egui::Id::unique("vybrany_bod_jasu");
-        let Some((graf, i)) = self.ctx.data(|d| d.get_temp::<(egui::Id, usize)>(id)) else {
+        let id = egui::Id::unique(VYBRANY_BOD_JASU);
+        let Some(i) = self.ctx.data_mut(|d| d.remove_temp::<usize>(id)) else {
             return false;
         };
-        if !self.ctx.memory(|m| m.has_focus(graf))
-            || !self
-                .projekt()
-                .is_some_and(|p| p.deflicker.dlouhodoba.contains_key(&i))
+        if !self
+            .projekt()
+            .is_some_and(|p| p.deflicker.dlouhodoba.contains_key(&i))
         {
             return false;
         }
         self.uprav(|p| {
             p.deflicker.dlouhodoba.remove(&i);
         });
-        self.ctx.data_mut(|d| d.remove::<(egui::Id, usize)>(id));
         true
     }
 
@@ -927,7 +932,7 @@ impl Aplikace {
                     ((yy - b.y).abs() <= 8.).then_some(i)
                 })
             };
-            let id_vyberu = egui::Id::unique("vybrany_bod_jasu");
+            let id_vyberu = egui::Id::unique(VYBRANY_BOD_JASU);
             if o.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
                 if let Some(b) = ui.input(|i| i.pointer.press_origin())
                     && let Some(i) = zasah(b)
@@ -940,11 +945,10 @@ impl Aplikace {
                         rozsah,
                     });
                     ui.data_mut(|data| data.insert_temp(id_tahu, tah.unwrap()));
-                    ui.data_mut(|data| data.insert_temp(id_vyberu, (o.id, i)));
-                    o.request_focus();
+                    ui.data_mut(|data| data.insert_temp(id_vyberu, i));
                     self.pohled.oblast = None;
                 } else {
-                    ui.data_mut(|data| data.remove::<(egui::Id, usize)>(id_vyberu));
+                    ui.data_mut(|data| data.remove::<usize>(id_vyberu));
                 }
             }
             if let Some(b) = o.hover_pos()
@@ -957,13 +961,21 @@ impl Aplikace {
                         "Drag to adjust brightness, double-click to delete a point."
                     ));
             }
-            if o.double_clicked()
-                && let Some(i) = o.interact_pointer_pos().and_then(bod)
-            {
+            let smazany = o
+                .double_clicked()
+                .then(|| {
+                    o.interact_pointer_pos()
+                        .and_then(bod)
+                        .or_else(|| ui.data(|data| data.get_temp::<usize>(id_vyberu)))
+                })
+                .flatten();
+            if let Some(i) = smazany {
                 self.uprav(|p| {
                     p.deflicker.dlouhodoba.remove(&i);
                 });
-                ui.data_mut(|data| data.remove::<(egui::Id, usize)>(id_vyberu));
+                ui.data_mut(|data| data.remove::<usize>(id_vyberu));
+                ui.data_mut(|data| data.remove::<TahBoduJasu>(id_tahu));
+                tah = None;
                 self.synchronizuj();
                 upravuje = true;
             }

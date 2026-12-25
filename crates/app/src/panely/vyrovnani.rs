@@ -1,6 +1,10 @@
 use crate::aplikace::Aplikace;
-use crate::prvky::odstavec;
-use eframe::egui::Ui;
+use crate::ikony::Ikona;
+use crate::prvky::{Tl, odstavec, text_do};
+use crate::vzhled::*;
+use eframe::egui::{
+    Align2, Sense, Stroke, StrokeKind, Ui, WidgetInfo, accesskit::Role, pos2, vec2,
+};
 use jadro::{ProfilZaberu, t};
 
 impl Aplikace {
@@ -13,6 +17,11 @@ impl Aplikace {
             .filter(|s| s.zapnuto)
             .map(|s| s.profil_zaberu());
         let volby = [
+            (
+                None,
+                t!("Nevyrovnávat", "No stabilization"),
+                t!("Záběr zůstane, jak je.", "Leave the footage as it is."),
+            ),
             (
                 Some(Stativ),
                 t!("Stativ", "Tripod"),
@@ -41,18 +50,64 @@ impl Aplikace {
             ),
         ];
         let mut volba = aktualni;
-        for (profil, nazev, popis) in volby {
-            if ui.selectable_label(aktualni == profil, nazev).clicked() {
-                volba = profil;
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 6.;
+            for (profil, nazev, popis) in volby {
+                let vybrano = aktualni == profil;
+                let (r, o) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::click());
+                let p = ui.painter();
+                let vypln = if o.hovered() {
+                    PRVEK_NAD
+                } else if vybrano {
+                    PRVEK_VYBRANY
+                } else if o.has_focus() {
+                    PRVEK_NAD
+                } else {
+                    PRVEK
+                };
+                let okraj = if vybrano || o.has_focus() {
+                    MODRA_SVETLA
+                } else {
+                    LINKA
+                };
+                p.rect(r, RADIUS, vypln, Stroke::new(1., okraj), StrokeKind::Inside);
+                let stred = pos2(r.left() + 16., r.center().y);
+                p.circle_stroke(
+                    stred,
+                    6.,
+                    Stroke::new(1.5, if vybrano { MODRA_SVETLA } else { TEXT2 }),
+                );
+                if vybrano {
+                    p.circle_filled(stred, 3., MODRA_SVETLA);
+                }
+                let x = r.left() + 30.;
+                text_do(
+                    p,
+                    pos2(x, r.top() + 13.),
+                    Align2::LEFT_CENTER,
+                    nazev,
+                    tucne(13.),
+                    TEXT,
+                    r.right() - x - 8.,
+                );
+                text_do(
+                    p,
+                    pos2(x, r.top() + 31.),
+                    Align2::LEFT_CENTER,
+                    popis,
+                    male(),
+                    TEXT2,
+                    r.right() - x - 8.,
+                );
+                o.widget_info(|| {
+                    WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), vybrano, nazev)
+                });
+                if o.clicked() {
+                    volba = profil;
+                }
             }
-            odstavec(ui, popis);
-        }
-        if ui
-            .selectable_label(aktualni.is_none(), t!("Nevyrovnávat", "No stabilization"))
-            .clicked()
-        {
-            volba = None;
-        }
+        });
         if volba != aktualni {
             self.zrus_mereni_pohybu();
             self.uprav(|p| {
@@ -77,6 +132,39 @@ impl Aplikace {
             });
             self.zmer_pohyb_profilu();
         }
+        ui.add_space(8.);
+        if self.projekt().is_some_and(|p| p.stabilizace.is_none()) {
+            if Tl::nove(t!(
+                "Poznat pohyb automaticky",
+                "Detect motion automatically"
+            ))
+            .sirka(ui.available_width())
+            .povoleno(self.lze_zmerit_pohyb())
+            .ukaz(ui)
+            .clicked()
+            {
+                self.zmer_pohyb();
+            }
+            odstavec(
+                ui,
+                t!(
+                    "Aplikace změří pohyb a vybere profil sama.",
+                    "The app measures motion and chooses a profile automatically."
+                ),
+            );
+        }
         self.obsah_dronu(ui);
+        if self.projekt().is_some_and(|p| p.stabilizace.is_some()) {
+            ui.add_space(12.);
+            if Tl::nove(t!("Vynulovat: Stabilizace", "Reset: Stabilization"))
+                .ikona(Ikona::Vynulovat)
+                .sirka(ui.available_width())
+                .ukaz(ui)
+                .clicked()
+            {
+                self.zrus_mereni_pohybu();
+                self.uprav(|p| p.stabilizace = None);
+            }
+        }
     }
 }

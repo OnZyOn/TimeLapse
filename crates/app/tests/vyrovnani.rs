@@ -67,6 +67,10 @@ fn stare_nastaveni_ma_odvozeny_profil_a_zmena_nezrusi_blikani() {
     assert!(!p(&h).stabilizace.as_ref().unwrap().zapnuto);
     assert!(h.query_by_label("Dokreslit okraje pomocí AI").is_none());
     assert_eq!(h.state().deflicker_plati(), Some(true));
+    klepni(&mut h, "Vynulovat: Stabilizace");
+    h.get_by_label("Poznat pohyb automaticky");
+    klepni(&mut h, "Stativ");
+    assert!(h.query_by_label("Poznat pohyb automaticky").is_none());
 }
 
 #[test]

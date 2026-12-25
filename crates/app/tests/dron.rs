@@ -2,7 +2,7 @@ mod spolecne;
 
 use eframe::egui::{Vec2, vec2};
 use egui_kittest::kittest::Queryable;
-use jadro::{MereniPohybu, Metadata, Poza, Projekt, RezimStabilizace, Stabilizace};
+use jadro::{MereniPohybu, Metadata, Poza, ProfilZaberu, Projekt, RezimStabilizace, Stabilizace};
 use spolecne::*;
 use timelapse::{
     aplikace::Aplikace,
@@ -119,7 +119,8 @@ fn dron_vynechany_odhad_a_preskupeni() {
     });
     h.run_steps(2);
     h.get_by_label("Snímky se změnily, změřte pohyb znovu.");
-    assert!(h.query_by_label("Vyrovnání zapnuté").is_none());
+    h.get_by_label("Vyrovnat roztřesený záběr");
+    h.get_by_label("Dron");
     h.state_mut().zpet(false);
     h.run_steps(2);
     let pred = p(&h).stabilizace.clone();
@@ -128,9 +129,8 @@ fn dron_vynechany_odhad_a_preskupeni() {
     let s = p(&h).stabilizace.as_ref().unwrap();
     assert!(s.mereni.is_none());
     assert_eq!(s.max_priblizeni, pred.as_ref().unwrap().max_priblizeni);
-    h.get_by_label("Snímky se změnily, změřte pohyb znovu.");
-    h.get_by_label("Vyrovnat roztřesený záběr");
-    assert!(h.query_by_label("Vyrovnání zapnuté").is_none());
+    h.get_by_label("Pohyb ještě není změřený.");
+    h.get_by_label("Dron");
     h.state_mut().zpet(false);
     assert_eq!(p(&h).stabilizace, pred);
 }
@@ -143,7 +143,7 @@ fn dron_dokresleni_okraju_a_zpet() {
     h.state_mut()
         .nastav_krok(timelapse::aplikace::Krok::Vyrovnani);
     h.run_steps(3);
-    assert!(h.query_by_label("Dokreslit okraje").is_none());
+    assert!(h.query_by_label("Dokreslit okraje pomocí AI").is_none());
 
     h.state_mut().uprav(|p| zmereno(p, 0, 1.));
     h.run_steps(2);
@@ -156,7 +156,7 @@ fn dron_dokresleni_okraju_a_zpet() {
         "Dokresluje se: na {n}\u{a0}snímcích, nejvíc {nejvic} % strany"
     ));
 
-    klepni(&mut h, "Dokreslit okraje");
+    klepni(&mut h, "Dokreslit okraje pomocí AI");
     h.run_steps(2);
     assert!(!p(&h).stabilizace.as_ref().unwrap().dokresleni);
     let zoom = (p(&h).plan_stabilizace().unwrap().priblizeni * 100.).round() as u32;
@@ -172,7 +172,7 @@ fn dron_dokresleni_okraju_a_zpet() {
 }
 
 #[test]
-fn dron_otisk_jen_zapnuteho_mereni() {
+fn dron_mereni_nemeni_otisk_blikani() {
     let mut p = Projekt::novy("Test", vec![]);
     let pred = Aplikace::otisk(&p);
     p.stabilizace = Some(Stabilizace::default());
@@ -187,7 +187,7 @@ fn dron_otisk_jen_zapnuteho_mereni() {
     });
     assert_eq!(Aplikace::otisk(&p), pred);
     p.stabilizace.as_mut().unwrap().zapnuto = true;
-    assert_ne!(Aplikace::otisk(&p), pred);
+    assert_eq!(Aplikace::otisk(&p), pred);
 }
 
 fn zmereno(p: &mut Projekt, odhady: usize, max_priblizeni: f32) {
@@ -212,11 +212,11 @@ fn dron_sekce_rezim_varovani_a_reset() {
     let _c = cip();
     let d = tempfile::tempdir().unwrap();
     let mut h = s_projektem(d.path(), vec2(1512., 2250.), 1., 6);
-    assert!(h.query_by_label("Vyrovnat roztřesený záběr").is_none());
+    assert!(h.query_by_label("Stativ").is_none());
     h.state_mut()
         .nastav_krok(timelapse::aplikace::Krok::Vyrovnani);
     h.run_steps(3);
-    h.get_by_label("Vyrovnat roztřesený záběr");
+    h.get_by_label("Stativ");
     // Před prvním měřením se režim nevolí, aplikace ho pozná sama.
     assert!(h.query_by_label("Pohyb kamery: Kamera jede").is_none());
 
@@ -230,11 +230,9 @@ fn dron_sekce_rezim_varovani_a_reset() {
         p.stabilizace.as_mut().unwrap().dokresleni = false;
     });
     h.run_steps(2);
-    assert_eq!(h.state().deflicker_plati(), Some(false));
-    // Zastaralé odstranění blikání hlásí záložka kroku.
-    h.get_by_label("Krok Blikání, úpravy se změnily");
+    assert_eq!(h.state().deflicker_plati(), Some(true));
     h.get_by_label("Změřit znovu");
-    h.get_by_label("Vyrovnání zapnuté");
+    h.get_by_label("Dron");
     h.get_by_label("Povolené přiblížení stačí jen na 0 % síly. Zvyšte ho, nebo sílu snižte.");
     for (n, text) in [
         (
@@ -255,16 +253,20 @@ fn dron_sekce_rezim_varovani_a_reset() {
         h.get_by_label(text);
     }
     let pred = p(&h).stabilizace.clone();
-    klepni(&mut h, "Pohyb kamery: Kamera jede");
+    klepni(&mut h, "Kolejnice");
     assert_eq!(
         p(&h).stabilizace.as_ref().unwrap().rezim,
         RezimStabilizace::Plynule
     );
+    klepni(&mut h, "Upřesnit");
     h.get_by_label("Plynulost");
     h.state_mut().zpet(false);
     h.run_steps(2);
     assert_eq!(p(&h).stabilizace, pred);
-    assert!(h.query_by_label("Plynulost").is_none());
+    assert_eq!(
+        p(&h).stabilizace.as_ref().unwrap().rezim,
+        pred.as_ref().unwrap().rezim
+    );
     klepni(&mut h, "Vynulovat: Stabilizace");
     assert!(p(&h).stabilizace.is_none());
 }
@@ -396,7 +398,7 @@ fn dron_neuspesne_prvni_mereni_neprida_krok_zpet() {
     h.state_mut()
         .nastav_krok(timelapse::aplikace::Krok::Vyrovnani);
     h.run_steps(3);
-    klepni(&mut h, "Vyrovnat roztřesený záběr");
+    klepni(&mut h, "Poznat pohyb automaticky");
     assert!(p(&h).stabilizace.is_none());
     pockej_na_mereni(&mut h);
     assert!(h.state().hlasky.iter().any(|z| z.chyba));
@@ -425,7 +427,7 @@ fn zmereny_let(d: &std::path::Path, posun: [u32; 6]) -> H {
     h.state_mut()
         .nastav_krok(timelapse::aplikace::Krok::Vyrovnani);
     h.run_steps(3);
-    klepni(&mut h, "Vyrovnat roztřesený záběr");
+    klepni(&mut h, "Dron");
     pockej_na_mereni(&mut h);
     h
 }
@@ -441,7 +443,7 @@ fn dron_sam_pozna_let() {
         RezimStabilizace::Plynule
     );
     // Volba uživatele platí i po novém měření.
-    klepni(&mut h, "Pohyb kamery: Kamera stojí");
+    klepni(&mut h, "Stativ");
     klepni(&mut h, "Změřit znovu");
     pockej_na_mereni(&mut h);
     assert_eq!(
@@ -469,7 +471,12 @@ fn dron_prvni_mereni_a_omezena_sila() {
     let zprava = format!("Roztřesený záběr je vyrovnaný. Neklid obrazu klesl z {cisla} bodu.");
     assert!(h.state().hlasky.iter().any(|z| z.text == zprava));
     h.state_mut().zpet(false);
-    assert!(p(&h).stabilizace.is_none());
+    assert!(
+        p(&h)
+            .stabilizace
+            .as_ref()
+            .is_some_and(|s| s.mereni.is_none())
+    );
     h.state_mut().zpet(true);
 
     for (rezim, text) in [
@@ -485,6 +492,10 @@ fn dron_prvni_mereni_a_omezena_sila() {
         h.state_mut().uprav(|p| {
             let s = p.stabilizace.as_mut().unwrap();
             s.rezim = rezim;
+            s.profil = Some(match rezim {
+                RezimStabilizace::Zamknout => ProfilZaberu::Stativ,
+                RezimStabilizace::Plynule => ProfilZaberu::Kolejnice,
+            });
             s.max_priblizeni = 1.;
             s.dokresleni = false;
             s.zkresleni = 0.;

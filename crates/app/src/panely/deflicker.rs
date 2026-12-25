@@ -738,7 +738,7 @@ impl Aplikace {
 }
 
 /// Dvě čísla vedle sebe: blikání před a po.
-fn vysledek(ui: &mut Ui, pred: f64, po: f64) {
+pub(super) fn vysledek(ui: &mut Ui, pred: f64, po: f64) {
     let (r, o) = ui.allocate_exact_size(vec2(ui.available_width(), 64.), Sense::hover());
     let p = ui.painter();
     p.rect_filled(r, RADIUS as f32, PRVEK.gamma_multiply(0.55));
