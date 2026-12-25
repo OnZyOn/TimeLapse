@@ -566,10 +566,23 @@ impl Stroj {
             .collect();
         s.uceni_pozastaveno = false;
         s.generace += 1;
-        for (_, (b, _)) in s.bezi.drain() {
+        for (b, _) in s.bezi.values() {
             b.store(true, Relaxed)
         }
-        s.udalosti.clear();
+        // Export, který zastavila jen změna zdrojů, ještě řekne, jak dopadl:
+        // soubor mohl vzniknout dřív, než si všiml zastavení.
+        s.bezi.retain(|u, _| zmena && *u == Uloha::Export);
+        s.udalosti.retain(|e| {
+            zmena
+                && matches!(
+                    e,
+                    Udalost::Exportovano(..)
+                        | Udalost::Chyba {
+                            uloha: Uloha::Export,
+                            ..
+                        }
+                )
+        });
         if !zrusene.is_empty() {
             s.udalosti.extend(zrusene.into_iter().map(Udalost::Zruseno));
             self.bud();
@@ -673,7 +686,7 @@ impl Prace {
     }
     fn zmen(&self, f: impl FnOnce(&mut Stav)) {
         let mut s = zam(&self.s.0.stav);
-        if s.generace == self.gen_id
+        if (s.generace == self.gen_id || self.u == Uloha::Export)
             && s.bezi
                 .get(&self.u)
                 .is_some_and(|x| Arc::ptr_eq(&x.0, &self.stop))
@@ -700,6 +713,7 @@ impl Prace {
             apple::uvolni();
         }
         self.zmen(|s| {
+            let zmenene_zdroje = self.u == Uloha::Export && s.generace != self.gen_id;
             s.bezi.remove(&self.u);
             if self.u == Uloha::Export
                 && let Some(v) = &self.v
@@ -708,6 +722,14 @@ impl Prace {
             }
             let udalost = match r {
                 Ok(Some(u @ Udalost::Exportovano(..))) => u,
+                _ if zmenene_zdroje => Udalost::Chyba {
+                    uloha: self.u,
+                    text: jadro::t!(
+                        "Export se zrušil, protože se změnily zdrojové snímky. Spusťte ho znovu.",
+                        "Export was canceled because the source frames changed. Start it again."
+                    )
+                    .into(),
+                },
                 _ if self.stop.load(Relaxed) => Udalost::Zruseno(self.u),
                 Ok(Some(u)) => u,
                 Ok(None) => return,
@@ -817,4 +839,40 @@ fn ukonceni_ceka_na_zrusene_prace() {
     s.ukonci(Duration::from_secs(2));
     assert!(cesty.iter().all(|c| !c.exists()));
     assert!(s.prubeh().is_empty());
+}
+
+#[test]
+fn zmena_zdroju_neztrati_vysledek_exportu() {
+    let Ok(motor) = Motor::samostatny() else {
+        return eprintln!("Přeskakuji, chybí grafická karta.");
+    };
+    let s = Stroj::novy(motor, PathBuf::new(), Box::new(|| {}));
+    let hotovo = || Ok(Some(Udalost::Exportovano("a.mp4".into(), vec![])));
+    // Doběhl před změnou, ale aplikace si událost ještě nepřevzala.
+    s.zacni(Uloha::Export).konec(hotovo());
+    s.zavreni(true);
+    assert!(matches!(s.udalosti()[..], [Udalost::Exportovano(..)]));
+    // Soubor vznikl, až když se zdroje změnily.
+    let pr = s.zacni(Uloha::Export);
+    s.zavreni(true);
+    pr.konec(hotovo());
+    assert!(matches!(s.udalosti()[..], [Udalost::Exportovano(..)]));
+    // Skutečně zrušený export řekne proč.
+    let pr = s.zacni(Uloha::Export);
+    s.zavreni(true);
+    assert!(pr.over().is_err());
+    pr.konec(Err(Chyba::Zruseno));
+    assert!(matches!(
+        s.udalosti()[..],
+        [Udalost::Chyba {
+            uloha: Uloha::Export,
+            ..
+        }]
+    ));
+    assert!(s.prubeh().is_empty());
+    // Zavřený projekt už o svém exportu nehlásí nic.
+    let pr = s.zacni(Uloha::Export);
+    s.zavri();
+    pr.konec(hotovo());
+    assert!(s.udalosti().is_empty());
 }

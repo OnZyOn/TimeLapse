@@ -1064,6 +1064,14 @@ mod tests {
             let v = json!({"explanation":"Zesvětlení","frames":frames});
             assert!(preved(&v, &[1], &d).is_err(), "{v}");
         }
+        // Ze dvou záznamů téhož snímku platí první.
+        let stiny = |v| json!({"frame":1,"changes":[{"slider":"shadows","value":v}]});
+        let n = |frames: Value| {
+            preved(&json!({"explanation":"x","frames":frames}), &[1], &d)
+                .map(|n| json!(n))
+                .unwrap()
+        };
+        assert_eq!(n(json!([stiny(20), stiny(90)])), n(json!([stiny(20)])));
     }
 
     #[test]

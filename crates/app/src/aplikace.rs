@@ -1201,7 +1201,6 @@ impl Aplikace {
         if self.odeslano == Some(klic) {
             return;
         }
-        let exportoval = self.uloha(Uloha::Export).is_some();
         if navrh && let Some(n) = &self.asist.navrh {
             let mut p = o.p.clone();
             n.pouzij(&mut p);
@@ -1210,13 +1209,6 @@ impl Aplikace {
             self.stroj.nastav(&o.p);
         }
         self.odeslano = Some(klic);
-        // Stroj po změně zdrojových snímků zastaví export bez události.
-        if exportoval && self.uloha(Uloha::Export).is_none() {
-            self.chyba(jadro::t!(
-                "Export se zrušil, protože se změnily zdrojové snímky. Spusťte ho znovu.",
-                "Export was canceled because the source frames changed. Start it again."
-            ));
-        }
     }
     /// Mění se s každou změnou projektu i s každým výsledkem z pozadí.
     pub fn klic_obrazu(&self) -> (u64, u64) {
@@ -2263,7 +2255,9 @@ impl Aplikace {
         if zkratka(N, Key::Z) {
             self.pohled.meritko = if self.pohled.meritko == 0. { 1. } else { 0. };
         }
-        if zkratka(N, Key::Escape) {
+        // Esc se nespotřebuje: rozepsané číselné pole, které se kreslí až potom,
+        // by jinak hodnotu místo zahození uložilo.
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.pohled.nastroj = Default::default();
 
             self.pohled.oblast = None;

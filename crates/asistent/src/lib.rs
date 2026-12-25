@@ -552,6 +552,8 @@ mod tests {
             ..Default::default()
         });
         assert!(odpoved(v.clone(), &d).is_ok());
+        v["klice"] = json!([{"snimek":1,"upravy":{}},{"snimek":1,"upravy":{}}]);
+        assert!(odpoved(v.clone(), &d).is_err(), "duplicitní snímek");
         v["klice"] = json!([{"snimek":2,"upravy":{}}]);
         assert!(odpoved(v, &d).is_err());
     }

@@ -814,6 +814,23 @@ mod tests {
     }
 
     #[test]
+    fn nenainstalovany_nastroj() {
+        let d = tempfile::tempdir().unwrap();
+        for s in [Sluzba::Claude, Sluzba::ChatGpt] {
+            let chyba = zeptej_v(
+                s,
+                None,
+                &dotaz(),
+                &AtomicBool::new(false),
+                &[d.path().into()],
+                CEKANI,
+            )
+            .unwrap_err();
+            assert!(chyba.to_string().contains("není nainstalovaný"), "{chyba}");
+        }
+    }
+
+    #[test]
     fn chybne_odpovedi() {
         for (telo, zprava) in [
             ("echo poruseno", "neplatnou odpověď"),
