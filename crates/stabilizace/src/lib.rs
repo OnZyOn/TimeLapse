@@ -4,7 +4,7 @@ mod rysy;
 mod vitr;
 mod vypocet;
 
-use jadro::stabilizace::koeficient;
+use jadro::stabilizace::{inverze, koeficient, krat};
 use jadro::{MereniPohybu, Vysledek};
 use rayon::prelude::*;
 pub use rysy::{Rysy, rysy};
@@ -154,12 +154,45 @@ pub fn zmer(
         koeficient(zkresleni),
         &over,
     )?;
+    let mut priblizne = Vec::new();
     if vitr.is_empty() && male.is_empty() {
         let k = koeficient(zkresleni);
-        vypocet::dopln_hrube(&mut pozy, &mut kroky, &mut meze, z.strihy, g, |i| {
-            parovani::hruby_krok(snimky, i, i - 1, g, k)
+        let hrube: Vec<_> = (0..n)
+            .into_par_iter()
+            .map(|i| {
+                over()?;
+                Ok(i.checked_sub(1)
+                    .and_then(|j| parovani::hruby_krok(snimky, i, j, g, k)))
+            })
+            .collect::<Vysledek<_>>()?;
+        let krok = |i: usize| hrube[i].as_ref().map(|h| h.0);
+        vypocet::dopln_hrube(&mut pozy, &mut kroky, &mut meze, z.strihy, g, krok);
+        // O každém místě hlasují nejkratší páry, které přes něj vedou. Chybný může
+        // být i samotný krok.
+        let mut hlasy: Vec<Vec<(usize, bool)>> = vec![Vec::new(); n];
+        for p in pary.iter().filter(|p| p.i > p.j + 1) {
+            let draha = krat(&inverze(&pozy[p.j].matice(g)), &pozy[p.i].matice(g));
+            let hlas = (p.i - p.j, p.odporuje(&draha, k));
+            for h in &mut hlasy[p.j + 1..=p.i] {
+                let kam = h.partition_point(|v| *v <= hlas);
+                if kam < 3 {
+                    h.insert(kam, hlas);
+                    h.truncate(3);
+                }
+            }
+        }
+        vypocet::podle_kroku(&mut pozy, &mut kroky, &meze, g, krok, |i, draha, krok| {
+            hrube[i].as_ref().is_some_and(|h| {
+                h.odporuje(draha, krok)
+                    && (h.hojny() || 2 * hlasy[i].iter().filter(|h| h.1).count() >= hlasy[i].len())
+            })
         });
-        over()?;
+        priblizne = (1..n)
+            .filter(|&i| {
+                let draha = krat(&inverze(&pozy[i - 1].matice(g)), &pozy[i].matice(g));
+                hrube[i].as_ref().is_some_and(|h| !h.navazuje(&draha))
+            })
+            .collect();
     }
     if g == 0. && zkresleni == 0. && !z.vitr {
         for m in meze.windows(2) {
@@ -186,6 +219,7 @@ pub fn zmer(
         kroky,
         perspektiva: g,
         zkresleni,
+        priblizne,
         strihy: meze
             .into_iter()
             .filter(|&i| i < n && (i > 0 || z.strihy.contains(&0)))

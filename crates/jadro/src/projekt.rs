@@ -244,7 +244,7 @@ pub struct VolbyRaw {
     pub zaklad: f32,
 }
 
-pub const VERZE_PROJEKTU: u32 = 4;
+pub const VERZE_PROJEKTU: u32 = 5;
 pub const MAX_ZACHYTNYCH: usize = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -397,14 +397,17 @@ impl Projekt {
         let mut t = tempfile::NamedTempFile::new_in(slozka)?;
         let mut zapis = self.clone();
         zapis.uklid_rozlozeni();
-        zapis.verze = if !zapis.rozlozeni.is_empty()
+        let mereni = self.stabilizace.as_ref().and_then(|s| s.mereni.as_ref());
+        zapis.verze = if mereni.is_some_and(|m| !m.priblizne.is_empty()) {
+            VERZE_PROJEKTU
+        } else if !zapis.rozlozeni.is_empty()
             || self.deflicker.nebe
             || self
                 .stabilizace
                 .as_ref()
                 .is_some_and(|s| s.profil.is_some())
         {
-            VERZE_PROJEKTU
+            4
         } else if self.ma_dopocet() {
             3
         } else if self.skvrny.is_empty()
@@ -1075,6 +1078,13 @@ mod zachytne_testy {
         let otevreny = Projekt::otevri(d.path()).unwrap();
         assert_eq!(otevreny.verze, 4);
         assert!(otevreny.pohyb_zmeren());
+        assert_eq!(otevreny.stabilizace, p.stabilizace);
+        // Přibližná místa zná až další verze, starší aplikace požádá o aktualizaci.
+        let mereni = p.stabilizace.as_mut().unwrap().mereni.as_mut().unwrap();
+        mereni.priblizne = vec![1];
+        p.uloz(d.path()).unwrap();
+        let otevreny = Projekt::otevri(d.path()).unwrap();
+        assert_eq!(otevreny.verze, 5);
         assert_eq!(otevreny.stabilizace, p.stabilizace);
     }
 }

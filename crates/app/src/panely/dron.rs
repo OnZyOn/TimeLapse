@@ -56,6 +56,12 @@ impl Aplikace {
         }
 
         let mut dalsi_misto = None;
+        let otocky = if dron && zmereno {
+            p.rychle_otocky()
+        } else {
+            Vec::new()
+        };
+        let mut doplnit = false;
         if let Some(m) = s.mereni.as_ref().filter(|_| zmereno) {
             ui.add_space(8.);
             sekce(ui, t!("Upřesnit", "Advanced"), false, false, |ui| {
@@ -247,6 +253,30 @@ impl Aplikace {
                     }
                 }
             }
+            if !otocky.is_empty() {
+                let mista = pocet(
+                    otocky.len(),
+                    ["místě", "místech", "místech"],
+                    ["spot", "spots"],
+                );
+                let snimky = pocet(
+                    otocky.iter().map(|o| o.1).sum(),
+                    ["snímku", "snímků", "snímků"],
+                    ["frame", "frames"],
+                );
+                odstavec(
+                    ui,
+                    tf!(
+                        "Dron se na {mista} prudce otočí. Vložením {snimky} se otočka zpomalí a obraz tolik neskočí.",
+                        "The drone turns sharply in {mista}. Adding {snimky} slows the turn so the image jumps less."
+                    ),
+                );
+                doplnit = Tl::nove(t!("Dopočítat otočky", "Smooth sharp turns"))
+                    .sirka(w)
+                    .povoleno(self.lze_zmerit_pohyb())
+                    .ukaz(ui)
+                    .clicked();
+            }
             let odhady = m
                 .pozy
                 .iter()
@@ -295,7 +325,10 @@ impl Aplikace {
         if let Some(i) = dalsi_misto {
             self.jdi(i);
         }
-        if spustit || znovu {
+        if doplnit {
+            self.vloz_chybejici(&otocky);
+        }
+        if spustit || znovu || doplnit {
             self.zmer_pohyb();
         }
     }

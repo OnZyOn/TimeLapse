@@ -83,9 +83,77 @@ fn pyramida(o: &Obraz) -> [Jas; 3] {
     [j, k, m]
 }
 
+/// Bloky, jejichž pohyb potvrdí i hledání v opačném směru.
+fn shody(a: &[Jas; 3], b: &[Jas; 3], zacatek: Bod, stop: &dyn Fn() -> bool) -> Option<Vec<Shoda>> {
+    let j = &a[0];
+    let (w, h) = (j.w.div_ceil(KROK), j.h.div_ceil(KROK));
+    let mut body = Vec::new();
+    for start in (0..w * h).step_by(512) {
+        if stop() {
+            return None;
+        }
+        body.par_extend(
+            (start..(start + 512).min(w * h))
+                .into_par_iter()
+                .filter_map(|i| {
+                    let p = [i % w, i / w].map(|x| (x * KROK + KROK / 2) as f32);
+                    let (d, c, v) = najdi(a, b, p, zacatek);
+                    if v < 0.0004 || c > 0.45 * v + 0.0004 {
+                        return None;
+                    }
+                    let q = posun(p, d, 1.);
+                    if q[0] < 0. || q[1] < 0. || q[0] >= j.w as f32 || q[1] >= j.h as f32 {
+                        return None;
+                    }
+                    let (e, _, _) = najdi(b, a, q, zacatek.map(|z| -z));
+                    (ctverec(posun(d, e, 1.)) < 1.6).then_some(Shoda { p, d })
+                }),
+        );
+    }
+    Some(body)
+}
+
+/// Hrubý posun celého obrazu pro rychlé otočky, na které místní hledání nedosáhne.
+/// Vrací nulu, pokud posun nevysvětlí obraz zřetelně lépe než stojící kamera.
+fn velky_posun(a: &Jas, b: &Jas) -> Bod {
+    let (a, b) = (a.mensi(), b.mensi());
+    let (w, h) = (a.w as i32, a.h as i32);
+    if w < 16 || h < 16 {
+        return [0.; 2];
+    }
+    // Rozptyl rozdílu v překryvu, průměr nahradí změnu expozice.
+    let cena = |u: i32, v: i32| {
+        let (mut m, mut q, mut n) = (0., 0., 0.);
+        for y in (0.max(-v)..h.min(h - v)).step_by(2) {
+            let (i, j) = ((y * w) as usize, ((y + v) * w) as usize);
+            for x in 0.max(-u)..w.min(w - u) {
+                let z = a.data[i + x as usize] - b.data[j + (x + u) as usize];
+                m += z;
+                q += z * z;
+                n += 1.;
+            }
+        }
+        q / n - (m / n).powi(2)
+    };
+    let (du, dv) = (w * 3 / 4, h / 2);
+    let (nej, u, v) = (-dv..=dv)
+        .into_par_iter()
+        .flat_map_iter(|v| (-du..=du).map(move |u| (u, v)))
+        // Malý překryv se snáz shodne náhodou.
+        .filter(|(u, v)| (w - u.abs()) * (h - v.abs()) * 5 >= w * h)
+        .map(|(u, v)| (cena(u, v), u, v))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .unwrap();
+    // Do 32 bodů najde pohyb přesněji místní hledání.
+    if u.abs().max(v.abs()) <= 4 || nej > 0.6 * cena(0, 0) {
+        return [0.; 2];
+    }
+    [u as f32 * 8., v as f32 * 8.]
+}
+
 // Rozptyl rozdílu logaritmů potlačí změnu expozice.
-fn najdi(a: &[Jas; 3], b: &[Jas; 3], p: Bod) -> (Bod, f32, f32) {
-    let mut d = [0.; 2];
+fn najdi(a: &[Jas; 3], b: &[Jas; 3], p: Bod, zacatek: Bod) -> (Bod, f32, f32) {
+    let mut d = zacatek.map(|z| z / 8.);
     let mut chyba = 0.;
     let mut kontrast = 0.;
     for k in (0..3).rev() {
@@ -105,6 +173,7 @@ fn najdi(a: &[Jas; 3], b: &[Jas; 3], p: Bod) -> (Bod, f32, f32) {
         });
         let prumer = vzor.iter().sum::<f32>() / 49.;
         kontrast = vzor.iter().map(|v| (v - prumer).powi(2)).sum::<f32>() / 49.;
+        let z0 = zacatek.map(|z| z / s as f32);
         let cena = |u: i32, v: i32| {
             let (mut m, mut q) = (0., 0.);
             for j in 0..7 {
@@ -117,12 +186,13 @@ fn najdi(a: &[Jas; 3], b: &[Jas; 3], p: Bod) -> (Bod, f32, f32) {
                     q += z * z;
                 }
             }
-            ((q - m * m / 49.) / 49.).max(0.) + 0.000002 * (u * u + v * v) as f32
+            let [i, j] = [u as f32 - z0[0], v as f32 - z0[1]];
+            ((q - m * m / 49.) / 49.).max(0.) + 0.000002 * (i * i + j * j)
         };
         let [u, v] = d.map(|z| (z * 2.) as i32);
         let r = if k == 2 { 8 } else { 2 };
-        chyba = cena(0, 0);
-        d = [0.; 2];
+        d = z0.map(f32::round);
+        chyba = cena(d[0] as i32, d[1] as i32);
         for j in v - r..=v + r {
             for i in u - r..=u + r {
                 let c = cena(i, j);
@@ -483,28 +553,20 @@ fn vytvor(
     let b = pyramida(r);
     let j = &a[0];
     let (w, h) = (j.w.div_ceil(KROK) + 1, j.h.div_ceil(KROK) + 1);
-    let mut body = Vec::new();
-    for start in (0..(w - 1) * (h - 1)).step_by(512) {
-        if stop() {
-            return None;
+    let pocet = (w - 1) * (h - 1);
+    let mut lem = 0.;
+    let mut body = shody(&a, &b, [0.; 2], stop)?;
+    // Rychlou otočku místní hledání nenajde. Hrubý posun přijmeme, jen když
+    // ho potvrdí víc bodů, opakující se vzor totiž také láká k velkému posunu.
+    if body.len() * 4 < pocet {
+        let hruby = velky_posun(&a[2], &b[2]);
+        if hruby != [0.; 2] {
+            let jine = shody(&a, &b, hruby, stop)?;
+            if jine.len() >= 12 && jine.len() * 2 > body.len() * 3 {
+                body = jine;
+                lem = 64.;
+            }
         }
-        let mut cast: Vec<_> = (start..(start + 512).min((w - 1) * (h - 1)))
-            .into_par_iter()
-            .filter_map(|i| {
-                let p = [i % (w - 1), i / (w - 1)].map(|x| (x * KROK + KROK / 2) as f32);
-                let (d, c, v) = najdi(&a, &b, p);
-                if v < 0.0004 || c > 0.45 * v + 0.0004 {
-                    return None;
-                }
-                let q = posun(p, d, 1.);
-                if q[0] < 0. || q[1] < 0. || q[0] >= j.w as f32 || q[1] >= j.h as f32 {
-                    return None;
-                }
-                let (e, _, _) = najdi(&b, &a, q);
-                (ctverec(posun(d, e, 1.)) < 1.6).then_some(Shoda { p, d })
-            })
-            .collect();
-        body.append(&mut cast);
     }
     let kamera = if body.len() >= 4 {
         kamera(&body)
@@ -645,7 +707,21 @@ fn vytvor(
                             } else {
                                 t * 0.22 * (1. - chyba / mez).max(0.)
                             };
-                            std::array::from_fn(|i| a[i] + (1. - maska) * podil * (b[i] - a[i]))
+                            let podil = (1. - maska) * podil;
+                            // Po rychlé otočce navazuje na okraj jednoho snímku druhý.
+                            let podil = if lem > 0. {
+                                let kraj = |[x, y]: Bod| {
+                                    x.min(y)
+                                        .min(j.w as f32 - 1. - x)
+                                        .min(j.h as f32 - 1. - y)
+                                        .max(0.)
+                                };
+                                let c = kraj(posun(posun(q, kamera.tok(q), 1.), d, 1.));
+                                podil.max(1. - kraj(q) / lem).min((c / lem).min(1.))
+                            } else {
+                                podil
+                            };
+                            std::array::from_fn(|i| a[i] + podil * (b[i] - a[i]))
                         }
                         (Some(a), _) => a,
                         (_, Some(b)) => b,
@@ -730,6 +806,50 @@ mod testy {
     #[test]
     fn posun() {
         pokus(0)
+    }
+    /// Rychlá otočka dronu posune obraz o polovinu a ve snímcích zbyde jen část společná.
+    #[test]
+    fn posun_pres_polovinu_obrazu() {
+        let sum = |x: i64, y: i64| {
+            let n = (x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263)) as u32;
+            let n = (n ^ (n >> 13)).wrapping_mul(1_274_126_177);
+            (n >> 16) as f32 / 65_535.
+        };
+        // Hladké skvrny dvou velikostí, které se nikde neopakují.
+        let krajina = |x: i64, y: i64| {
+            [(37, 0.55), (11, 0.35)]
+                .iter()
+                .map(|&(d, k)| {
+                    let (a, b) = (x.div_euclid(d), y.div_euclid(d));
+                    let [u, v] = [x.rem_euclid(d), y.rem_euclid(d)].map(|t| t as f32 / d as f32);
+                    let r = |i, j| sum(a + i + 1000 * d, b + j);
+                    let h = r(0, 0) * (1. - u) + r(1, 0) * u;
+                    let s = r(0, 1) * (1. - u) + r(1, 1) * u;
+                    k * (h * (1. - v) + s * v)
+                })
+                .sum::<f32>()
+        };
+        let snimek =
+            |d: i64| Obraz::z_funkce(480, 270, |x, y| [krajina(x as i64 + d, y as i64); 3]);
+        let m = mezisnimek(&snimek(0), &snimek(240), 0.5, &|| false)
+            .unwrap()
+            .obraz;
+        let ma = snimek(120);
+        let chyba = |o: &Obraz| {
+            let mut s = 0.;
+            for y in 20..250 {
+                for x in 140..340 {
+                    s += (o.jas(x, y) - ma.jas(x, y)).abs();
+                }
+            }
+            s / (230. * 200.)
+        };
+        assert!(
+            chyba(&m) < 0.25 * chyba(&snimek(0)),
+            "{} {}",
+            chyba(&m),
+            chyba(&snimek(0))
+        );
     }
     #[test]
     fn otoceni_a_zoom() {

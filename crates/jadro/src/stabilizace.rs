@@ -77,6 +77,10 @@ pub struct MereniPohybu {
     /// Přímo změřený pohyb snímku do předchozího změřeného snímku, bez vlivu
     /// vzdálených snímků. Slouží jen ke kontrole výsledku. Na začátku části chybí.
     pub kroky: Vec<Option<Poza>>,
+    /// Snímky, které na předchozí navazují jen přibližně. Pro plynulou dráhu to
+    /// stačí, ale okraje přes takové místo brát nejde, sousedé na sebe nesednou.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub priblizne: Vec<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
@@ -745,7 +749,7 @@ impl Stabilizace {
         let mut zdroje = Vec::new();
         if s.dokresleni {
             let mut zacatky = vec![false; snimky.len()];
-            for &i in strihy.iter().chain(&m.strihy) {
+            for &i in strihy.iter().chain(&m.strihy).chain(&m.priblizne) {
                 if let Some(v) = zacatky.get_mut(i) {
                     *v = true;
                 }

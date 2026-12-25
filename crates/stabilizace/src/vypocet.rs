@@ -687,6 +687,57 @@ pub fn dopln_hrube(
     }
 }
 
+/// Kde dráha odporuje dobře změřenému kroku mezi sousedy, převezme krok a zbytek
+/// části posune. Několik chybných dlouhých párů jinak pokřiví i spolehlivý let.
+/// Nezměřené snímky před prvním změřeným navazuje pozpátku.
+pub fn podle_kroku(
+    pozy: &mut [Poza],
+    kroky: &mut [Option<Poza>],
+    meze: &[usize],
+    g: f64,
+    krok: impl Fn(usize) -> Option<Poza>,
+    odporuje: impl Fn(usize, &Matice, &Matice) -> bool + Sync,
+) {
+    let hrube: Vec<_> = (0..pozy.len())
+        .map(|i| (!meze.contains(&i)).then(|| krok(i)).flatten())
+        .collect();
+    for m in meze.windows(2) {
+        let usek = m[0]..m[1];
+        let Some(prvni) = usek.clone().find(|&i| !pozy[i].odhad) else {
+            continue;
+        };
+        for i in (m[0] + 1..=prvni).rev() {
+            let Some(k) = hrube[i] else { break };
+            let m = krat(&pozy[i].matice(g), &inverze(&k.matice(g)));
+            let mut p = rozloz(m, g);
+            p.natoceni = rozvin(pozy[i].natoceni, p.natoceni);
+            pozy[i - 1] = p;
+            kroky[i] = Some(k);
+        }
+        let puvodni = pozy[usek.clone()].to_vec();
+        let mut zmena = false;
+        for i in prvni + 1..m[1] {
+            let j = i - m[0];
+            let rel = krat(&inverze(&puvodni[j - 1].matice(g)), &puvodni[j].matice(g));
+            let novy = hrube[i].filter(|k| {
+                !puvodni[j].odhad && !puvodni[j - 1].odhad && odporuje(i, &rel, &k.matice(g))
+            });
+            if !zmena && novy.is_none() {
+                continue;
+            }
+            zmena = true;
+            let rel = novy.map_or(rel, |k| {
+                kroky[i] = Some(k);
+                k.matice(g)
+            });
+            let mut p = rozloz(krat(&pozy[i - 1].matice(g), &rel), g);
+            p.natoceni = rozvin(pozy[i - 1].natoceni, p.natoceni);
+            p.odhad = puvodni[j].odhad;
+            pozy[i] = p;
+        }
+    }
+}
+
 /// Přenese celou část tak, aby její první snímek ležel v póze `cil`.
 fn pripoj(pozy: &mut [Poza], cil: Poza, g: f64) {
     let mut t = rozloz(krat(&cil.matice(g), &inverze(&pozy[0].matice(g))), g);

@@ -407,9 +407,9 @@ fn dron_neuspesne_prvni_mereni_neprida_krok_zpet() {
     assert_eq!(p(&h).nazev, nazev);
 }
 
-fn zmereny_let(d: &std::path::Path, posun: [u32; 6]) -> H {
+fn zmereny_let<const N: usize>(d: &std::path::Path, posun: [u32; N]) -> H {
     let mut h = aplikace(d, vec2(1512., 2250.), 1.);
-    let mut fotky = fotky(d, 6);
+    let mut fotky = fotky(d, N);
     for (f, posun) in fotky.iter_mut().zip(posun) {
         let o = image::RgbImage::from_fn(512, 384, |x, y| {
             let mut k = (x + posun).wrapping_mul(376_047_383) ^ y.wrapping_mul(1_103_515_245);
@@ -517,4 +517,35 @@ fn dron_prvni_mereni_a_omezena_sila() {
         .otevri_projekt(dalsi, None, timelapse::soubory::Bok::default());
     cekej(&mut h);
     assert!(p(&h).stabilizace.is_none());
+}
+
+#[test]
+fn dron_dopocita_prudkou_otocku_a_zmeri_znovu() {
+    let _c = cip();
+    let d = tempfile::tempdir().unwrap();
+    // Klidný let a mezi osmým a devátým snímkem skok přes 30 % obrazu.
+    let posun = std::array::from_fn::<_, 15, _>(|i| 6 * i as u32 + if i > 7 { 150 } else { 0 });
+    let mut h = zmereny_let(d.path(), posun);
+    assert!(p(&h).pohyb_zmeren());
+    let otocky = p(&h).rychle_otocky();
+    assert!(matches!(otocky[..], [(7, 1..=5)]), "{otocky:?}");
+    let n = otocky[0].1;
+    h.get_by_label_contains("Dron se na 1\u{a0}místě prudce otočí.");
+    klepni(&mut h, "Dopočítat otočky");
+    assert_eq!(p(&h).snimky.len(), 15 + n);
+    for (i, s) in p(&h).snimky.iter().enumerate() {
+        assert_eq!(s.dopocet.is_some(), (8..8 + n).contains(&i), "{i}");
+    }
+    // Měření starého počtu snímků neplatí, aplikace hned změří nové.
+    pockej_na_mereni(&mut h);
+    assert!(p(&h).pohyb_zmeren());
+    assert_eq!(
+        p(&h).stabilizace.as_ref().unwrap().profil_zaberu(),
+        ProfilZaberu::Dron
+    );
+    h.run_steps(2);
+    assert!(h.query_by_label("Dopočítat otočky").is_none());
+    h.state_mut().zpet(false);
+    h.state_mut().zpet(false);
+    assert_eq!(p(&h).snimky.len(), 15);
 }

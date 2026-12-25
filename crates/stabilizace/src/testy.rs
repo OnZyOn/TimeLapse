@@ -1450,6 +1450,7 @@ fn dron_na_skutecnych_zaberech() {
     let mut souhrn = Vec::new();
     let mut vady: Vec<[f64; 2]> = Vec::new();
     let mut vlny = Vec::new();
+    let mut energie = Vec::new();
     for slozka in slozky {
         let body = nacti_rysy(&slozka);
         let [w, h] = body[0].rozmer.map(|x| x as u32);
@@ -1536,6 +1537,12 @@ fn dron_na_skutecnych_zaberech() {
             z3 + 0.3,
             z10 + 0.3,
         ]);
+        // Celková energie škubání, ve které váží nejvíc právě rychlé otočky.
+        let rms = |f: fn(&(usize, f64, f64)) -> f64| {
+            (bodu.iter().map(|b| f(b).powi(2)).sum::<f64>() / bodu.len().max(1) as f64).sqrt()
+        };
+        let (r0, r1) = (rms(|b| b.1), rms(|b| b.2));
+        energie.push(((r1 + 0.3) / (r0 + 0.3)).ln());
         let mut horsi: Vec<_> = bodu.iter().filter(|b| b.2 > (1.3 * b.1).max(3.)).collect();
         horsi.sort_by(|a, b| b.2.total_cmp(&a.2));
         let okraju = plan.okraje.iter().filter(|o| **o != [0.; 4]).count();
@@ -1555,7 +1562,7 @@ fn dron_na_skutecnych_zaberech() {
         vady.push([f64::from(nekryto), natoceni]);
         let k = k.unwrap_or_default();
         eprintln!(
-            "{nazev:14} {rezim:7} pl={plynulost:<3} g={g:.2} zk={zk:<4.0} odhad={odhad:<2} bezkroku={bez_kroku:<2} střihů={strihu} síla={:3.0} zoom={:.3} okraje={okraju}/{:.0}% | kontrola {:5.1}→{:4.1} míst={} | body ½ {a:4.1}→{b:4.1} 90% {c:5.1}→{d:4.1} ob2 {e:5.1}→{f:4.1} sed {z3:.1}/{z10:.1} nekryto {nekryto:.1}% natočí {natoceni:.1}° horších={} {:?} {cas:.1?}",
+            "{nazev:14} {rezim:7} pl={plynulost:<3} g={g:.2} zk={zk:<4.0} odhad={odhad:<2} bezkroku={bez_kroku:<2} střihů={strihu} síla={:3.0} zoom={:.3} okraje={okraju}/{:.0}% | kontrola {:5.1}→{:4.1} míst={} | body ½ {a:4.1}→{b:4.1} 90% {c:5.1}→{d:4.1} ob2 {e:5.1}→{f:4.1} RMS {r0:.1}→{r1:.1} sed {z3:.1}/{z10:.1} nekryto {nekryto:.1}% natočí {natoceni:.1}° horších={} {:?} {cas:.1?}",
             plan.sila,
             plan.priblizeni,
             okraj * 100.,
@@ -1574,11 +1581,12 @@ fn dron_na_skutecnych_zaberech() {
     let prumer: [f64; 5] =
         std::array::from_fn(|c| (souhrn.iter().map(|v| v[c].ln()).sum::<f64>() / n).exp());
     eprintln!(
-        "CELKEM {n} neklid ½ {:.3} 90% {:.3} ob dva {:.3} ob osm {:.3} | zarovnání 3: {:.2} 10: {:.2} | nekryto Ø {:.2}% přes 2 %: {} | natočí Ø {:.2}° přes 3°: {}",
+        "CELKEM {n} neklid ½ {:.3} 90% {:.3} ob dva {:.3} ob osm {:.3} RMS {:.3} | zarovnání 3: {:.2} 10: {:.2} | nekryto Ø {:.2}% přes 2 %: {} | natočí Ø {:.2}° přes 3°: {}",
         prumer[0],
         prumer[1],
         prumer[2],
         (vlny.iter().sum::<f64>() / vlny.len().max(1) as f64).exp(),
+        (energie.iter().sum::<f64>() / energie.len().max(1) as f64).exp(),
         prumer[3] - 0.3,
         prumer[4] - 0.3,
         vady.iter().map(|v| v[0]).sum::<f64>() / n,

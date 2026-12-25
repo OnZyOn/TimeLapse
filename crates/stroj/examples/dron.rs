@@ -264,6 +264,29 @@ fn main() {
     if sam {
         println!("Kontrola {:?}", p.nastav_stabilizaci());
     }
+    // OTOCKY=1 vloží do rychlých otoček dopočtené snímky jako tlačítko v aplikaci.
+    if std::env::var_os("OTOCKY").is_some() {
+        p.stabilizace
+            .as_mut()
+            .unwrap()
+            .nastav_profil(jadro::ProfilZaberu::Dron);
+        let otocky = p.rychle_otocky();
+        println!("Otočky {otocky:?}");
+        if !otocky.is_empty() {
+            for &(za, n) in otocky.iter().rev() {
+                p.vloz_dopoctene(za, n);
+            }
+            s.nastav(&p);
+            s.zmer_pohyb();
+            let Udalost::Stabilizace(m) = cekej(&s, Uloha::Stabilizace, |u| {
+                matches!(u, Udalost::Stabilizace(_))
+            }) else {
+                unreachable!()
+            };
+            p.stabilizace.as_mut().unwrap().mereni = Some(m);
+            println!("Kontrola {:?}", p.nastav_stabilizaci());
+        }
+    }
     println!("Režim {:?}", p.stabilizace.as_ref().unwrap().rezim);
     if let Some(v) = std::env::var("PLYNULOST").ok().and_then(|v| v.parse().ok()) {
         p.stabilizace.as_mut().unwrap().plynulost = v;

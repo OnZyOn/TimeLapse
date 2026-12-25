@@ -302,20 +302,67 @@ pub fn spoj(
     Ok(rada)
 }
 
-/// Hrubý pohyb mezi sousedními snímky, kde hloubka scény nedovolí přesný model.
-/// Žádá shodu poloviny bodů, takže skutečný střih neprojde.
-pub fn hruby_krok(s: &[Option<Rysy>], i: usize, j: usize, g: f64, k: f64) -> Option<Poza> {
+/// Hrubý pohyb mezi sousedními snímky, kde hloubka scény nebo rychlá otočka
+/// nedovolí přesný model. Společný může být jen kus obrazu, proto rozhoduje, že se
+/// na jednom pohybu shodne většina bodů. Mezi různými záběry se neshodne.
+pub fn hruby_krok(s: &[Option<Rysy>], i: usize, j: usize, g: f64, k: f64) -> Option<Hruby> {
     let (a, b) = (s[i].as_ref()?, s[j].as_ref()?);
     let body: Vec<_> = shody(a, b).into_iter().map(|b| b.oprav(k)).collect();
-    if body.len() < 60 {
+    if body.len() < 28 {
         return None;
     }
     let [w, h] = a.rozmer.map(|x| x as f64);
-    let mez = 24. / w.hypot(h);
-    let p = crate::vypocet::dolad(model(&body, mez), g, &body, mez * 0.55);
-    // Skok přes větší kus obrazu vyhladit nejde, zůstane střihem.
-    let plynuly = odchylka(&p.matice(g), &JEDNOTKOVA, 2. * w / w.hypot(h)) < 0.18;
-    (plynuly && dost(&body, &p.matice(g), mez * mez, 30, MIN_BUNEK, 2)).then_some(p)
+    let mez = 48. / w.hypot(h);
+    let p = crate::vypocet::dolad(model(&body, mez), g, &body, mez * 0.25);
+    dost(&body, &p.matice(g), mez * mez, 28, 14, 2).then_some(Hruby(p, body))
+}
+
+/// Krok mezi sousedy se shodami, ze kterých vznikl.
+pub struct Hruby(pub Poza, Vec<Shoda>);
+
+fn stredni_chyba(body: impl Iterator<Item = Shoda>, m: &Matice) -> f64 {
+    let mut v: Vec<_> = body.map(|b| b.chyba(m)).collect();
+    let n = v.len() / 2;
+    if v.is_empty() {
+        return 0.;
+    }
+    v.select_nth_unstable_by(n, f64::total_cmp).1.sqrt()
+}
+
+/// Odchylka, kterou už nevysvětlí nepřesnost bodů ani hloubka scény.
+const ROZPOR: f64 = 0.0055;
+
+impl Hruby {
+    /// Prostřední odchylka shod od dané dráhy.
+    pub fn chyba(&self, draha: &Matice) -> f64 {
+        stredni_chyba(self.1.iter().copied(), draha)
+    }
+
+    /// Jestli snímky přes dráhu sednou i tam, kde ji určila menšina shod. Vysoký strom
+    /// blízko dronu se pohne jinak než zem a okraj ze souseda by na něj nenavázal.
+    pub fn navazuje(&self, draha: &Matice) -> bool {
+        let mut v: Vec<_> = self.1.iter().map(|b| b.chyba(draha).sqrt()).collect();
+        v.sort_unstable_by(f64::total_cmp);
+        v.is_empty() || (v[v.len() / 2] <= 0.011 && v[v.len() * 4 / 5] <= 0.027)
+    }
+
+    /// Tolik shod na jednom pohybu nedá předmět ani opakující se vzor.
+    pub fn hojny(&self) -> bool {
+        self.1.len() >= 100
+    }
+
+    /// Jestli krok vysvětlí shody řádově lépe než dráha.
+    pub fn odporuje(&self, draha: &Matice, krok: &Matice) -> bool {
+        let [a, b] = [draha, krok].map(|m| self.chyba(m));
+        a > ROZPOR && a > 3. * b
+    }
+}
+
+impl Par {
+    /// Jestli dráha mezi snímky páru neodpovídá jeho bodům.
+    pub fn odporuje(&self, draha: &Matice, k: f64) -> bool {
+        stredni_chyba(self.body.iter().map(|b| b.oprav(k)), draha) > ROZPOR
+    }
 }
 
 // Snímky bez jediné hrany se dopočítají ze sousedů.

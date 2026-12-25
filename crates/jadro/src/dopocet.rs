@@ -1,4 +1,5 @@
-use crate::{Dopocet, Projekt};
+use crate::stabilizace::{inverze, krat, zobraz};
+use crate::{Dopocet, ProfilZaberu, Projekt};
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -224,6 +225,58 @@ impl Projekt {
         self.zrus_mereni();
     }
 
+    /// Místa, kde se dron otočí mnohem rychleji než ve zbytku záběru, a kolik
+    /// snímků tam vložit, aby se pohyb rozložil. Vyrovnání samo skok přes velký kus
+    /// obrazu skrýt neumí. Už doplněná místa se nenabízejí znovu.
+    pub fn rychle_otocky(&self) -> Vec<(usize, usize)> {
+        let Some(m) = (self.stabilizace.as_ref())
+            .filter(|s| s.profil_zaberu() == ProfilZaberu::Dron)
+            .and_then(|s| s.mereni.as_ref())
+            .filter(|m| m.pozy.len() == self.snimky.len())
+        else {
+            return Vec::new();
+        };
+        let strih = |i: usize| m.strihy.contains(&i) || self.deflicker.strihy.contains(&i);
+        // Posun středu obrazu v podílu jeho šířky.
+        let kroky: Vec<_> = (1..m.pozy.len())
+            .map(|i| {
+                let (a, b) = (&m.pozy[i - 1], &m.pozy[i]);
+                if strih(i) || a.odhad || b.odhad || !self.skutecny(i - 1) || !self.skutecny(i) {
+                    return None;
+                }
+                let g = m.perspektiva;
+                let [x, y] = zobraz(&krat(&inverze(&a.matice(g)), &b.matice(g)), [0.; 2]);
+                let meta = &self.snimky[i].hlavni().meta;
+                let [w, h] = [meta.sirka, meta.vyska].map(|v| f64::from(v.max(1)));
+                let d = x.hypot(y) * w.hypot(h) / (2. * w);
+                d.is_finite().then_some(d)
+            })
+            .collect();
+        let mut bezne: Vec<_> = kroky.iter().flatten().copied().collect();
+        if bezne.len() < 8 {
+            return Vec::new();
+        }
+        let mez = (2.5 * median(&mut bezne)).max(0.06);
+        let mut ven = Vec::new();
+        for usek in kroky
+            .iter()
+            .enumerate()
+            .collect::<Vec<_>>()
+            .chunk_by(|a, b| a.1.is_some_and(|d| d > mez) == b.1.is_some_and(|d| d > mez))
+        {
+            // Přes větší skok už snímky nemají dost společného. Zpomalit jen část
+            // otočky by pohyb rozhodilo, proto se vynechá celá.
+            let nejvic = usek.iter().filter_map(|k| *k.1).fold(0., f64::max);
+            if nejvic > mez && nejvic <= SPOLECNE {
+                ven.extend(usek.iter().map(|&(za, d)| {
+                    let n = (d.unwrap_or(0.) / mez).ceil() as usize;
+                    (za, n.saturating_sub(1).clamp(1, 5))
+                }));
+            }
+        }
+        ven
+    }
+
     pub fn mezery(&self) -> Vec<Mezera> {
         let strihy: HashSet<_> = self.deflicker.strihy.iter().copied().collect();
         let intervaly: Vec<_> = (1..self.snimky.len())
@@ -288,6 +341,9 @@ impl Projekt {
             .collect()
     }
 }
+/// Největší posun v podílu šířky, přes který jde snímek věrohodně dopočítat.
+const SPOLECNE: f64 = 0.4;
+
 fn median(v: &mut [f64]) -> f64 {
     v.sort_unstable_by(f64::total_cmp);
     (v[v.len() / 2] + v[(v.len() - 1) / 2]) / 2.
@@ -307,6 +363,73 @@ mod testy {
             })
             .collect();
         Projekt::novy("", seskup(fotky, 1).0)
+    }
+    #[test]
+    fn rychle_otocky_najdou_jen_skoky() {
+        let mut p = rada(20);
+        for s in &mut p.snimky {
+            (s.fotky[0].meta.sirka, s.fotky[0].meta.vyska) = (1920, 1080);
+        }
+        // Klidný let po 1 % šířky, mezi 9 a 10 otočka o 30 % a mezi 14 a 15 střih.
+        let sirka = 2. * 1920. / 1920f64.hypot(1080.);
+        let mut x = 0.;
+        let pozy = (0..20)
+            .map(|i| {
+                x += sirka
+                    * match i {
+                        10 => 0.3,
+                        15 => 0.5,
+                        _ => 0.01,
+                    };
+                Poza {
+                    x,
+                    ..Default::default()
+                }
+            })
+            .collect();
+        let mut s = Stabilizace {
+            mereni: Some(MereniPohybu {
+                pozy,
+                strihy: vec![15],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(p.rychle_otocky().is_empty());
+        s.nastav_profil(ProfilZaberu::Kolejnice);
+        p.stabilizace = Some(s.clone());
+        assert!(p.rychle_otocky().is_empty(), "jen v profilu Dron");
+        s.nastav_profil(ProfilZaberu::Dron);
+        p.stabilizace = Some(s.clone());
+        assert_eq!(p.rychle_otocky(), [(9, 4)]);
+        // Přes většinu obrazu už dopočítat nejde.
+        for q in &mut s.mereni.as_mut().unwrap().pozy[10..] {
+            q.x += 0.3 * sirka;
+        }
+        p.stabilizace = Some(s.clone());
+        assert!(p.rychle_otocky().is_empty());
+        for q in &mut s.mereni.as_mut().unwrap().pozy[10..] {
+            q.x -= 0.3 * sirka;
+        }
+        // Odhadnutá poloha není důvod měnit délku videa.
+        s.mereni.as_mut().unwrap().pozy[10].odhad = true;
+        p.stabilizace = Some(s.clone());
+        assert!(p.rychle_otocky().is_empty());
+        // Doplněné místo se po novém měření nenabídne znovu.
+        s.mereni.as_mut().unwrap().pozy[10].odhad = false;
+        p.stabilizace = Some(s);
+        let pozy = p.stabilizace.as_ref().unwrap().mereni.clone().unwrap().pozy;
+        assert!(p.vloz_dopoctene(9, 4));
+        assert!(p.rychle_otocky().is_empty());
+        let mut nove = pozy[..10].to_vec();
+        nove.extend([pozy[9]; 4]);
+        nove.extend_from_slice(&pozy[10..]);
+        p.stabilizace.as_mut().unwrap().mereni = Some(MereniPohybu {
+            pozy: nove,
+            strihy: vec![19],
+            ..Default::default()
+        });
+        assert!(p.rychle_otocky().is_empty());
     }
     #[test]
     fn rozlozeni_se_posune_s_pozdejsimi_useky() {
