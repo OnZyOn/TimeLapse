@@ -1288,8 +1288,16 @@ impl Prace {
         );
         let (tmp, bez_optimalizace) = if let Some(f) = film.into_inner().unwrap() {
             let pracovni = tmp.path().to_owned();
-            dokonci_video(tmp, |zachovano| f.dokonci_se_stop(&self.stop, zachovano))
-                .map_err(|e| chyba_zapisu(&pracovni, slozka, bajtu_snimku, e))?
+            dokonci_video(tmp, |zachovano| {
+                f.dokonci_se_stop(&self.stop, zachovano).map_err(|e| {
+                    // Chyba u zachovaného videa říká, kde leží.
+                    if *zachovano {
+                        e
+                    } else {
+                        chyba_zapisu(&pracovni, slozka, bajtu_snimku, e)
+                    }
+                })
+            })?
         } else {
             (tmp, false)
         };
