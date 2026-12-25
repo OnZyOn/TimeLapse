@@ -14,7 +14,7 @@ Potřebujete Mac s čipem Apple Silicon a macOS 26 nebo novějším. Z vydání 
 
 Pokud macOS při prvním spuštění zastaví aplikaci bez notarizace, otevřete **Nastavení systému → Soukromí a zabezpečení → Přesto otevřít** a potvrďte otevření. Tlačítko se objeví po prvním pokusu o spuštění. Aplikaci stahujte z vydání projektu, kterému důvěřujete.
 
-Pro 64bitové Windows najdete mezi soubory vydání TimeLapse 1.2.2 na GitHubu instalátor `TimeLapse-1.2.2-Windows-instalace.exe` a ZIP `TimeLapse-1.2.2-Windows.zip`. Sestavení není podepsané, takže SmartScreen může zobrazit varování. ProRes ve Windows není dostupný. Windows používají jiný dekodér RAW než macOS, takže se tóny mohou mírně lišit. Verze 1.2.0 a 1.2.1 se ve Windows samy aktualizovat neumějí. Verzi 1.2.2 nainstalujte instalátorem.
+Pro 64bitové Windows najdete mezi soubory vydání TimeLapse 1.3.0 na GitHubu instalátor `TimeLapse-1.3.0-Windows-instalace.exe` a ZIP `TimeLapse-1.3.0-Windows.zip`. Sestavení není podepsané, takže SmartScreen může zobrazit varování. ProRes ve Windows není dostupný. Windows používají jiný dekodér RAW než macOS, takže se tóny mohou mírně lišit. Verze 1.2.0 a 1.2.1 se ve Windows samy aktualizovat neumějí. Verzi 1.3.0 nainstalujte instalátorem.
 
 Od verze 1.1.0 je aplikace v češtině a angličtině. V **Nastavení → Jazyk** ponechte **Podle macOS** (ve Windows **Podle Windows**) nebo vyberte **Čeština** či **English**.
 
@@ -51,6 +51,12 @@ Odstranění blikání měří změny jasu mezi snímky. Nejprve samostatně vyr
 - **Hladkost.** Začněte na 30 snímcích. Vyšší hodnota tlumí pomalejší kolísání, takže může potlačit i skutečnou změnu světla.
 - **Skoky expozice.** Údaje EXIF pomáhají najít kandidáty a obraz určí skutečnou velikost skoku. Bez EXIF označte viditelný skok ručně.
 - **Úseky a střihy.** Označte záměrnou změnu světla a místa, kde se měření nemá přenášet mezi záběry. Sledujte upozornění na přepaly i nejisté snímky.
+
+## Chybějící a poškozené snímky
+
+Když fotoaparát snímek vynechal nebo fotku zkazil pták či světla auta, aplikace vytvoří nový ze sousedních. Klepněte pravým tlačítkem na snímek na časové ose a zvolte **Označit jako poškozený a vytvořit nový**, nebo **Vložit chybějící snímek za tento**. Na nečitelné fotky a mezery v časech pořízení vás upozorní krok Fotky. Originály se nemění a poškozený snímek můžete kdykoli vrátit.
+
+Nejlépe to funguje u jednoho až tří snímků po sobě. Lodě, lidé a další věci, které se mezi fotkami posunou daleko, převezme aplikace celé z bližší fotky, takže se v tom místě na okamžik zastaví. Vytvořené snímky mají na ose modrý proužek.
 
 ## HDR
 

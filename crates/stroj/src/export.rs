@@ -1,6 +1,5 @@
 use super::*;
-#[cfg(any(windows, test))]
-mod neutralni;
+pub(super) mod neutralni;
 use crate::dokresleni::{chybi, pripravi_zdroj};
 use obraz::Vystup;
 use rayon::prelude::*;
@@ -152,6 +151,7 @@ fn geometrie(g: &Geometrie, zdroj: (f32, f32), n: &NastaveniExportu) -> Geometri
 }
 
 fn vyrez(p: &Projekt, i: usize, n: &NastaveniExportu) -> Option<(f32, f32)> {
+    let i = p.predloha(i);
     let m = &p.snimky.get(i)?.fotky.get(p.snimky[i].reference)?.meta;
     let zdroj = (m.sirka as f32, m.vyska as f32);
     let (w, h) = strany(&geometrie(&p.geometrie, zdroj, n), zdroj);
@@ -890,6 +890,16 @@ impl Prace {
     ) -> Vysledek<Udalost> {
         let v = self.projekt()?;
         let p = &v.p;
+        if p.chybi_mereni_pohybu() {
+            return Err(jadro::t!("Nejdřív změřte pohyb.", "Measure motion first.").into());
+        }
+        if p.stabilizace.as_ref().is_some_and(|s| s.zapnuto) && v.plan.is_none() {
+            return Err(jadro::t!(
+                "Vyrovnání se nepodařilo připravit.",
+                "Couldn’t prepare stabilization."
+            )
+            .into());
+        }
         let mut n = nastaveni.unwrap_or_else(|| p.export.clone());
         if jeden.is_none() && cil.try_exists()? {
             return Err(jadro::t!("Cíl už existuje.", "The destination already exists.").into());
@@ -977,13 +987,8 @@ impl Prace {
         if doplnit {
             self.zajisti_sit()?;
         }
-        let mut plan: Vec<_> = indexy
-            .iter()
-            .map(|&i| {
-                let s = &p.snimky[i];
-                Davka::nova(i, s.zdroje().iter().map(|f| (f.meta.sirka, f.meta.vyska)))
-            })
-            .collect();
+        let dopocet = indexy.iter().any(|&i| p.snimky[i].dopocet.is_some());
+        let mut plan: Vec<_> = indexy.iter().map(|&i| Davka::pro_snimek(p, i)).collect();
         let zapisovacu = if zvetseni || film.is_some() || jeden.is_some() {
             1
         } else {
@@ -992,19 +997,19 @@ impl Prace {
         let film = Mutex::new(film);
         let rezerva = pamet_zapisu(n.format, w as u64 * h as u64, zvetseni);
         let (mut fronty, volno) = fronty(rw as u64 * rh as u64 * 8, delka, zapisovacu, rezerva);
-        let sousede = doplnit.then(|| {
+        let sousede = if doplnit || dopocet {
             // Jedna práce na celou HDR skupinu, i když ji vyžádá soused.
             for d in &mut plan {
                 d.pocet = 1;
             }
-            let nejvetsi = p
-                .snimky
-                .iter()
-                .map(|s| {
-                    Davka::nova(0, s.zdroje().iter().map(|f| (f.meta.sirka, f.meta.vyska))).bajty
-                })
-                .max()
-                .unwrap_or(0);
+            let nejvetsi = if doplnit {
+                (0..p.snimky.len())
+                    .map(|i| Davka::pro_snimek(p, i).bajty)
+                    .max()
+            } else {
+                plan.iter().map(|d| d.bajty).max()
+            }
+            .unwrap_or(0);
             let foto = p
                 .snimky
                 .iter()
@@ -1013,7 +1018,20 @@ impl Prace {
                 .max()
                 .unwrap_or(0);
             // Tři sousedé, zvětšená fotografie s jistotou a slučování HDR.
-            let zbyva = volno.saturating_sub(foto.saturating_mul(5).saturating_add(nejvetsi));
+            let zbyva = if doplnit {
+                volno.saturating_sub(foto.saturating_mul(5).saturating_add(nejvetsi))
+            } else {
+                volno
+            };
+            // U dopočtu nesmí ani jediná dávka překročit zbytek po odečtení
+            // výstupního okna a sousedů potřebných pro dokreslení okrajů.
+            if (dopocet || (doplnit && p.ma_dopocet())) && nejvetsi > zbyva {
+                return Err(jadro::t!(
+                    "Na vytvoření snímku není dost paměti.",
+                    "There isn't enough memory to create the frame."
+                )
+                .into());
+            }
             let limit = (zbyva / 2)
                 .min(zbyva.saturating_sub(nejvetsi))
                 .min(foto.saturating_mul(17));
@@ -1021,8 +1039,10 @@ impl Prace {
                 .zdroje
                 .min(zbyva - limit)
                 .min(nejvetsi.saturating_mul(8));
-            Sousedni::nova(p.snimky.len(), limit)
-        });
+            Some(Sousedni::nova(p.snimky.len(), limit))
+        } else {
+            None
+        };
         self.postup(0, pocet, jadro::t!("Export snímků", "Exporting frames"));
         let zrno = delka > 1 && p.klice.values().any(|u| u.detail.zrno > 0.);
         let prodlouzene = Mutex::new(Vec::new());
@@ -1033,7 +1053,7 @@ impl Prace {
             || self.over(),
             |i, k| {
                 if let Some(cache) = &sousede {
-                    let r = cache.nacti(self, p, i);
+                    let r = cache.nacti(&|| self.over(), p, i);
                     if r.is_err() {
                         self.over()?;
                         for f in p.snimky[i].zdroje() {
@@ -1050,7 +1070,7 @@ impl Prace {
                 Ok(fotka)
             },
             |i, mut fotky| {
-                if doplnit {
+                if sousede.is_some() {
                     Ok(fotky.pop().unwrap())
                 } else {
                     snimek::sluc(&p.snimky[i], fotky)
@@ -1063,7 +1083,7 @@ impl Prace {
                     v.plan.as_deref().map(|plan| (plan, &p.geometrie)),
                     self.s.0.limity,
                     i,
-                    |j| sousede.as_ref().unwrap().nacti(self, p, j),
+                    |j| sousede.as_ref().unwrap().nacti(&|| self.over(), p, j),
                     v.sit.get(),
                     || self.over(),
                 )?;
@@ -1272,24 +1292,30 @@ impl Sousedni {
             lru: Mutex::default(),
         }
     }
-    fn nacti(&self, u: &Prace, p: &Projekt, i: usize) -> Vysledek<Arc<Obraz>> {
-        self.dej(
-            i,
-            || u.over(),
-            || {
-                let s = &p.snimky[i];
-                let fotky = s
-                    .zdroje()
-                    .iter()
-                    .map(|f| {
-                        u.over()?;
-                        apple::nacti(&f.cesta, None, p.raw.as_ref())
-                    })
-                    .collect::<Vysledek<_>>()?;
-                u.over()?;
-                snimek::sluc(s, fotky)
-            },
-        )
+    fn nacti(
+        &self,
+        over: &dyn Fn() -> Vysledek<()>,
+        p: &Projekt,
+        i: usize,
+    ) -> Vysledek<Arc<Obraz>> {
+        // Výpočet nikdy nedrží zámek cíle ani dvou zdrojů současně.
+        if p.snimky[i].dopocet.is_some() {
+            return snimek::dopocitej(p, i, &|| over().is_err(), |j| self.nacti(over, p, j))
+                .map(|d| Arc::new(d.obraz));
+        }
+        self.dej(i, over, || {
+            let s = &p.snimky[i];
+            let fotky = s
+                .zdroje()
+                .iter()
+                .map(|f| {
+                    over()?;
+                    apple::nacti(&f.cesta, None, p.raw.as_ref())
+                })
+                .collect::<Vysledek<_>>()?;
+            over()?;
+            snimek::sluc(s, fotky)
+        })
     }
     fn dej(
         &self,
@@ -1298,7 +1324,17 @@ impl Sousedni {
         cti: impl FnOnce() -> Vysledek<Obraz>,
     ) -> Vysledek<Arc<Obraz>> {
         // Zámek patří jen samotnému čtení, nikdy přípravě dalších sousedů.
-        let _z = zam(&self.zamky[i]);
+        // Dekodér může pod Rayonem převzít další práci se stejným zdrojem.
+        // Při souběhu má každá dávka vlastní rezervu na přímé čtení.
+        let _z = if rayon::current_thread_index().is_some() {
+            let Ok(z) = self.zamky[i].try_lock() else {
+                over()?;
+                return cti().map(Arc::new);
+            };
+            z
+        } else {
+            zam(&self.zamky[i])
+        };
         over()?;
         {
             let mut l = zam(&self.lru);
@@ -1420,6 +1456,42 @@ struct Davka {
     bajty: u64,
 }
 impl Davka {
+    fn pro_snimek(p: &Projekt, i: usize) -> Self {
+        let rozmery = |j: usize| {
+            p.snimky[j]
+                .zdroje()
+                .iter()
+                .map(|f| (f.meta.sirka, f.meta.vyska))
+        };
+        if p.snimky[i].dopocet.is_none() {
+            return Self::nova(i, rozmery(i));
+        }
+        let mut skupina = 0;
+        let mut foto = 0;
+        if let Some(s) = p.zdroje_dopoctu(i) {
+            for j in [s.vlevo, s.vpravo].into_iter().flatten() {
+                // Při chybějících rozměrech rezervujeme celých 60 Mpx.
+                let velikosti = rozmery(j).map(|(w, h)| {
+                    if w == 0 || h == 0 {
+                        (10_000, 6_000)
+                    } else {
+                        (w, h)
+                    }
+                });
+                skupina = skupina.max(Self::nova(j, velikosti.clone()).bajty);
+                for (w, h) in velikosti {
+                    foto = foto.max((u64::from(w) * u64::from(h)).saturating_mul(8));
+                }
+            }
+        }
+        // Dekódujeme postupně. Vedle větší HDR skupiny rezervujeme druhý zdroj a výstup.
+        Self {
+            i,
+            pocet: 1,
+            bajty: skupina.saturating_add(foto.saturating_mul(2)),
+        }
+    }
+
     fn nova(i: usize, rozmery: impl Iterator<Item = (u32, u32)>) -> Self {
         let mut pocet = 0;
         let mut bajty = 0u64;
@@ -1919,4 +1991,72 @@ fn vydani_neprepise_cil() {
     fs::remove_file(&b).unwrap();
     vydat(&a, &b).unwrap();
     assert_eq!(fs::read(b).unwrap(), b"novy");
+}
+
+#[test]
+fn dopocet_v_proudu() {
+    let d = tempfile::tempdir().unwrap();
+    let cesta = d.path().join("zdroj.png");
+    image::RgbImage::from_pixel(96, 64, image::Rgb([153; 3]))
+        .save(&cesta)
+        .unwrap();
+    let f = Fotka {
+        meta: apple::metadata(&cesta).unwrap(),
+        cesta,
+    };
+    let mut p = Projekt::novy("", seskup(vec![f; 3], 1).0);
+    p.oznac_poskozeny(1, true);
+    p.snimky[1].fotky[0].meta = Metadata::default();
+    p.snimky[1].fotky[0].cesta = "chybi.jpg".into();
+    p.vloz_dopoctene(0, 2);
+    let b = 96 * 64 * 8;
+    let plan: Vec<_> = (0..5).map(|i| Davka::pro_snimek(&p, i)).collect();
+    assert_eq!(plan[3].bajty, b * 3);
+    assert_eq!(plan[3].pocet, 1);
+    assert!(!vejde_se(&plan[1..2], &plan[2], 5 * b));
+    let cache = Sousedni::nova(5, 2 * b);
+    let pocet = std::sync::atomic::AtomicUsize::new(0);
+    let vady = proud(
+        &plan,
+        3,
+        Fronty {
+            zdroje: 3 * b,
+            kapacita: 0,
+            zapisovacu: 1,
+        },
+        || Ok(()),
+        |i, _| Ok(cache.nacti(&|| Ok(()), &p, i).map(Arc::unwrap_or_clone)),
+        |_, mut v| Ok(v.pop().unwrap()),
+        |_, o| Ok(neutralni::vykresli(&o)),
+        |_, v| {
+            assert!((v.data[0][0] >> 8).abs_diff(153) < 4);
+            pocet.fetch_add(1, Relaxed);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(vady.is_empty());
+    assert_eq!(pocet.load(Relaxed), 5);
+    assert!(matches!(
+        cache.nacti(&|| Err(Chyba::Zruseno), &p, 1),
+        Err(Chyba::Zruseno)
+    ));
+    let f = p.snimky[4].hlavni().clone();
+    p.snimky[4].fotky.extend([f.clone(), f]);
+    assert_eq!(Davka::pro_snimek(&p, 3).bajty, 6 * b);
+}
+
+#[test]
+fn zdroj_z_rozpracovane_davky_neceka_na_sebe() {
+    let cache = Sousedni::nova(1, 1024);
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    pool.install(|| {
+        let _z = zam(&cache.zamky[0]);
+        cache
+            .dej(0, || Ok(()), || Ok(Obraz::z_funkce(1, 1, |_, _| [0.; 3])))
+            .unwrap();
+    });
 }

@@ -343,3 +343,65 @@ fn export_16k_prores() {
     let v = apple::info_videa(&cil).unwrap();
     assert_eq!((v.sirka, v.vyska, v.snimku), (15360, 8640, 2));
 }
+
+#[test]
+fn dopocet_bez_gpu() {
+    let c = slozka();
+    let mut p = projekt(fotky(c.path(), 3));
+    let disk = mezipamet::Disk::novy(c.path().into());
+    let puvodni = disk.pracovni(&p, 1).unwrap();
+    let vlevo = disk.pracovni(&p, 0).unwrap();
+    assert_ne!(puvodni, vlevo);
+    p.oznac_poskozeny(1, true);
+    fs::write(&p.snimky[2].hlavni().cesta, []).unwrap();
+    assert_eq!(disk.pracovni(&p, 1).unwrap(), vlevo);
+    fs::remove_file(&p.snimky[1].hlavni().cesta).unwrap();
+    assert!(p.chybejici().is_empty());
+    assert_eq!(snimek::nacti(&p, 1, None).unwrap(), vlevo);
+    fs::remove_file(&p.snimky[0].hlavni().cesta).unwrap();
+    assert!(snimek::nacti(&p, 1, None).is_err());
+    let stop = AtomicBool::new(false);
+    assert!(matches!(
+        snimek::dopocitej(&p, 1, &|| stop.load(Relaxed), |j| {
+            assert_eq!(j, 0);
+            stop.store(true, Relaxed);
+            Err("chyba".into())
+        }),
+        Err(Chyba::Zruseno)
+    ));
+    assert!(matches!(
+        snimek::dopocitej(&p, 1, &|| false, |_| Err(Chyba::Zruseno)),
+        Err(Chyba::Zruseno)
+    ));
+    let d = snimek::dopocitej(&p, 1, &|| false, |j| {
+        if j == 0 {
+            Err("chyba".into())
+        } else {
+            Ok(Arc::new(puvodni.clone()))
+        }
+    })
+    .unwrap();
+    assert_eq!(d.obraz, puvodni);
+    assert_eq!(d.metoda, Metoda::Nejblizsi);
+}
+
+#[test]
+fn dopocet_nahled_a_ulozeni() {
+    let c = slozka();
+    let Some(s) = stroj(c.path()) else { return };
+    let mut p = projekt(fotky(c.path(), 3));
+    s.nastav(&p);
+    cekej(|| s.maly(1));
+    p.vloz_dopoctene(0, 1);
+    p.oznac_poskozeny(2, true);
+    fs::remove_file(&p.snimky[2].hlavni().cesta).unwrap();
+    p.snimky[0].vynechan = true;
+    s.nastav(&p);
+    assert_eq!(cekej(|| s.metoda_dopoctu(1)).0, Metoda::Nejblizsi);
+    assert_eq!(cekej(|| s.maly(2)).sirka, 240);
+    let cil = c.path().join("vysledek.tiff");
+    s.uloz_snimek(2, cil.clone());
+    assert!(matches!(udalost(&s), Udalost::Exportovano(..)));
+    assert_eq!(apple::metadata(&cil).unwrap().sirka, 320);
+    s.ukonci(Duration::from_secs(2));
+}

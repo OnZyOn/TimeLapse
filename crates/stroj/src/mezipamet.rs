@@ -51,6 +51,8 @@ impl Disk {
     }
     fn klic(&self, p: &Projekt, i: usize, maly: bool) -> Option<PathBuf> {
         let s = &p.snimky[i];
+        // U dopočtu potřebujeme s obrazem i aktuální metodu a jistotu.
+        s.dopocet.is_none().then_some(())?;
         let mut h = Sha256::new();
         h.update(b"stroj-v3");
         h.update([maly as u8]);
@@ -81,7 +83,18 @@ impl Disk {
         let mut h = Sha256::new();
         h.update(b"dokresleni-v1");
         for (i, s) in p.snimky.iter().enumerate() {
-            if !s.vynechan {
+            if s.vynechan {
+                continue;
+            }
+            if s.dopocet.is_some() {
+                let z = p.zdroje_dopoctu(i)?;
+                h.update(b"dopocet-v1");
+                h.update(z.t.to_le_bytes());
+                h.update([z.jen_nejblizsi as u8]);
+                for j in [z.vlevo, z.vpravo] {
+                    h.update(j.unwrap_or(usize::MAX).to_le_bytes());
+                }
+            } else {
                 h.update(self.klic(p, i, false)?.file_name()?.as_encoded_bytes());
             }
         }

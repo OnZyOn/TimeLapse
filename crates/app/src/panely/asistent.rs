@@ -918,7 +918,7 @@ impl Aplikace {
         if let Some(d) = n.hdr_delka {
             let soucasna = p.snimky.first().map_or(1, |s| s.fotky.len());
             if d as usize != soucasna {
-                let fotek: usize = p.snimky.iter().map(|s| s.fotky.len()).sum();
+                let fotek: usize = p.snimky.iter().map(|s| s.pocet_fotek()).sum();
                 nadpis(ui, "HDR");
                 odstavec(
                     ui,
@@ -979,12 +979,17 @@ impl Aplikace {
         });
         if let Some(d) = skupina {
             let stare = self.n();
+            let byly_vytvorene = self.projekt().is_some_and(Projekt::ma_dopocet);
             let mut navrh = self.asist.navrh.take();
             if self.preskup(d)
                 && let Some(q) = &mut navrh
             {
-                prepocitej_navrh_hdr(q, stare, self.n());
-                self.asist.ukaz_navrh = true;
+                if byly_vytvorene && stare != self.n() {
+                    navrh = None;
+                } else {
+                    prepocitej_navrh_hdr(q, stare, self.n());
+                    self.asist.ukaz_navrh = true;
+                }
             }
             self.asist.navrh = navrh;
         }

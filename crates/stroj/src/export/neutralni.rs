@@ -3,6 +3,7 @@
 use super::*;
 use half::f16;
 
+#[cfg(any(windows, test))]
 pub(super) fn lze(o: &Obraz, p: &Parametry) -> bool {
     !p.raw
         && p.zobrazeni.is_none()
@@ -59,7 +60,7 @@ fn pixel(p: &[f16; 4]) -> [u16; 4] {
     [r, g, b, 65535]
 }
 
-pub(super) fn vykresli(o: &Obraz) -> Vystup {
+pub(crate) fn vykresli(o: &Obraz) -> Vystup {
     Vystup {
         sirka: o.sirka,
         vyska: o.vyska,

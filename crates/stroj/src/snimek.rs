@@ -122,6 +122,59 @@ pub(super) fn nacti_import(
         upozorneni,
     })
 }
+// Zdroje jsou vždy skutečné snímky. Nečekáme na úlohu souseda ve stejné frontě.
+pub(super) fn dopocitej(
+    p: &Projekt,
+    i: usize,
+    stop: &dyn Fn() -> bool,
+    mut cti: impl FnMut(usize) -> Vysledek<Arc<Obraz>>,
+) -> Vysledek<::dokresleni::Mezisnimek> {
+    if stop() {
+        return Err(Chyba::Zruseno);
+    }
+    let chyba = || Chyba::from(jadro::t!("Žádný čitelný snímek.", "No readable frames."));
+    let sousede = p.zdroje_dopoctu(i).ok_or_else(chyba)?;
+    let mut posledni = None;
+    let mut zdroj = |j: Option<usize>| {
+        if stop() {
+            return Err(Chyba::Zruseno);
+        }
+        let Some(j) = j else { return Ok(None) };
+        let vysledek = cti(j);
+        if stop() {
+            return Err(Chyba::Zruseno);
+        }
+        match vysledek {
+            Ok(o) => Ok(Some(o)),
+            Err(Chyba::Zruseno) => Err(Chyba::Zruseno),
+            Err(e) => {
+                posledni = Some(e);
+                Ok(None)
+            }
+        }
+    };
+    let blizsi = sousede.nejblizsi();
+    let zleva = blizsi == sousede.vlevo;
+    let prvni = zdroj(blizsi)?;
+    let druhy = if sousede.jen_nejblizsi && prvni.is_some() {
+        None
+    } else {
+        zdroj(if zleva { sousede.vpravo } else { sousede.vlevo })?
+    };
+    match (prvni, druhy) {
+        (Some(a), Some(b)) => {
+            let (l, r) = if zleva { (a, b) } else { (b, a) };
+            ::dokresleni::mezisnimek(&l, &r, sousede.t, stop).ok_or(Chyba::Zruseno)
+        }
+        (Some(o), _) | (_, Some(o)) => Ok(::dokresleni::Mezisnimek {
+            obraz: Arc::unwrap_or_clone(o),
+            metoda: Metoda::Nejblizsi,
+            jistota: 0.,
+        }),
+        _ => Err(posledni.unwrap_or_else(chyba)),
+    }
+}
+
 #[cfg(test)]
 pub(super) fn nacti(p: &Projekt, i: usize, max: Option<u32>) -> Vysledek<Obraz> {
     let s = p
@@ -129,6 +182,9 @@ pub(super) fn nacti(p: &Projekt, i: usize, max: Option<u32>) -> Vysledek<Obraz> 
         .get(i)
         .filter(|s| s.reference < s.fotky.len())
         .ok_or(jadro::t!("Chybí fotografie.", "No photos found."))?;
+    if s.dopocet.is_some() {
+        return dopocitej(p, i, &|| false, |j| nacti(p, j, max).map(Arc::new)).map(|d| d.obraz);
+    }
     let cti = |f: &Fotka| apple::nacti(&f.cesta, max, p.raw.as_ref());
     if !s.je_hdr() {
         return cti(s.hlavni());

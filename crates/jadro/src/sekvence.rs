@@ -54,6 +54,12 @@ pub struct Fotka {
     pub meta: Metadata,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Dopocet {
+    Nahrada,
+    Vlozeny,
+}
+
 /// Jeden snímek časosběru: jedna fotografie, nebo série expozic HDR.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snimek {
@@ -67,8 +73,17 @@ pub struct Snimek {
     /// Ze série použít jen referenční expozici, jako by se fotilo jednou.
     #[serde(default)]
     pub jen_reference: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dopocet: Option<Dopocet>,
 }
 impl Snimek {
+    pub fn pocet_fotek(&self) -> usize {
+        if self.dopocet == Some(Dopocet::Vlozeny) {
+            0
+        } else {
+            self.fotky.len()
+        }
+    }
     pub fn hlavni(&self) -> &Fotka {
         &self.fotky[self.reference.min(self.fotky.len() - 1)]
     }
@@ -77,6 +92,9 @@ impl Snimek {
     }
     /// Fotografie, ze kterých snímek opravdu vzniká.
     pub fn zdroje(&self) -> &[Fotka] {
+        if self.dopocet.is_some() {
+            return &[];
+        }
         if self.je_hdr() || self.fotky.is_empty() {
             &self.fotky
         } else {
@@ -355,12 +373,26 @@ pub fn preskup_fotky(
 ) -> (Vec<Snimek>, Vec<Fotka>) {
     let mut fotky: Vec<_> = snimky
         .iter()
+        .filter(|s| s.pocet_fotek() > 0)
         .flat_map(|s| &s.fotky)
         .chain(zbytek)
         .cloned()
         .collect();
     serad(&mut fotky);
-    seskup(fotky, delka)
+    let (mut nove, zbytek) = seskup(fotky, delka);
+    if delka == 1 && snimky.iter().all(|s| s.pocet_fotek() <= 1) {
+        let poskozene: std::collections::HashSet<_> = snimky
+            .iter()
+            .filter(|s| s.dopocet == Some(crate::Dopocet::Nahrada))
+            .map(|s| &s.hlavni().cesta)
+            .collect();
+        for s in &mut nove {
+            if poskozene.contains(&s.hlavni().cesta) {
+                s.dopocet = Some(crate::Dopocet::Nahrada);
+            }
+        }
+    }
+    (nove, zbytek)
 }
 
 /// Seskupí fotografie po `delka`. Referencí je fotografie s prostřední expozicí.
@@ -397,6 +429,7 @@ pub fn seskup(fotky: Vec<Fotka>, delka: usize) -> (Vec<Snimek>, Vec<Fotka>) {
             fotky: s,
             vynechan: false,
             jen_reference: false,
+            dopocet: None,
         });
     }
     (snimky, zbytek)

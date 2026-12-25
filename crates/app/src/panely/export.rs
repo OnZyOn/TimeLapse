@@ -16,6 +16,7 @@ use stroj::Uloha;
 enum Ceka {
     Blikani(usize),
     Koder(usize),
+    Pohyb(usize, bool),
 }
 
 #[derive(Default)]
@@ -39,14 +40,27 @@ impl Stav {
     /// Výsledek zapíšeme přes uprav(), které ruší čekání jako každá úprava.
     /// Jen tento běh může po zápisu předat svůj požadavek kodéru.
     pub(crate) fn vezmi_blikani(&mut self) -> Option<usize> {
-        match self.ceka.take() {
-            Some(Ceka::Blikani(od)) => Some(od),
-            _ => None,
-        }
+        let Some(Ceka::Blikani(od)) = self.ceka else {
+            return None;
+        };
+        self.ceka = None;
+        Some(od)
     }
 
     pub(crate) fn po_blikani(&mut self, od: Option<usize>, plati: Option<bool>) {
         self.ceka = od.filter(|_| plati == Some(true)).map(Ceka::Koder);
+    }
+
+    fn vezmi_pohyb(&mut self) -> Option<(usize, bool)> {
+        let Some(Ceka::Pohyb(od, blikani)) = self.ceka else {
+            return None;
+        };
+        self.ceka = None;
+        Some((od, blikani))
+    }
+
+    pub(crate) fn zrus_cekani_na_pohyb(&mut self) {
+        self.vezmi_pohyb();
     }
 
     fn vezmi_export(&mut self) -> Option<usize> {
@@ -488,6 +502,23 @@ fn vychozi_slozka_exportu() -> PathBuf {
     if f.is_dir() { f } else { d }
 }
 
+pub fn nazev_ukladaneho_snimku(p: &Projekt, i: usize) -> Option<String> {
+    let s = p.snimky.get(i)?;
+    if s.dopocet == Some(Dopocet::Vlozeny) {
+        Some(jadro::tf!(
+            "Vytvořený snímek {}.jpg",
+            "Created frame {}.jpg",
+            i + 1
+        ))
+    } else {
+        Some(jadro::tf!(
+            "{} upravený.jpg",
+            "{} edited.jpg",
+            nazev_slozky(&s.hlavni().cesta)
+        ))
+    }
+}
+
 impl Aplikace {
     pub fn slozka_exportu(&self) -> PathBuf {
         self.nastaveni
@@ -512,6 +543,20 @@ impl Aplikace {
         ))
     }
     pub(crate) fn ceka_export(&mut self) {
+        if matches!(self.panel.export.ceka, Some(Ceka::Pohyb(..))) {
+            if self.projekt().is_some_and(Projekt::chybi_mereni_pohybu) {
+                self.zmer_pohyb();
+                return;
+            }
+            if let Some((od, blikani)) = self.panel.export.vezmi_pohyb() {
+                if blikani && self.chybi_deflicker() {
+                    self.blikani_pred_exportem(od);
+                } else {
+                    self.exportuj_od(od);
+                }
+                return;
+            }
+        }
         if let Some(od) = self.panel.export.vezmi_export() {
             self.exportuj_od(od);
         }
@@ -522,6 +567,9 @@ impl Aplikace {
     fn exportuj_od(&mut self, od: usize) {
         self.panel.export.zrus_cekani();
         if self.uloha(Uloha::Export).is_some() {
+            return;
+        }
+        if self.cekej_na_pohyb(od, false) {
             return;
         }
         let Some(c) = self.cil_exportu() else { return };
@@ -556,21 +604,42 @@ impl Aplikace {
             self.stroj.exportuj(c, usek);
         }
     }
+    fn cekej_na_pohyb(&mut self, od: usize, blikani: bool) -> bool {
+        if !self.projekt().is_some_and(Projekt::chybi_mereni_pohybu) {
+            return false;
+        }
+        self.zmer_pohyb();
+        self.panel.export.ceka = Some(Ceka::Pohyb(od, blikani));
+        true
+    }
+
+    fn blikani_pred_exportem(&mut self, od: usize) {
+        if !self.cekej_na_pohyb(od, true) && self.deflickeruj() {
+            self.panel.export.ceka = Some(Ceka::Blikani(od));
+        }
+    }
+
     pub fn uloz_tento_snimek(&mut self) {
         if self.uloha(Uloha::Export).is_some() {
             return;
         }
         let Some(p) = self.projekt() else { return };
+        if p.chybi_mereni_pohybu() {
+            self.zmer_pohyb();
+            self.hlaska(jadro::t!(
+                "Po měření pohybu uložte snímek znovu.",
+                "Save the frame again after motion measurement."
+            ));
+            return;
+        }
         let i = self.pohled.snimek;
-        let f = &p.snimky[i].hlavni().cesta;
+        let Some(nazev) = nazev_ukladaneho_snimku(p, i) else {
+            return;
+        };
         if let Some(c) = rfd::FileDialog::new()
             .set_title(jadro::t!("Uložit snímek", "Save frame"))
             .set_directory(self.slozka_exportu())
-            .set_file_name(jadro::tf!(
-                "{} upravený.jpg",
-                "{} edited.jpg",
-                nazev_slozky(f)
-            ))
+            .set_file_name(nazev)
             .add_filter(
                 jadro::t!("Obrázek JPG nebo TIFF", "JPG or TIFF image"),
                 &["jpg", "tiff"],
@@ -605,6 +674,18 @@ impl Aplikace {
                 Uloha::Deflicker,
                 jadro::t!("Zrušit odstranění blikání", "Cancel flicker removal"),
             );
+            delitko(ui);
+        } else if matches!(self.panel.export.ceka, Some(Ceka::Pohyb(..))) {
+            if !self.prubeh_ui(
+                ui,
+                Uloha::Stabilizace,
+                jadro::t!("Zrušit měření pohybu", "Cancel motion measurement"),
+            ) && Tl::nove(jadro::t!("Zrušit export", "Cancel export"))
+                .ukaz(ui)
+                .clicked()
+            {
+                self.panel.export.zrus_cekani();
+            }
             delitko(ui);
         } else if matches!(self.panel.export.ceka, Some(Ceka::Koder(_))) {
             if Tl::nove(jadro::t!("Zrušit export", "Cancel export"))
@@ -1083,6 +1164,9 @@ impl Aplikace {
                 "Exporting… {}%",
                 (q.podil() * 100.).floor()
             ),
+            None if p.chybi_mereni_pohybu() => {
+                jadro::t!("Změřit pohyb a exportovat", "Measure motion and export").into()
+            }
             None if pripona(e.format_cile()).is_some() => {
                 jadro::t!("Exportovat video", "Export video").into()
             }
@@ -1098,9 +1182,7 @@ impl Aplikace {
         o.widget_info(|| WidgetInfo::labeled(Role::Button, o.enabled(), &popis));
         if o.clicked() {
             if oba {
-                if self.deflickeruj() {
-                    self.panel.export.ceka = Some(Ceka::Blikani(self.pohled.snimek));
-                }
+                self.blikani_pred_exportem(self.pohled.snimek);
             } else {
                 self.exportuj();
             }

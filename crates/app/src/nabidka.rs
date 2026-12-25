@@ -1,6 +1,7 @@
 //! Česká nabídka v horní liště macOS. Položky jen předají příkaz, provede ho okno.
 use crate::aplikace::{Aplikace, Dalsi, Krok};
 use crate::dialogy::Dialog;
+use jadro::{Dopocet, Projekt};
 #[cfg(unix)]
 use objc2::rc::Retained;
 #[cfg(unix)]
@@ -29,10 +30,26 @@ pub enum Prikaz {
     Zkratky,
     KopirovatUpravy,
     VlozitUpravy,
+    Poskodit,
+    Vratit,
+    VlozitJeden,
+    VlozitDva,
+    VlozitTri,
+    VlozitCtyri,
+    VlozitPet,
+    Odebrat,
 }
 impl Prikaz {
     fn popis(self) -> (&'static str, &'static str, bool) {
         match self {
+            Self::Poskodit | Self::Vratit | Self::Odebrat => {
+                (self.akce().unwrap().popis(), "", false)
+            }
+            Self::VlozitJeden => ("1", "", false),
+            Self::VlozitDva => ("2", "", false),
+            Self::VlozitTri => ("3", "", false),
+            Self::VlozitCtyri => ("4", "", false),
+            Self::VlozitPet => ("5", "", false),
             Self::OAplikaci => (
                 jadro::t!("O aplikaci TimeLapse", "About TimeLapse"),
                 "",
@@ -68,7 +85,22 @@ impl Prikaz {
             ),
         }
     }
-    const VSE: [Self; 13] = [
+    fn akce(self) -> Option<AkceVytvoreneho> {
+        use AkceVytvoreneho::*;
+        Some(match self {
+            Self::Poskodit => Poskodit,
+            Self::Vratit => Vratit,
+            Self::VlozitJeden => Vlozit(1),
+            Self::VlozitDva => Vlozit(2),
+            Self::VlozitTri => Vlozit(3),
+            Self::VlozitCtyri => Vlozit(4),
+            Self::VlozitPet => Vlozit(5),
+            Self::Odebrat => Odebrat,
+            _ => return None,
+        })
+    }
+
+    const VSE: [Self; 21] = [
         Self::OAplikaci,
         Self::Aktualizace,
         Self::Nastaveni,
@@ -82,11 +114,20 @@ impl Prikaz {
         Self::Zkratky,
         Self::KopirovatUpravy,
         Self::VlozitUpravy,
+        Self::Poskodit,
+        Self::Vratit,
+        Self::Odebrat,
+        Self::VlozitJeden,
+        Self::VlozitDva,
+        Self::VlozitTri,
+        Self::VlozitCtyri,
+        Self::VlozitPet,
     ];
 }
 #[cfg(unix)]
 thread_local! {
     static CIL: std::cell::RefCell<Option<Retained<Cil>>> = const { std::cell::RefCell::new(None) };
+    static VYTVORENE: std::cell::RefCell<Vec<(AkceVytvoreneho, Retained<NSMenuItem>)>> = const { std::cell::RefCell::new(Vec::new()) };
     static SNIMEK: std::cell::RefCell<Option<Retained<NSMenuItem>>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -159,6 +200,7 @@ pub fn vytvor(ctx: &eframe::egui::Context) {
         hlavni.addItem(&p);
         n
     };
+    VYTVORENE.with_borrow_mut(Vec::clear);
     let polozka = |n: &NSMenu, p: Prikaz| {
         let (s, k, shift) = p.popis();
         // SAFETY: selektor prikaz: třída Cil má a cíl žije po celou dobu běhu.
@@ -180,6 +222,14 @@ pub fn vytvor(ctx: &eframe::egui::Context) {
             if p == Prikaz::Snimek {
                 n.setAutoenablesItems(false);
                 SNIMEK.replace(Some(i));
+            } else if let Some(a) = p.akce() {
+                n.setAutoenablesItems(false);
+                i.setHidden(true);
+                if !matches!(a, AkceVytvoreneho::Vlozit(_)) {
+                    VYTVORENE.with_borrow_mut(|v| v.push((a, i)));
+                } else {
+                    i.setHidden(false);
+                }
             }
         }
     };
@@ -230,6 +280,21 @@ pub fn vytvor(ctx: &eframe::egui::Context) {
     polozka(&s, Prikaz::Ulozit);
     polozka(&s, Prikaz::UlozitJako);
     polozka(&s, Prikaz::Snimek);
+    for &p in &Prikaz::VSE[13..16] {
+        polozka(&s, p);
+    }
+    let a = AkceVytvoreneho::Vlozit(1);
+    let titulek = NSString::from_str(a.popis());
+    let podnabidka = NSMenu::initWithTitle(NSMenu::alloc(m), &titulek);
+    let rodic = NSMenuItem::new(m);
+    rodic.setTitle(&titulek);
+    rodic.setSubmenu(Some(&podnabidka));
+    rodic.setHidden(true);
+    s.addItem(&rodic);
+    VYTVORENE.with_borrow_mut(|v| v.push((a, rodic)));
+    for &p in &Prikaz::VSE[16..] {
+        polozka(&podnabidka, p);
+    }
     cara(&s);
     polozka(&s, Prikaz::Zavrit);
 
@@ -286,8 +351,31 @@ impl Aplikace {
             Prikaz::Zavrit if ma => self.prejdi(Dalsi::Zavrit),
             Prikaz::Zavrit => self.prejdi(Dalsi::UkonceniAplikace),
             Prikaz::Zkratky => self.dialog = Some(Dialog::Zkratky),
-            _ => {}
+            _ => {
+                if let Some(a) = p.akce() {
+                    self.proved_vytvoreny(a, self.pohled.snimek);
+                }
+            }
         }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn nastav_nabidku_vytvorenych(&self) {
+        let i = self.pohled.snimek;
+        VYTVORENE.with_borrow(|polozky| {
+            for (akce, polozka) in polozky {
+                let (videt, lze) = self
+                    .projekt()
+                    .map_or((false, false), |p| akce.stav(p, i, &[i]));
+                polozka.setHidden(!videt);
+                polozka.setEnabled(lze);
+                let duvod = (!lze).then(|| {
+                    let snimek = self.projekt().and_then(|p| p.snimky.get(i));
+                    NSString::from_str(duvod_vytvoreneho(snimek.is_some_and(|s| s.vynechan)))
+                });
+                polozka.setToolTip(duvod.as_deref());
+            }
+        });
     }
 }
 
@@ -295,7 +383,7 @@ impl Aplikace {
 pub fn vytvor(_: &eframe::egui::Context) {}
 
 #[cfg(windows)]
-pub(crate) fn lista(ui: &mut eframe::egui::Ui, export: bool) {
+pub(crate) fn lista(ui: &mut eframe::egui::Ui, aplikace: &mut Aplikace, export: bool) {
     use eframe::egui;
     let vse = &Prikaz::VSE;
     egui::Panel::top("nabidka").resizable(false).show(ui, |ui| {
@@ -326,6 +414,14 @@ pub(crate) fn lista(ui: &mut eframe::egui::Ui, export: bool) {
             };
             menu("TimeLapse", &vse[..4]);
             menu(jadro::t!("Soubor", "File"), &vse[4..10]);
+            ui.menu_button(jadro::t!("Snímek", "Frame"), |ui| {
+                let i = aplikace.pohled.snimek;
+                if let Some(p) = aplikace.projekt()
+                    && let Some(a) = nabidka_vytvoreneho(ui, p, i, &[i])
+                {
+                    aplikace.proved_vytvoreny(a, i);
+                }
+            });
             ui.menu_button(jadro::t!("Okno", "Window"), |ui| {
                 if ui.button(jadro::t!("Minimalizovat", "Minimize")).clicked() {
                     ui.ctx()
@@ -349,4 +445,234 @@ pub(crate) fn lista(ui: &mut eframe::egui::Ui, export: bool) {
             });
         });
     });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AkceVytvoreneho {
+    Poskodit,
+    Vratit,
+    Vlozit(usize),
+    Odebrat,
+}
+
+impl AkceVytvoreneho {
+    fn popis(self) -> &'static str {
+        match self {
+            Self::Poskodit => jadro::t!(
+                "Označit jako poškozený a vytvořit nový",
+                "Mark as damaged and create a new one"
+            ),
+            Self::Vratit => jadro::t!("Vrátit původní snímek", "Restore the original"),
+            Self::Vlozit(_) => jadro::t!(
+                "Vložit chybějící snímek za tento…",
+                "Insert missing frame after this…"
+            ),
+            Self::Odebrat => jadro::t!("Odebrat vytvořený snímek", "Remove created frame"),
+        }
+    }
+
+    fn stav(self, p: &Projekt, i: usize, cile: &[usize]) -> (bool, bool) {
+        let Some(s) = p.snimky.get(i) else {
+            return (false, false);
+        };
+        if s.vynechan && matches!(self, Self::Poskodit | Self::Vlozit(_)) {
+            return (s.dopocet.is_none(), false);
+        }
+        match self {
+            Self::Poskodit if s.dopocet.is_none() => (true, lze_vytvorit_nahrady(p, cile)),
+            Self::Poskodit => (false, false),
+            Self::Vratit => (s.dopocet == Some(Dopocet::Nahrada), true),
+            Self::Vlozit(_) => (
+                s.dopocet.is_none(),
+                (0..=i)
+                    .rev()
+                    .take_while(|&j| j == i || !p.deflicker.strihy.contains(&(j + 1)))
+                    .any(|j| !p.snimky[j].vynechan && p.snimky[j].dopocet.is_none()),
+            ),
+            Self::Odebrat => (s.dopocet == Some(Dopocet::Vlozeny), true),
+        }
+    }
+}
+
+pub(crate) fn bez_zdroje() -> &'static str {
+    jadro::t!(
+        "V úseku není dostupný původní snímek.",
+        "No original frame is available in this segment."
+    )
+}
+
+fn duvod_vytvoreneho(vynechan: bool) -> &'static str {
+    if vynechan {
+        jadro::t!(
+            "Snímek je vynechaný. Nejdřív ho vraťte.",
+            "This frame is skipped. Include it first."
+        )
+    } else {
+        bez_zdroje()
+    }
+}
+
+pub(crate) fn lze_vytvorit_nahrady(p: &Projekt, cile: &[usize]) -> bool {
+    let cile: std::collections::BTreeSet<_> = cile
+        .iter()
+        .copied()
+        .filter(|&i| {
+            p.snimky
+                .get(i)
+                .is_some_and(|s| s.dopocet.is_none() && !s.vynechan)
+        })
+        .collect();
+    if cile.is_empty() {
+        return false;
+    }
+    let strihy = &p.deflicker.strihy;
+    let n = p.snimky.len();
+    let mut zacatek = 0;
+    let mut konce: Vec<_> = strihy.iter().copied().filter(|&i| i > 0 && i < n).collect();
+    konce.sort_unstable();
+    konce.dedup();
+    for konec in konce.into_iter().chain([n]) {
+        let usek = zacatek..konec;
+        if cile.range(usek.clone()).next().is_some()
+            && !usek.clone().any(|i| {
+                let s = &p.snimky[i];
+                !s.vynechan && s.dopocet.is_none() && !cile.contains(&i)
+            })
+        {
+            return false;
+        }
+        zacatek = konec;
+    }
+    true
+}
+
+pub(crate) fn nabidka_vytvoreneho(
+    ui: &mut eframe::egui::Ui,
+    p: &Projekt,
+    i: usize,
+    cile: &[usize],
+) -> Option<AkceVytvoreneho> {
+    use AkceVytvoreneho::*;
+    ui.set_min_width(285.);
+    let mut akce = None;
+    for a in [Poskodit, Vratit, Vlozit(1), Odebrat] {
+        let (videt, lze) = a.stav(p, i, cile);
+        if !videt {
+            continue;
+        }
+        let r = ui
+            .add_enabled_ui(lze, |ui| crate::osa::radek_nabidky(ui, a.popis()))
+            .inner
+            .on_disabled_hover_text(duvod_vytvoreneho(p.snimky[i].vynechan));
+        if matches!(a, Vlozit(_)) {
+            use eframe::egui::{
+                Rect,
+                menu::{SubMenu, SubMenuButton},
+                pos2, vec2,
+            };
+            let barva = if lze {
+                crate::vzhled::TEXT
+            } else {
+                crate::vzhled::TEXT2
+            };
+            let sipka = Rect::from_center_size(
+                pos2(r.rect.right() - 13., r.rect.center().y),
+                vec2(12., 12.),
+            );
+            ui.painter().add(SubMenuButton::arrow_shape(sipka, barva));
+            if lze {
+                SubMenu::new().show(ui, &r, |ui| {
+                    ui.set_min_width(64.);
+                    for n in 1..=5 {
+                        if crate::osa::polozka(ui, &n.to_string()) {
+                            akce = Some(Vlozit(n));
+                            ui.close();
+                        }
+                    }
+                });
+            }
+        } else if r.clicked() {
+            akce = Some(a);
+        }
+        if akce.is_some() {
+            ui.close();
+        }
+    }
+    akce
+}
+
+impl Aplikace {
+    pub fn vytvor_nahrady(&mut self, cile: &[usize]) -> bool {
+        if !self
+            .projekt()
+            .is_some_and(|p| lze_vytvorit_nahrady(p, cile))
+        {
+            return false;
+        }
+        self.uprav(|p| {
+            for &i in cile {
+                if p.snimky.get(i).is_some_and(|s| !s.vynechan) {
+                    p.oznac_poskozeny(i, true);
+                }
+            }
+        });
+        true
+    }
+
+    pub(crate) fn proved_vytvoreny(&mut self, a: AkceVytvoreneho, i: usize) {
+        let Some(p) = self.projekt() else { return };
+        if a.stav(p, i, &[i]) != (true, true) {
+            return;
+        }
+        match a {
+            AkceVytvoreneho::Poskodit => {
+                self.vytvor_nahrady(&[i]);
+            }
+            AkceVytvoreneho::Vratit => self.uprav(|p| {
+                p.oznac_poskozeny(i, false);
+            }),
+            AkceVytvoreneho::Vlozit(n) => self.vloz_chybejici(&[(i, n)]),
+            AkceVytvoreneho::Odebrat => {
+                let aktualni = self.pohled.snimek;
+                self.uprav(|p| {
+                    p.odeber_dopoctene(i);
+                });
+                self.osa.zrus_vyber();
+                self.jdi(aktualni - usize::from(i < aktualni));
+            }
+        }
+    }
+
+    pub fn vloz_chybejici(&mut self, mezery: &[(usize, usize)]) {
+        let mut mezery: Vec<_> = mezery
+            .iter()
+            .copied()
+            .filter(|&(i, n)| {
+                (1..=5).contains(&n)
+                    && self.projekt().is_some_and(|p| {
+                        AkceVytvoreneho::Vlozit(n).stav(p, i, &[i]) == (true, true)
+                    })
+            })
+            .collect();
+        if mezery.is_empty() {
+            return;
+        }
+        mezery.sort_unstable_by_key(|&(i, _)| std::cmp::Reverse(i));
+        mezery.dedup_by_key(|m| m.0);
+        let aktualni = self.pohled.snimek;
+        self.uprav(|p| {
+            for &(i, n) in &mezery {
+                p.vloz_dopoctene(i, n);
+            }
+        });
+        self.osa.zrus_vyber();
+        self.jdi(
+            aktualni
+                + mezery
+                    .iter()
+                    .filter(|&&(i, _)| i < aktualni)
+                    .map(|&(_, n)| n)
+                    .sum::<usize>(),
+        );
+    }
 }

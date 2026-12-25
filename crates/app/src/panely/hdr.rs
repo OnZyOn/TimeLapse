@@ -73,6 +73,24 @@ impl Aplikace {
         let Some(o) = &self.otevreny else {
             return false;
         };
+        let zustanou_jednotlive = delka == 1 && o.p.snimky.iter().all(|s| s.pocet_fotek() <= 1);
+        if zustanou_jednotlive && o.bok.zbytek.is_empty() {
+            return true;
+        }
+        let odebere_vytvorene = o.p.snimky.iter().any(|s| {
+            s.dopocet.is_some() && (!zustanou_jednotlive || s.dopocet == Some(Dopocet::Vlozeny))
+        });
+        if odebere_vytvorene {
+            self.dialog = Some(crate::dialogy::Dialog::Preskupit(delka));
+            return false;
+        }
+        self.preskup_potvrzene(delka)
+    }
+
+    pub(crate) fn preskup_potvrzene(&mut self, delka: usize) -> bool {
+        let Some(o) = &self.otevreny else {
+            return false;
+        };
         let stare = o.n().max(1);
         let jen_stred = o.p.snimky.iter().any(|s| s.jen_reference);
         let (mut snimky, zbytek) = preskup_fotky(&o.p.snimky, &o.bok.zbytek, delka);
@@ -133,10 +151,19 @@ impl Aplikace {
     pub(super) fn panel_hdr(&mut self, ui: &mut Ui) {
         let Some(o) = &self.otevreny else { return };
         let i = self.pohled.snimek.min(o.n() - 1);
-        let soucasna = o.p.snimky[i].fotky.len();
+        let s = &o.p.snimky[i];
+        let vytvoreny = s.dopocet.is_some();
+        let soucasna = if s.pocet_fotek() > 0 {
+            s.pocet_fotek()
+        } else {
+            o.p.snimky
+                .iter()
+                .find(|s| s.pocet_fotek() > 0)
+                .map_or(1, Snimek::pocet_fotek)
+        };
         let zbytek = o.bok.zbytek.len();
-        let celkem: usize = o.p.snimky.iter().map(|s| s.fotky.len()).sum::<usize>() + zbytek;
-        let s = o.p.snimky[i].clone();
+        let celkem: usize = o.p.snimky.iter().map(|s| s.pocet_fotek()).sum::<usize>() + zbytek;
+        let s = s.clone();
         let mut delka = self.panel.hdr.unwrap_or(soucasna);
 
         nadpis(
@@ -227,6 +254,10 @@ impl Aplikace {
         );
         ui.add_space(12.);
         nadpis(ui, &jadro::tf!("Snímek {}", "Frame {}", i + 1));
+        if vytvoreny {
+            odstavec(ui, jadro::t!("Vytvořený snímek", "Created frame"));
+            return;
+        }
         for (k, f) in s.fotky.iter().enumerate() {
             let (r, o) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::click());
             let p = ui.painter();
@@ -305,12 +336,10 @@ impl Aplikace {
 
 pub(crate) fn stejne_skupiny(a: &Projekt, b: &Projekt) -> bool {
     a.snimky.len() == b.snimky.len()
-        && a.snimky.iter().zip(&b.snimky).all(|(a, b)| {
-            a.fotky
-                .iter()
-                .map(|f| &f.cesta)
-                .eq(b.fotky.iter().map(|f| &f.cesta))
-        })
+        && a.snimky
+            .iter()
+            .zip(&b.snimky)
+            .all(|(a, b)| a.fotky == b.fotky)
 }
 
 fn vzniklo(n: usize) -> String {

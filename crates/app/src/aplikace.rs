@@ -79,7 +79,20 @@ impl Krok {
     }
 }
 
-type StavHistorie = (Projekt, Vec<Fotka>);
+fn zmena_dopoctu(a: &Projekt, b: &Projekt) -> bool {
+    a.snimky.len() != b.snimky.len()
+        || a.snimky
+            .iter()
+            .zip(&b.snimky)
+            .any(|(a, b)| a.dopocet != b.dopocet)
+}
+
+fn zmena_nahledu_dopoctu(a: &Projekt, b: &Projekt) -> bool {
+    (a.ma_dopocet() || b.ma_dopocet())
+        && (a.snimky != b.snimky || a.deflicker.strihy != b.deflicker.strihy)
+}
+
+type StavHistorie = (Projekt, Bok);
 
 /// Historie projektu včetně fotografií z nedokončené série.
 #[derive(Default)]
@@ -122,6 +135,7 @@ pub struct Otevreny {
     pub zmeneno: Option<f64>,
     pub bok: Bok,
     pub exportovano: Option<PathBuf>,
+    pub(crate) mezery: (u64, Vec<(usize, usize)>),
 }
 impl Otevreny {
     pub fn slozka(&self) -> &Path {
@@ -253,6 +267,8 @@ pub struct Aplikace {
     /// Co má stroj právě nastavené: revize projektu a zda jde o návrh asistenta.
     odeslano: Option<(u64, bool)>,
     plan_dronu: PlanDronu,
+    obnov_mereni: bool,
+    automaticke_mereni: bool,
     pub(crate) meri_pohyb: Option<jadro::Stabilizace>,
     zmereny_pohyb: Option<jadro::MereniPohybu>,
     otisk_behu: Option<(u64, Vec<usize>)>,
@@ -326,6 +342,8 @@ impl Aplikace {
             pomaly_prubeh,
             odeslano: None,
             plan_dronu: PlanDronu::default(),
+            obnov_mereni: false,
+            automaticke_mereni: false,
             meri_pohyb: None,
             zmereny_pohyb: None,
             otisk_behu: None,
@@ -373,12 +391,40 @@ impl Aplikace {
         let cas = self.cas();
         let Some(o) = &mut self.otevreny else { return };
         if o.tah.is_none() {
-            o.tah = Some((o.p.clone(), o.bok.zbytek.clone()));
+            o.tah = Some((o.p.clone(), o.bok.clone()));
         }
+        let pred = &o.tah.as_ref().unwrap().0;
         f(&mut o.p, &mut o.bok.zbytek);
+        let zmena_indexu = zmena_dopoctu(pred, &o.p);
+        let zmena_zdroju = zmena_indexu || !crate::panely::stejne_skupiny(pred, &o.p);
+        let obnov_mereni = zmena_indexu
+            && (pred.ma_dopocet() || o.p.ma_dopocet())
+            && pred.stabilizace.as_ref().is_some_and(|s| s.zapnuto)
+            && (pred.pohyb_zmeren() || self.automaticke_mereni)
+            && o.p.chybi_mereni_pohybu();
+        let zmena_nahledu = zmena_nahledu_dopoctu(pred, &o.p);
+        if zmena_nahledu || zmena_zdroju {
+            self.nahled.zapomen();
+        }
+        if zmena_indexu && zmena_nahledu && !pred.korekce.is_empty() && o.p.korekce.is_empty() {
+            o.bok.blikani_zastaralo = true;
+        }
+        if zmena_zdroju {
+            self.osa.zapomen(self.rs.as_ref());
+            self.panel.usek_od = None;
+            self.pohled.snimek = self.pohled.snimek.min(o.n().saturating_sub(1));
+        }
         self.panel.export.zrus_cekani();
         o.revize += 1;
         o.zmeneno = Some(cas);
+        if zmena_zdroju && self.meri_pohyb.is_some() {
+            self.zrus_mereni_pohybu();
+        }
+        if zmena_indexu {
+            self.zrus_dotaz();
+            self.zahod_navrh();
+        }
+        self.obnov_mereni |= obnov_mereni;
         self.asist.ukaz_navrh = false;
     }
     fn uzavri_tah(&mut self) {
@@ -387,7 +433,7 @@ impl Aplikace {
         }
         if let Some(o) = &mut self.otevreny
             && let Some(pred) = o.tah.take()
-            && (pred.0 != o.p || pred.1 != o.bok.zbytek)
+            && (pred.0 != o.p || pred.1.zbytek != o.bok.zbytek)
         {
             o.historie.zapis(pred);
         }
@@ -401,15 +447,24 @@ impl Aplikace {
         } else {
             (&mut o.historie.zpet, &mut o.historie.vpred)
         };
-        let Some((p, zbytek)) = odkud.pop() else {
+        let Some((p, mut bok)) = odkud.pop() else {
             return;
         };
-        let zmena_skupin = !crate::panely::stejne_skupiny(&o.p, &p);
+        let zmena_skupin = !crate::panely::stejne_skupiny(&o.p, &p) || zmena_dopoctu(&o.p, &p);
         let zmena_stabilizace = o.p.stabilizace != p.stabilizace;
-        kam.push((
-            std::mem::replace(&mut o.p, p),
-            std::mem::replace(&mut o.bok.zbytek, zbytek),
-        ));
+        let obnov_mereni = (zmena_skupin || zmena_stabilizace) && p.chybi_mereni_pohybu();
+        if zmena_nahledu_dopoctu(&o.p, &p) {
+            self.nahled.zapomen();
+        }
+        if o.p.ma_dopocet() || p.ma_dopocet() || o.bok.blikani_zastaralo || bok.blikani_zastaralo {
+            bok.snimek = o.bok.snimek;
+            bok.ignoruje_mezery = o.bok.ignoruje_mezery;
+            std::mem::swap(&mut bok, &mut o.bok);
+        } else {
+            // U starších projektů se historií mění jen zbytek série.
+            std::mem::swap(&mut bok.zbytek, &mut o.bok.zbytek);
+        }
+        kam.push((std::mem::replace(&mut o.p, p), bok));
         self.panel.export.zrus_cekani();
         o.revize += 1;
         o.zmeneno = Some(cas);
@@ -417,6 +472,7 @@ impl Aplikace {
         if zmena_skupin || zmena_stabilizace {
             self.zrus_mereni_pohybu();
         }
+        self.obnov_mereni |= obnov_mereni;
         if zmena_skupin {
             self.zrus_dotaz();
             self.zrus_navrh_po_preskupeni();
@@ -475,13 +531,23 @@ impl Aplikace {
                 f.cesta.hash(&mut h);
             }
         }
+        if p.ma_dopocet() {
+            for s in &p.snimky {
+                (
+                    s.dopocet.map(|d| d as u8),
+                    s.vynechan,
+                    s.hlavni().meta.cas.map(f64::to_bits),
+                )
+                    .hash(&mut h);
+            }
+        }
         h.finish()
     }
     /// `None` = ještě nespuštěno, `Some(true)` = výsledek odpovídá úpravám.
     pub fn deflicker_plati(&self) -> Option<bool> {
         let o = self.otevreny.as_ref()?;
         if o.p.korekce.is_empty() {
-            return None;
+            return o.bok.blikani_zastaralo.then_some(false);
         }
         Some(o.bok.otisk == Some(Self::otisk(&o.p)) && o.bok.pokryva(&o.p))
     }
@@ -496,6 +562,7 @@ impl Aplikace {
         self.zahod_navrh();
         self.asist.chyba = None;
         self.stroj.zavri();
+        self.obnov_mereni = false;
         self.ukonci_mereni_pohybu();
         self.plan_dronu = PlanDronu::default();
         self.odeslano = None;
@@ -505,7 +572,7 @@ impl Aplikace {
         }
         self.pohled = Pohled {
             snimek: bok.snimek.min(n.saturating_sub(1)),
-            krok: if novy && p.snimky.iter().any(|s| s.fotky.len() > 1) {
+            krok: if novy && p.snimky.iter().any(|s| s.pocet_fotek() > 1) {
                 Krok::Hdr
             } else {
                 Krok::Upravy
@@ -532,6 +599,7 @@ impl Aplikace {
             zmeneno: novy.then_some(cas),
             bok,
             exportovano: None,
+            mezery: Default::default(),
         });
         self.sleduj_vyber_uprav();
         if chybi > 0 {
@@ -795,6 +863,15 @@ impl Aplikace {
         self.plan_dronu = PlanDronu::default();
         self.odeslano = None;
     }
+    pub(crate) fn ignoruj_mezery(&mut self) {
+        let cas = self.cas();
+        if let Some(o) = &mut self.otevreny {
+            o.bok.ignoruje_mezery = true;
+            o.revize += 1;
+            o.zmeneno = Some(cas);
+        }
+    }
+
     fn zapis(&mut self) {
         let snimek = self.pohled.snimek;
         let Some(o) = &mut self.otevreny else { return };
@@ -1000,6 +1077,8 @@ impl Aplikace {
     fn ukonci_mereni_pohybu(&mut self) {
         self.meri_pohyb = None;
         self.zmereny_pohyb = None;
+        self.automaticke_mereni = false;
+        self.panel.export.zrus_cekani_na_pohyb();
     }
 
     pub(crate) fn zrus_mereni_pohybu(&mut self) {
@@ -1037,8 +1116,16 @@ impl Aplikace {
         }
         let (rezim, sila, zapnuto) = (s.rezim, s.sila, s.zapnuto);
         self.uzavri_tah();
+        let export = std::mem::take(&mut self.panel.export);
         self.uprav(|p| p.stabilizace = Some(s));
-        self.uzavri_tah();
+        if std::mem::take(&mut self.automaticke_mereni) {
+            if let Some(o) = &mut self.otevreny {
+                o.tah = None;
+            }
+        } else {
+            self.uzavri_tah();
+        }
+        self.panel.export = export;
         self.obnov_plan_dronu();
         let castecne = self.plan_dronu().is_some_and(|plan| sila - plan.sila > 1.);
         self.hlaska(zprava_o_vyrovnani(
@@ -1094,6 +1181,7 @@ impl Aplikace {
                         o.bok.rms_pred = pred;
                         o.bok.rms_po = Some(rms);
                         o.bok.pruchody = pruchody;
+                        o.bok.blikani_zastaralo = false;
                     }
                     if export.is_some() {
                         let plati = self.deflicker_plati();
@@ -1929,7 +2017,7 @@ impl Aplikace {
     }
     pub(crate) fn ma_serie(&self) -> bool {
         self.projekt()
-            .is_some_and(|p| p.snimky.iter().any(|s| s.fotky.len() > 1))
+            .is_some_and(|p| p.snimky.iter().any(|s| s.pocet_fotek() > 1))
     }
 
     pub fn krok_hotovy(&self, k: Krok) -> bool {
@@ -1960,9 +2048,7 @@ impl Aplikace {
         }
         let s = pos2(c.left() + 16., c.center().y);
         let barva = if ted || o.hovered() { TEXT } else { TEXT2 };
-        let zastarale = k == Krok::Deflicker
-            && !hotovo
-            && self.projekt().is_some_and(|p| !p.korekce.is_empty());
+        let zastarale = k == Krok::Deflicker && !hotovo && self.deflicker_plati() == Some(false);
         if hotovo {
             p.circle_filled(
                 s,
@@ -2358,6 +2444,13 @@ impl eframe::App for Aplikace {
         }
         self.udalosti();
         self.uloz_zmereny_pohyb();
+        if self.obnov_mereni && self.lze_zmerit_pohyb() && !ctx.input(|i| i.pointer.any_down()) {
+            self.obnov_mereni = false;
+            if self.projekt().is_some_and(Projekt::chybi_mereni_pohybu) {
+                self.zmer_pohyb();
+                self.automaticke_mereni = true;
+            }
+        }
         self.ceka_export();
         self.obnov_plan_dronu();
         if self.meri_pohyb.is_none()
@@ -2392,10 +2485,14 @@ impl eframe::App for Aplikace {
         #[cfg(windows)]
         {
             let _ = frame;
-            crate::nabidka::lista(ui, self.uloha(Uloha::Export).is_some());
+            let export = self.uloha(Uloha::Export).is_some();
+            crate::nabidka::lista(ui, self, export);
         }
         #[cfg(unix)]
-        crate::nabidka::nastav_snimek(self.uloha(Uloha::Export).is_some());
+        {
+            crate::nabidka::nastav_snimek(self.uloha(Uloha::Export).is_some());
+            self.nastav_nabidku_vytvorenych();
+        }
         for p in crate::nabidka::prikazy() {
             if self.smi_zavrit {
                 return;
@@ -2681,4 +2778,31 @@ fn vzorove_masky_podle_id_zachovaji_mistni_upravy_a_limit() {
     cil.masky.push(zkusebni_maska(20));
     assert_eq!(sloucene, cil);
     assert_eq!(Aplikace::sluc_upravy(&po, &zaklad, &po), po);
+}
+
+#[test]
+fn otisk_a_vyber_dopoctu() {
+    let f = Fotka {
+        cesta: "a.jpg".into(),
+        meta: Default::default(),
+    };
+    let mut p = Projekt::novy("", seskup(vec![f; 3], 1).0);
+    let stary = Aplikace::otisk(&p);
+    p.snimky[0].vynechan = true;
+    assert_eq!(Aplikace::otisk(&p), stary);
+    p.oznac_poskozeny(1, true);
+    let novy = Aplikace::otisk(&p);
+    assert_ne!(novy, stary);
+    let mut bok = Bok {
+        otisk: Some(novy),
+        ..Default::default()
+    };
+    bok.dopln_vynechane(&p);
+    assert!(bok.pokryva(&p));
+    p.snimky[2].vynechan = true;
+    assert!(!bok.pokryva(&p));
+    assert_ne!(Aplikace::otisk(&p), novy);
+    p.snimky[2].vynechan = false;
+    p.snimky[1].dopocet = Some(Dopocet::Vlozeny);
+    assert_ne!(Aplikace::otisk(&p), novy);
 }

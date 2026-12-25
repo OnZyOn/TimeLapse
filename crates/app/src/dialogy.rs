@@ -66,6 +66,7 @@ pub enum Dialog {
         pocet: usize,
     },
     SpustitDeflicker,
+    Preskupit(usize),
 }
 impl Dialog {
     pub fn novy_import(i: Import) -> Self {
@@ -524,6 +525,31 @@ impl Aplikace {
                         .clicked()
                     {
                         self.navrhni_klice(*k);
+                        co = Co::Zavrit;
+                    }
+                    if tl(t!("Zrušit", "Cancel")).ukaz(ui).clicked() {
+                        co = Co::Zavrit;
+                    }
+                });
+                co
+            }
+            Dialog::Preskupit(delka) => {
+                titulek(
+                    ui,
+                    t!(
+                        "Změna seskupení odebere vytvořené snímky.",
+                        "Changing the grouping removes created frames."
+                    ),
+                    None,
+                );
+                let mut co = Co::Zustat;
+                tlacitka(ui, |ui| {
+                    if tl(t!("Změnit seskupení", "Change grouping"))
+                        .druh(Druh::Nebezpecne)
+                        .ukaz(ui)
+                        .clicked()
+                    {
+                        self.preskup_potvrzene(*delka);
                         co = Co::Zavrit;
                     }
                     if tl(t!("Zrušit", "Cancel")).ukaz(ui).clicked() {

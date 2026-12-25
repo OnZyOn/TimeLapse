@@ -11,7 +11,7 @@ impl Prace {
         let body = najdi_rysy(
             p,
             |i| {
-                let o = v.pracovni(&self.s, i).ok()?;
+                let o = v.pracovni_pro_mereni(self, i).ok()?;
                 if o.sirka.max(o.vyska) > 1100 {
                     let mensi = zmensi(&o);
                     drop(o);

@@ -18,13 +18,19 @@ fn vejde(w: u32, h: u32, podily: [f32; 4], (strana, bajty): (u32, u64)) -> bool 
 pub(super) fn plan_pro_gpu(p: &Projekt, limity: (u32, u64)) -> Option<Plan> {
     let plan = p.plan_stabilizace()?;
     // Přiblížení musí zůstat stejné pro celou sekvenci.
-    if plan.okraje.iter().zip(&p.snimky).any(|(&o, s)| {
-        if o == [0.; 4] || s.fotky.is_empty() {
-            return false;
-        }
-        let m = &s.hlavni().meta;
-        !vejde(m.sirka, m.vyska, o, limity)
-    }) {
+    if plan
+        .okraje
+        .iter()
+        .zip(&p.snimky)
+        .enumerate()
+        .any(|(i, (&o, s))| {
+            if o == [0.; 4] || s.fotky.is_empty() {
+                return false;
+            }
+            let m = &p.snimky[p.predloha(i)].hlavni().meta;
+            !vejde(m.sirka, m.vyska, o, limity)
+        })
+    {
         return plan.bez_okraju.map(|p| *p);
     }
     Some(plan)

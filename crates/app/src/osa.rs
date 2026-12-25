@@ -193,6 +193,7 @@ pub fn lze_nastavit_vynechani(p: &Projekt, rozsah: &Range<usize>, vynechat: bool
 }
 
 enum AkceSnimku {
+    Vytvoreny(crate::nabidka::AkceVytvoreneho, usize, Vec<usize>),
     Rozsah(Range<usize>, bool),
     Vyber(bool),
     Vzor(usize),
@@ -219,7 +220,7 @@ fn nabidka_snimku(
     i: usize,
     vyber: &BTreeSet<usize>,
 ) -> Option<AkceSnimku> {
-    ui.set_width(220.);
+    ui.set_width(285.);
     let n = p.snimky.len();
     let mut akce = None;
     let mut radek = |popis, rozsah: Range<usize>, vynechat: bool| {
@@ -294,12 +295,26 @@ fn nabidka_snimku(
         akce = Some(AkceSnimku::Zrusit);
         ui.close();
     }
-    akce
+    let cile = if vyber.contains(&i) {
+        vyber.iter().copied().collect()
+    } else {
+        vec![i]
+    };
+    ui.separator();
+    crate::nabidka::nabidka_vytvoreneho(ui, p, i, &cile)
+        .map(|a| AkceSnimku::Vytvoreny(a, i, cile))
+        .or(akce)
 }
 
 impl Aplikace {
     fn proved_akci_snimku(&mut self, akce: AkceSnimku) {
         match akce {
+            AkceSnimku::Vytvoreny(a, i, cile) => match a {
+                crate::nabidka::AkceVytvoreneho::Poskodit => {
+                    self.vytvor_nahrady(&cile);
+                }
+                _ => self.proved_vytvoreny(a, i),
+            },
             AkceSnimku::Rozsah(r, v) => self.nastav_vynechani(r, v),
             AkceSnimku::Vyber(v) => {
                 if self
@@ -340,6 +355,7 @@ impl Aplikace {
     }
 
     pub fn casova_osa(&mut self, ui: &mut Ui) {
+        let mut akce = None;
         let r = ui.max_rect();
         let n = self.n();
         if n == 0 {
@@ -460,7 +476,6 @@ impl Aplikace {
                     ui.data_mut(|d| d.insert_temp(id, m.snimek(b.x, n)));
                 }
                 let i = ui.data(|d| d.get_temp::<usize>(id));
-                let mut akce = None;
                 o.context_menu(|ui| {
                     if let Some(i) = i.filter(|&i| i < n)
                         && let Some(p) = self.projekt()
@@ -468,8 +483,27 @@ impl Aplikace {
                         akce = nabidka_snimku(ui, p, i, &self.osa.vyber);
                     }
                 });
-                if let Some(akce) = akce {
-                    self.proved_akci_snimku(akce);
+                if k == 1
+                    && let Some(b) = o.hover_pos()
+                    && let Some(zdroje) = self
+                        .projekt()
+                        .and_then(|p| p.zdroje_dopoctu(m.snimek(b.x, n)))
+                {
+                    let popis = match (zdroje.vlevo, zdroje.vpravo) {
+                        (Some(a), Some(b)) => {
+                            let (a, b) = (a + 1, b + 1);
+                            jadro::tf!(
+                                "Vytvořený ze snímků {a} a {b}",
+                                "Created from frames {a} and {b}"
+                            )
+                        }
+                        (Some(i), None) | (None, Some(i)) => {
+                            let i = i + 1;
+                            jadro::tf!("Vytvořený ze snímku {i}", "Created from frame {i}")
+                        }
+                        (None, None) => String::new(),
+                    };
+                    o.on_hover_text(popis);
                 }
             }
         }
@@ -516,6 +550,9 @@ impl Aplikace {
             MODRA_SVETLA,
             Stroke::NONE,
         ));
+        if let Some(akce) = akce {
+            self.proved_akci_snimku(akce);
+        }
     }
 
     fn zvetsi_osu(&mut self, nasobek: f64, podil: f64, sirka: f32, pas: f32) {
@@ -1167,7 +1204,11 @@ impl Aplikace {
             }
         }
         for i in rozsah {
-            if matches!(self.stroj.stav(i), StavSnimku::Vadny(_)) {
+            let vytvoreny = self
+                .projekt()
+                .is_some_and(|q| q.snimky[i].dopocet.is_some() && !q.snimky[i].vynechan);
+            let vadny = matches!(self.stroj.stav(i), StavSnimku::Vadny(_));
+            if vadny || vytvoreny {
                 let x = m.stred(i);
                 p.rect_filled(
                     Rect::from_x_y_ranges(
@@ -1175,7 +1216,7 @@ impl Aplikace {
                         r.bottom() - 4.0..=r.bottom(),
                     ),
                     0.,
-                    CHYBA,
+                    if vadny { CHYBA } else { MODRA_SVETLA },
                 );
             }
         }
@@ -1268,7 +1309,12 @@ impl Aplikace {
                     }
                     let s = &p.snimky[i];
                     let f = s.hlavni();
-                    let nazev = crate::soubory::nazev_souboru(&f.cesta);
+                    let vytvoreny = s.dopocet.is_some();
+                    let nazev = if vytvoreny {
+                        String::new()
+                    } else {
+                        crate::soubory::nazev_souboru(&f.cesta)
+                    };
                     let cas = f.meta.cas.map_or("–".into(), |t| datum(t).1);
                     let zav = f.meta.zaverka.map_or("–".into(), zaverka);
                     let clona = f
@@ -1284,6 +1330,9 @@ impl Aplikace {
                         .map_or("–".into(), |k| se_znamenkem(k.ev() as f64, 2));
                     let mut stav: Vec<String> = vec![];
                     let mut barva = TEXT2;
+                    if vytvoreny {
+                        stav.push(jadro::t!("vytvořený", "created").into());
+                    }
                     match self.stroj.stav(i) {
                         StavSnimku::Vadny(_) => {
                             stav.push(jadro::t!("Vadný", "Unreadable").into());
@@ -1301,7 +1350,7 @@ impl Aplikace {
                     if p.klice.contains_key(&i) {
                         stav.push(jadro::t!("Vzorová fotka", "Reference photo").into());
                     }
-                    if s.je_hdr() {
+                    if !vytvoreny && s.je_hdr() {
                         stav.push(format!("HDR {}", s.fotky.len()));
                     }
                     if krivky.skoky.contains(&i) {
@@ -1317,7 +1366,11 @@ impl Aplikace {
                     } else {
                         stav.join(", ")
                     };
-                    let hodnoty = [&cislo_, &nazev, &cas, &zav, &clona, &iso, &ev, &kor, &stav];
+                    let hodnoty: [&str; 9] = if vytvoreny {
+                        [cislo_.as_str(), "", &cas, "", "", "", "", &kor, &stav]
+                    } else {
+                        [&cislo_, &nazev, &cas, &zav, &clona, &iso, &ev, &kor, &stav]
+                    };
                     for (k, (h, b)) in hodnoty.into_iter().zip(bunky(c.y_range())).enumerate() {
                         pis(
                             q,
@@ -1366,6 +1419,10 @@ impl Aplikace {
 
 /// Řádek místní nabídky.
 pub fn polozka(ui: &mut Ui, s: &str) -> bool {
+    radek_nabidky(ui, s).clicked()
+}
+
+pub(crate) fn radek_nabidky(ui: &mut Ui, s: &str) -> egui::Response {
     let (r, o) = ui.allocate_exact_size(vec2(ui.available_width(), RADEK), Sense::click());
     if o.hovered() {
         ui.painter().rect_filled(r, 5., PRVEK_NAD);
@@ -1376,10 +1433,10 @@ pub fn polozka(ui: &mut Ui, s: &str) -> bool {
         Align2::LEFT_CENTER,
         s,
         zaklad(),
-        TEXT,
+        if ui.is_enabled() { TEXT } else { TEXT2 },
     );
     o.widget_info(|| WidgetInfo::labeled(Role::MenuItem, ui.is_enabled(), s));
-    o.clicked()
+    o
 }
 
 #[cfg(test)]
@@ -1428,6 +1485,7 @@ fn vzorove_vynechani_nesouvisleho_vyberu_ponecha_snimek() {
         reference: 0,
         vynechan: false,
         jen_reference: false,
+        dopocet: None,
     };
     let mut p = Projekt::novy("test", vec![snimek; 3]);
     let vyber = BTreeSet::from([0, 2]);

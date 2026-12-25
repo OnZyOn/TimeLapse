@@ -388,6 +388,10 @@ impl Aplikace {
         let ppp = ui.ctx().pixels_per_point();
         let Some(v) = self.rozmery(orezava) else {
             self.textura(rezim, 2048);
+            if let StavSnimku::Vadny(duvod) = self.stroj.stav(self.pohled.snimek) {
+                self.vadny(ui, plocha, &duvod);
+            }
+            self.stitek_vytvoreneho(ui, plocha, plocha.left() + 12.);
             return;
         };
         let vejde = ((plocha.width() - 32.) / v.x)
@@ -481,6 +485,7 @@ impl Aplikace {
         if let StavSnimku::Vadny(duvod) = &stav {
             let duvod = duvod.clone();
             self.vadny(ui, plocha, &duvod);
+            self.stitek_vytvoreneho(ui, plocha, plocha.left() + 12.);
             return;
         }
         if ma && let Some(id) = self.nahled.id {
@@ -551,6 +556,63 @@ impl Aplikace {
             p.rect_filled(r, 12., Color32::from_rgba_unmultiplied(24, 24, 22, 225));
             text(&p, r.center(), Align2::CENTER_CENTER, &s, male(), b);
             x = r.right() + 6.;
+        }
+        self.stitek_vytvoreneho(ui, plocha, x);
+    }
+
+    fn stitek_vytvoreneho(&mut self, ui: &mut Ui, plocha: Rect, x: f32) {
+        use crate::nabidka::AkceVytvoreneho;
+        let i = self.pohled.snimek;
+        let Some(s) = self.projekt().and_then(|p| p.snimky.get(i)) else {
+            return;
+        };
+        let (akce, tlacitko) = match s.dopocet {
+            Some(jadro::Dopocet::Nahrada) => (
+                AkceVytvoreneho::Vratit,
+                jadro::t!("Vrátit původní", "Restore original"),
+            ),
+            Some(jadro::Dopocet::Vlozeny) => {
+                (AkceVytvoreneho::Odebrat, jadro::t!("Odebrat", "Remove"))
+            }
+            None => return,
+        };
+        let popis = if self
+            .stroj
+            .metoda_dopoctu(i)
+            .is_some_and(|(m, _)| m == stroj::Metoda::Nejblizsi)
+        {
+            jadro::t!(
+                "Vytvořený snímek: kopie sousedního, pohyb nešel spolehlivě určit",
+                "Created frame: copied from a neighbour because motion couldn’t be determined reliably"
+            )
+        } else {
+            jadro::t!("Vytvořený snímek", "Created frame")
+        };
+        let tl = sirka(ui, tlacitko, zaklad()).ceil() + 24.;
+        let w = (sirka(ui, popis, male()) + tl + 20.).min(plocha.width() - 24.);
+        let x = x.min(plocha.right() - w - 12.);
+        let r = Rect::from_min_size(pos2(x, plocha.top() + 12.), vec2(w, 24.));
+        ui.painter()
+            .rect_filled(r, 12., Color32::from_rgba_unmultiplied(24, 24, 22, 225));
+        let popisek = Rect::from_min_max(
+            pos2(r.left() + 10., r.top()),
+            pos2(r.right() - tl, r.bottom()),
+        );
+        ui.put(
+            popisek,
+            egui::Label::new(egui::RichText::new(popis).font(male()).color(TEXT)).truncate(),
+        )
+        .on_hover_text(popis);
+        let tl_r = Rect::from_min_max(pos2(r.right() - tl, r.top()), r.max);
+        let mut u = ui.new_child(egui::UiBuilder::new().max_rect(tl_r));
+        if Tl::nove(tlacitko)
+            .druh(Druh::Tiche)
+            .sirka(tl)
+            .vyska(24.)
+            .ukaz(&mut u)
+            .clicked()
+        {
+            self.proved_vytvoreny(akce, i);
         }
     }
 
@@ -629,6 +691,9 @@ impl Aplikace {
         else {
             return;
         };
+        if s.dopocet.is_some() {
+            return;
+        }
         let f = s.hlavni();
         let nazev = crate::soubory::nazev_souboru(&f.cesta);
         let mut udaje = vec![];
@@ -877,10 +942,14 @@ impl Aplikace {
         let Some(s) = self.projekt().and_then(|p| p.snimky.get(i)) else {
             return;
         };
-        let (vynechan, chybi) = (s.vynechan, s.fotky.iter().any(|f| !f.cesta.exists()));
+        let puvodni = s.dopocet.is_none();
+        let (vynechan, chybi) = (
+            s.vynechan,
+            s.dopocet.is_none() && s.fotky.iter().any(|f| !f.cesta.exists()),
+        );
         let r = Rect::from_center_size(
             plocha.center(),
-            vec2((plocha.width() - 48.).min(420.), 224.),
+            vec2((plocha.width() - 48.).min(420.), 258.),
         );
         let mut u = ui.new_child(
             egui::UiBuilder::new()
@@ -899,6 +968,31 @@ impl Aplikace {
         );
         odstavec(&mut u, duvod);
         u.add_space(4.);
+        if puvodni && !vynechan {
+            let lze = self
+                .projekt()
+                .is_some_and(|p| crate::nabidka::lze_vytvorit_nahrady(p, &[i]));
+            if Tl::hlavni(jadro::t!(
+                "Vytvořit ze sousedních",
+                "Create from neighbours"
+            ))
+            .povoleno(lze)
+            .ukaz(&mut u)
+            .on_disabled_hover_text(crate::nabidka::bez_zdroje())
+            .clicked()
+            {
+                self.vytvor_nahrady(&[i]);
+                return;
+            }
+        }
+        let popis = if vynechan {
+            jadro::t!("Vrátit snímek do videa", "Restore frame to video")
+        } else {
+            jadro::t!("Vynechat snímek", "Skip frame")
+        };
+        if Tl::nove(popis).ukaz(&mut u).clicked() {
+            self.uprav(|p| p.snimky[i].vynechan = !vynechan);
+        }
         if u.push_id("zkus_znovu", |ui| {
             Tl::nove(jadro::t!("Zkusit znovu", "Try again")).ukaz(ui)
         })
@@ -906,14 +1000,6 @@ impl Aplikace {
         .clicked()
         {
             self.stroj.zkus_znovu();
-        }
-        let popis = if vynechan {
-            jadro::t!("Vrátit snímek do videa", "Restore frame to video")
-        } else {
-            jadro::t!("Vynechat snímek", "Skip frame")
-        };
-        if Tl::hlavni(popis).ukaz(&mut u).clicked() {
-            self.uprav(|p| p.snimky[i].vynechan = !vynechan);
         }
         if chybi
             && Tl::nove(jadro::t!(

@@ -116,6 +116,8 @@ pub const BOK: &str = "rozhrani.json";
 pub struct Bok {
     /// Otisk úprav při posledním odstranění blikání.
     pub otisk: Option<u64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub blikani_zastaralo: bool,
     pub vynechane_pri_behu: Option<Vec<usize>>,
     pub rms_pred: Option<f64>,
     pub rms_po: Option<f64>,
@@ -123,6 +125,7 @@ pub struct Bok {
     /// Fotografie z neúplné série HDR, které se nepoužily.
     pub zbytek: Vec<Fotka>,
     pub snimek: usize,
+    pub ignoruje_mezery: bool,
 }
 impl Bok {
     pub fn vynechane(p: &Projekt) -> Vec<usize> {
@@ -140,6 +143,10 @@ impl Bok {
         }
     }
     pub fn pokryva(&self, p: &Projekt) -> bool {
+        // Vynechání může změnit sousedy dopočítaného snímku.
+        if p.ma_dopocet() {
+            return self.vynechane_pri_behu.as_ref() == Some(&Self::vynechane(p));
+        }
         self.vynechane_pri_behu
             .iter()
             .flatten()

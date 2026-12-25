@@ -1,5 +1,7 @@
 //! Dokreslení chybějících okrajů po vyrovnání: nejdřív ze sousedních snímků,
 //! zbytek vlastní sítí naučenou na stejném záběru.
+mod mezisnimek;
+pub use mezisnimek::{Metoda, Mezisnimek, mezisnimek, zarovnany_prumer};
 mod sit;
 mod sousede;
 

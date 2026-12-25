@@ -11,20 +11,67 @@ impl Aplikace {
     pub(super) fn panel_import(&mut self, ui: &mut Ui) {
         let Some(p) = self.projekt() else { return };
         let n = p.snimky.len();
-        let fotek: usize = p.snimky.iter().map(|s| s.fotky.len()).sum();
-        let (prvni, posledni) = (
-            p.snimky[0].hlavni().clone(),
-            p.snimky[n - 1].hlavni().clone(),
-        );
+        let fotek: usize = p.snimky.iter().map(|s| s.pocet_fotek()).sum();
+        let skutecne = || p.snimky.iter().filter(|s| s.pocet_fotek() > 0);
+        let skutecnych = skutecne().count();
+        let (Some(prvni), Some(posledni)) = (skutecne().next(), skutecne().next_back()) else {
+            return;
+        };
+        let (prvni, posledni) = (prvni.hlavni().clone(), posledni.hlavni().clone());
         let vynechanych = p.snimky.iter().filter(|s| s.vynechan).count();
         let raw = p.raw.clone();
         let mut nazev = p.nazev.clone();
         let vadnych: Vec<usize> = (0..n)
             .filter(|&i| {
-                !p.snimky[i].vynechan && matches!(self.stroj.stav(i), StavSnimku::Vadny(_))
+                p.snimky[i].dopocet.is_none()
+                    && !p.snimky[i].vynechan
+                    && matches!(self.stroj.stav(i), StavSnimku::Vadny(_))
             })
             .collect();
 
+        // Co čeká na rozhodnutí, je nahoře, údaje až pod tím.
+        if !vadnych.is_empty() {
+            let s = pocet(
+                vadnych.len(),
+                ["snímek nejde", "snímky nejdou", "snímků nejde"],
+                ["frame can’t be", "frames can’t be"],
+            );
+            zprava(
+                ui,
+                Ikona::Varovani,
+                VAROVANI,
+                &jadro::tf!("{s} načíst.", "{s} loaded."),
+            );
+            ui.add_space(8.);
+            let lze = self
+                .projekt()
+                .is_some_and(|p| crate::nabidka::lze_vytvorit_nahrady(p, &vadnych));
+            if Tl::hlavni(jadro::t!(
+                "Vytvořit nové ze sousedních",
+                "Create new ones from neighbours"
+            ))
+            .povoleno(lze)
+            .ukaz(ui)
+            .on_disabled_hover_text(crate::nabidka::bez_zdroje())
+            .clicked()
+            {
+                self.vytvor_nahrady(&vadnych);
+            }
+            ui.add_space(8.);
+            ui.horizontal(|ui| {
+                if Tl::nove(jadro::t!("Vynechat", "Skip")).ukaz(ui).clicked() {
+                    self.uprav(|p| vadnych.iter().for_each(|&i| p.snimky[i].vynechan = true));
+                }
+                if Tl::nove(jadro::t!("Ukázat první", "Show first"))
+                    .ukaz(ui)
+                    .clicked()
+                {
+                    self.jdi(vadnych[0]);
+                }
+            });
+            ui.add_space(16.);
+        }
+        self.mezery_ui(ui);
         nadpis(ui, jadro::t!("Projekt", "Project"));
         let o = pole(
             ui,
@@ -61,7 +108,7 @@ impl Aplikace {
         }
         nadpis(ui, jadro::t!("Fotografie", "Photos"));
         udaj(ui, jadro::t!("Snímků", "Frames"), &cislo(n as f64, 0));
-        if fotek != n {
+        if fotek != n || skutecnych != n {
             udaj(
                 ui,
                 jadro::t!("Fotografií", "Photos"),
@@ -135,35 +182,6 @@ impl Aplikace {
                 ),
             );
         }
-        if !vadnych.is_empty() {
-            ui.add_space(16.);
-            let s = pocet(
-                vadnych.len(),
-                ["snímek nejde", "snímky nejdou", "snímků nejde"],
-                ["frame can’t be", "frames can’t be"],
-            );
-            zprava(
-                ui,
-                Ikona::Varovani,
-                VAROVANI,
-                &jadro::tf!("{s} načíst.", "{s} loaded."),
-            );
-            ui.add_space(8.);
-            ui.horizontal(|ui| {
-                if Tl::nove(jadro::t!("Ukázat první", "Show first"))
-                    .ukaz(ui)
-                    .clicked()
-                {
-                    self.jdi(vadnych[0]);
-                }
-                if Tl::nove(jadro::t!("Vynechat všechny", "Skip all"))
-                    .ukaz(ui)
-                    .clicked()
-                {
-                    self.uprav(|p| vadnych.iter().for_each(|&i| p.snimky[i].vynechan = true));
-                }
-            });
-        }
         delitko(ui);
         let w = ui.available_width();
         if Tl::nove(jadro::t!(
@@ -200,6 +218,67 @@ impl Aplikace {
             .clicked()
         {
             self.prejdi(crate::aplikace::Dalsi::Zavrit);
+        }
+    }
+    fn mezery_ui(&mut self, ui: &mut Ui) {
+        let Some(o) = &mut self.otevreny else { return };
+        if o.bok.ignoruje_mezery {
+            return;
+        }
+        if o.mezery.0 != o.revize {
+            o.mezery = (
+                o.revize,
+                o.p.mezery().into_iter().map(|m| (m.za, m.pocet)).collect(),
+            );
+        }
+        let mezery = &o.mezery.1;
+        if mezery.is_empty() {
+            return;
+        }
+
+        let n = mezery.iter().map(|&(_, n)| n).sum::<usize>();
+        let snimky = pocet(n, ["snímek", "snímky", "snímků"], ["frame", "frames"]);
+        let nadpis_mezer = if n == 1 {
+            jadro::tf!("Nejspíš chybí {snimky}", "{snimky} is probably missing")
+        } else {
+            jadro::tf!("Nejspíš chybí {snimky}", "{snimky} are probably missing")
+        };
+        nadpis(ui, &nadpis_mezer);
+        let mut skok = None;
+        for &(za, pocet) in mezery.iter().take(3) {
+            let (n, a, b) = (pocet, za + 1, za + 2);
+            if Tl::nove(&jadro::tf!("{n} mezi {a} a {b}", "{n} between {a} and {b}"))
+                .druh(Druh::Tiche)
+                .ukaz(ui)
+                .clicked()
+            {
+                skok = Some(za);
+            }
+        }
+        if mezery.len() > 3 {
+            let n = mezery.len() - 3;
+            odstavec(ui, &jadro::tf!("a další {n}", "and {n} more"));
+        }
+        let mut doplnit = false;
+        let mut ignorovat = false;
+        ui.horizontal(|ui| {
+            doplnit = Tl::hlavni(jadro::t!("Doplnit", "Fill in"))
+                .ukaz(ui)
+                .clicked();
+            ignorovat = Tl::nove(jadro::t!("Nechat být", "Ignore"))
+                .ukaz(ui)
+                .clicked();
+        });
+        ui.add_space(16.);
+        if doplnit {
+            let cile = mezery.clone();
+            self.vloz_chybejici(&cile);
+        }
+        if ignorovat {
+            self.ignoruj_mezery();
+        }
+        if let Some(i) = skok {
+            self.jdi(i);
         }
     }
 }

@@ -2,6 +2,7 @@
 //! z hlavního vlákna, žádná z nich nesmí blokovat déle než několik milisekund.
 //!
 
+pub use ::dokresleni::Metoda;
 use jadro::*;
 use obraz::{Motor, Parametry};
 use std::path::{Path, PathBuf};

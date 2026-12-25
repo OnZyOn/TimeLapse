@@ -241,7 +241,7 @@ pub struct VolbyRaw {
     pub zaklad: f32,
 }
 
-pub const VERZE_PROJEKTU: u32 = 2;
+pub const VERZE_PROJEKTU: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Projekt {
@@ -302,14 +302,16 @@ impl Projekt {
         std::fs::create_dir_all(slozka)?;
         let mut t = tempfile::NamedTempFile::new_in(slozka)?;
         let mut zapis = self.clone();
-        zapis.verze = if self.skvrny.is_empty()
+        zapis.verze = if self.ma_dopocet() {
+            VERZE_PROJEKTU
+        } else if self.skvrny.is_empty()
             && self.stabilizace.is_none()
             && self.export.rozliseni != Rozliseni::K16
             && self.klice.values().all(|u| !u.pokrocile())
         {
             1
         } else {
-            VERZE_PROJEKTU
+            2
         };
         serde_json::to_writer_pretty(&mut t, &zapis)?;
         t.flush()?;
@@ -372,6 +374,7 @@ impl Projekt {
     pub fn chybejici(&self) -> Vec<&Path> {
         self.snimky
             .iter()
+            .filter(|s| s.dopocet.is_none())
             .flat_map(|s| &s.fotky)
             .map(|f| f.cesta.as_path())
             .filter(|p| !p.exists())
@@ -400,7 +403,13 @@ impl Projekt {
 
         let mut pouzite = HashSet::new();
         let mut chybi = HashMap::<_, Vec<&mut Fotka>>::new();
-        for f in self.snimky.iter_mut().flat_map(|s| &mut s.fotky) {
+        let mut presuny = HashMap::new();
+        for f in self
+            .snimky
+            .iter_mut()
+            .filter(|s| s.pocet_fotek() > 0)
+            .flat_map(|s| &mut s.fotky)
+        {
             if let Some(id) = identita(&f.cesta) {
                 pouzite.insert(id);
             } else if let Some(jmeno) = f.cesta.file_name() {
@@ -482,12 +491,24 @@ impl Projekt {
                     if let [(i, p)] = navrh.as_slice()
                         && pouzite.insert(id)
                     {
-                        fotky[*i].cesta = (*p).clone();
+                        presuny.insert(
+                            std::mem::replace(&mut fotky[*i].cesta, (*p).clone()),
+                            (*p).clone(),
+                        );
                         n += 1;
                     }
                 }
                 fotky.retain(|f| !f.cesta.exists());
                 volne.retain(|(_, id)| !pouzite.contains(id));
+            }
+        }
+        for s in &mut self.snimky {
+            if s.dopocet == Some(Dopocet::Vlozeny) {
+                for f in &mut s.fotky {
+                    if let Some(cesta) = presuny.get(&f.cesta) {
+                        f.cesta.clone_from(cesta);
+                    }
+                }
             }
         }
         n
@@ -546,6 +567,7 @@ mod tests {
                 reference: 0,
                 vynechan: false,
                 jen_reference: false,
+                dopocet: None,
             }],
         )
     }

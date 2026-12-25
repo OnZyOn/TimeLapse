@@ -816,6 +816,10 @@ impl Projekt {
             .and_then(|s| s.mereni.as_ref())
             .is_some_and(|m| m.pozy.len() == self.snimky.len())
     }
+    pub fn chybi_mereni_pohybu(&self) -> bool {
+        self.stabilizace.as_ref().is_some_and(|s| s.zapnuto) && !self.pohyb_zmeren()
+    }
+
     pub fn plan_stabilizace(&self) -> Option<Plan> {
         let s = self.stabilizace.as_ref()?;
         let n = self.snimky.len();
@@ -825,11 +829,12 @@ impl Projekt {
         let snimky: Vec<_> = self
             .snimky
             .iter()
-            .map(|s| {
+            .enumerate()
+            .map(|(i, s)| {
                 let rozmer = if s.fotky.is_empty() {
                     [0.; 2]
                 } else {
-                    let m = &s.hlavni().meta;
+                    let m = &self.snimky[self.predloha(i)].hlavni().meta;
                     [m.sirka as f32, m.vyska as f32]
                 };
                 (rozmer, !s.vynechan)
@@ -837,7 +842,7 @@ impl Projekt {
             .collect();
         let mut plan = s.plan_snimku(&snimky, &self.geometrie, &self.deflicker.strihy)?;
         for (z, snimek) in plan.zdroje.iter_mut().zip(&self.snimky) {
-            if !snimek.fotky.is_empty() {
+            if snimek.dopocet.is_none() && !snimek.fotky.is_empty() {
                 z.ev = snimek.hlavni().meta.ev().filter(|v| v.is_finite());
             }
         }
@@ -1371,6 +1376,7 @@ mod testy {
                 reference: 0,
                 vynechan: false,
                 jen_reference: false,
+                dopocet: None,
             })
             .collect();
         let mut p = Projekt::novy("test", snimky);

@@ -1,5 +1,7 @@
 //! Společné datové typy. Nezávisí na macOS ani na rozhraní.
+mod dopocet;
 pub mod jazyk;
+pub use dopocet::*;
 mod obraz;
 pub mod pokrocile;
 pub mod projekt;

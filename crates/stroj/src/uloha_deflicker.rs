@@ -16,7 +16,7 @@ fn exif(p: &Projekt, m: &[Mereni]) -> Vec<Option<f64>> {
         .iter()
         .zip(m)
         .map(|(s, a)| {
-            if a.dlazdice.is_empty() {
+            if s.dopocet.is_some() || a.dlazdice.is_empty() {
                 None
             } else {
                 s.hlavni().meta.ev()
@@ -262,9 +262,16 @@ impl Stroj {
             raw: p
                 .snimky
                 .iter()
-                .filter(|s| s.fotky.get(s.reference).is_some_and(|f| je_raw(&f.cesta)))
+                .filter(|s| {
+                    s.dopocet.is_none()
+                        && s.fotky.get(s.reference).is_some_and(|f| je_raw(&f.cesta))
+                })
                 .count(),
-            hdr: p.snimky.iter().filter(|s| s.je_hdr()).count(),
+            hdr: p
+                .snimky
+                .iter()
+                .filter(|s| s.dopocet.is_none() && s.je_hdr())
+                .count(),
             fps: p.export.fps,
             skoky: k.skoky.clone(),
             krivka: rozloz(n, 200)
@@ -344,6 +351,7 @@ fn vyber_oznacenych_podkladu() {
         reference: 0,
         vynechan: false,
         jen_reference: false,
+        dopocet: None,
     };
     let p = Projekt::novy("Test", vec![snimek; 32]);
     let oznacene: Vec<_> = (1..32).step_by(2).collect();
