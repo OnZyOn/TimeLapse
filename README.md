@@ -14,7 +14,7 @@ You need a Mac with Apple silicon and macOS 26 or later. Download the macOS ZIP 
 
 If macOS blocks the app on first launch because it isn't notarized, go to **System Settings → Privacy & Security → Open Anyway** and confirm. The button appears after you first try to open the app. Download the app from a release of a project you trust.
 
-For 64-bit Windows, look under Assets in the TimeLapse 1.4.2 release on GitHub for the installer `TimeLapse-1.4.2-Windows-instalace.exe` and ZIP `TimeLapse-1.4.2-Windows.zip`. The build is unsigned, so SmartScreen may warn. ProRes is unavailable on Windows. Windows uses a different RAW decoder from macOS, so tones may differ slightly. On Windows, the app updates itself starting with version 1.3.0. If you have version 1.2.x, use the installer to upgrade to 1.4.2.
+For 64-bit Windows, look under Assets in the TimeLapse 1.4.3 release on GitHub for the installer `TimeLapse-1.4.3-Windows-instalace.exe` and ZIP `TimeLapse-1.4.3-Windows.zip`. The build is unsigned, so SmartScreen may warn. ProRes is unavailable on Windows. Windows uses a different RAW decoder from macOS, so tones may differ slightly. On Windows, the app updates itself starting with version 1.3.0. If you have version 1.2.x, use the installer to upgrade to 1.4.3.
 
 Starting with version 1.1.0, the app is available in Czech and English. In **Settings → Language**, keep **Same as macOS** (**Same as Windows** on Windows) or select **Čeština** or **English**.
 
