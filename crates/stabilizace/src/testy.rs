@@ -1613,3 +1613,23 @@ fn ridke_body_potrebuji_treti_snimek() {
     let m = zmer(&rada, Z, || Ok(()), |_, _| {}).unwrap();
     assert!((m.pozy[2].x / PX - 2.).abs() < 1e-5);
 }
+
+#[test]
+fn chyba_zrychleni_nerozjede_drahu() {
+    // Stojící kamera: zrychlení má malou stálou chybu, místní kroky šumí.
+    let mut pozy: Vec<_> = (0..90)
+        .map(|i| Poza::ze_slozek([0.002 * (f64::from(i) * 1.7).sin(), 0., 0., 0.]))
+        .collect();
+    let puvodni = pozy.clone();
+    let kroky: Vec<_> = (0..90)
+        .map(|i| Some(Poza::ze_slozek([0.003 * f64::from(i % 3 - 1), 0., 0., 0.])))
+        .collect();
+    let zmeny: Vec<_> = (0..90)
+        .map(|_| Some(Poza::ze_slozek([2e-4, 0., 0., 0.])))
+        .collect();
+    vypocet::vyrovnej(&mut pozy, &kroky, &zmeny);
+    assert_ne!(pozy, puvodni);
+    for p in &pozy {
+        assert!(p.x.abs() < 0.008, "{}", p.x);
+    }
+}

@@ -741,8 +741,31 @@ pub(super) fn vyrovnej(pozy: &mut [Poza], kroky: &[Option<Poza>], zmeny: &[Optio
             v[i][j] /= d[i];
         }
     }
+    // Součet kroků se pomalu rozjíždí, dlouhý průběh proto drží globální pózy.
+    let mut nove = pozy.to_vec();
     for i in 1..n {
-        pozy[i] = navaz(pozy[i - 1], Poza::ze_slozek(v[i]), 0.);
+        nove[i] = navaz(nove[i - 1], Poza::ze_slozek(v[i]), 0.);
+    }
+    // Za letu na přesné poloze vůči začátku nezáleží, u stojící kamery ano.
+    let rozsah = [0, 1]
+        .map(|c| {
+            let v = pozy.iter().map(|p| p.slozky()[c]);
+            v.clone().fold(f64::MIN, f64::max) - v.fold(f64::MAX, f64::min)
+        })
+        .into_iter()
+        .fold(0., f64::max);
+    let perioda = if rozsah > 0.2 { 60. } else { 15. };
+    let opravy: [Vec<f64>; 4] = from_fn(|c| {
+        let d: Vec<_> = pozy
+            .iter()
+            .zip(&nove)
+            .map(|(a, b)| a.slozky()[c] - b.slozky()[c])
+            .collect();
+        vyhlad(&d, perioda, &vec![1.; n])
+    });
+    for (i, (p, q)) in pozy.iter_mut().zip(nove).enumerate() {
+        let q = q.slozky();
+        *p = Poza::ze_slozek(from_fn(|c| q[c] + opravy[c][i]));
     }
 }
 

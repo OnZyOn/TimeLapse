@@ -14,7 +14,7 @@ You need a Mac with Apple silicon and macOS 26 or later. Download the macOS ZIP 
 
 If macOS blocks the app on first launch because it isn't notarized, go to **System Settings → Privacy & Security → Open Anyway** and confirm. The button appears after you first try to open the app. Download the app from a release of a project you trust.
 
-For 64-bit Windows, look under Assets in the TimeLapse 1.4.1 release on GitHub for the installer `TimeLapse-1.4.1-Windows-instalace.exe` and ZIP `TimeLapse-1.4.1-Windows.zip`. The build is unsigned, so SmartScreen may warn. ProRes is unavailable on Windows. Windows uses a different RAW decoder from macOS, so tones may differ slightly. On Windows, the app updates itself starting with version 1.3.0. If you have version 1.2.x, use the installer to upgrade to 1.4.1.
+For 64-bit Windows, look under Assets in the TimeLapse 1.4.2 release on GitHub for the installer `TimeLapse-1.4.2-Windows-instalace.exe` and ZIP `TimeLapse-1.4.2-Windows.zip`. The build is unsigned, so SmartScreen may warn. ProRes is unavailable on Windows. Windows uses a different RAW decoder from macOS, so tones may differ slightly. On Windows, the app updates itself starting with version 1.3.0. If you have version 1.2.x, use the installer to upgrade to 1.4.2.
 
 Starting with version 1.1.0, the app is available in Czech and English. In **Settings → Language**, keep **Same as macOS** (**Same as Windows** on Windows) or select **Čeština** or **English**.
 
@@ -58,7 +58,7 @@ Under **Advanced**, you can mark a cut, a deliberate change in light, or an expo
 
 ## Stabilization
 
-In **Stabilize**, choose **Tripod**, **Slider**, **Tripod in wind**, or **Drone**. **Tripod in wind** measures motion only from fixed parts of the scene, so branches, water, and clouds don’t affect it. If there are too few, it uses the **Tripod** calculation. **Slider** preserves smooth camera motion. The drone profile lets you enable **Fill in edges with AI** or **Straighten image**.
+In **Stabilize**, choose **Tripod**, **Slider**, **Tripod in wind**, or **Drone**. **Tripod in wind** measures motion only from fixed parts of the scene, so branches, water, and clouds don’t affect it. If there are too few, it uses the **Tripod** calculation. **Slider** preserves smooth camera motion. **Drone** smooths the flight but stays close to the real path, so it doesn’t tilt the horizon and fills in only narrow edges. It also lets you enable **Fill in edges with AI** or **Straighten image**.
 
 ## Missing and damaged frames
 

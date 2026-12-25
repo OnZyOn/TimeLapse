@@ -14,7 +14,7 @@ Potřebujete Mac s čipem Apple Silicon a macOS 26 nebo novějším. Z vydání 
 
 Pokud macOS při prvním spuštění zastaví aplikaci bez notarizace, otevřete **Nastavení systému → Soukromí a zabezpečení → Přesto otevřít** a potvrďte otevření. Tlačítko se objeví po prvním pokusu o spuštění. Aplikaci stahujte z vydání projektu, kterému důvěřujete.
 
-Pro 64bitové Windows najdete mezi soubory vydání TimeLapse 1.4.1 na GitHubu instalátor `TimeLapse-1.4.1-Windows-instalace.exe` a ZIP `TimeLapse-1.4.1-Windows.zip`. Sestavení není podepsané, takže SmartScreen může zobrazit varování. ProRes ve Windows není dostupný. Windows používají jiný dekodér RAW než macOS, takže se tóny mohou mírně lišit. Od verze 1.3.0 se aplikace ve Windows aktualizuje sama. Z verzí 1.2.x přejděte na 1.4.1 pomocí instalátoru.
+Pro 64bitové Windows najdete mezi soubory vydání TimeLapse 1.4.2 na GitHubu instalátor `TimeLapse-1.4.2-Windows-instalace.exe` a ZIP `TimeLapse-1.4.2-Windows.zip`. Sestavení není podepsané, takže SmartScreen může zobrazit varování. ProRes ve Windows není dostupný. Windows používají jiný dekodér RAW než macOS, takže se tóny mohou mírně lišit. Od verze 1.3.0 se aplikace ve Windows aktualizuje sama. Z verzí 1.2.x přejděte na 1.4.2 pomocí instalátoru.
 
 Od verze 1.1.0 je aplikace v češtině a angličtině. V **Nastavení → Jazyk** ponechte **Podle macOS** (ve Windows **Podle Windows**) nebo vyberte **Čeština** či **English**.
 
@@ -58,7 +58,7 @@ V části **Upřesnit** můžete označit střih, záměrnou změnu světla nebo
 
 ## Vyrovnání
 
-V kroku **Vyrovnání** vyberte **Stativ**, **Kolejnice**, **Stativ ve větru** nebo **Dron**. **Stativ ve větru** měří pohyb jen podle pevných míst v záběru, takže ho neruší větve, voda ani mraky. Když jich najde málo, použije výpočet pro **Stativ**. Profil **Kolejnice** zachovává plynulý pohyb kamery. U dronu můžete zapnout **Dokreslit okraje pomocí AI** nebo **Narovnat obraz**.
+V kroku **Vyrovnání** vyberte **Stativ**, **Kolejnice**, **Stativ ve větru** nebo **Dron**. **Stativ ve větru** měří pohyb jen podle pevných míst v záběru, takže ho neruší větve, voda ani mraky. Když jich najde málo, použije výpočet pro **Stativ**. Profil **Kolejnice** zachovává plynulý pohyb kamery. Profil **Dron** vyhladí let, ale drží se skutečné dráhy, takže nenaklání obzor a dokresluje jen úzké okraje. Můžete u něj zapnout **Dokreslit okraje pomocí AI** nebo **Narovnat obraz**.
 
 ## Chybějící a poškozené snímky
 
