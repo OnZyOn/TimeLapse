@@ -8,6 +8,8 @@ use rayon::prelude::*;
 // Menší skupina snadno patří jedinému předmětu v popředí.
 const MIN_PEVNYCH: usize = 24;
 const BUNEK: usize = 192;
+// Pózy a přímo změřené kroky mezi sousedními snímky.
+type Zmereno = (Vec<Poza>, Vec<Option<Poza>>);
 
 fn pevne(pary: &[Par], over: &impl Fn() -> Vysledek<()>) -> Vysledek<Option<[bool; BUNEK]>> {
     let n = pary.len().min(96);
@@ -89,7 +91,7 @@ pub(super) fn zmer(
     zac: usize,
     n: usize,
     over: &(impl Fn() -> Vysledek<()> + Sync),
-) -> Vysledek<Option<(Vec<Poza>, Vec<Option<Poza>>)>> {
+) -> Vysledek<Option<Zmereno>> {
     let Some(maska) = pevne(pary, over)? else {
         return Ok(None);
     };
