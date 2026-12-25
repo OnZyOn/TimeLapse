@@ -38,6 +38,15 @@ pub enum Prikaz {
     VlozitCtyri,
     VlozitPet,
     Odebrat,
+    Krok1,
+    Krok2,
+    Krok3,
+    Krok4,
+    Krok5,
+    Krok6,
+    Krok7,
+    Krok8,
+    Krok9,
 }
 impl Prikaz {
     fn popis(self) -> (&'static str, &'static str, bool) {
@@ -50,6 +59,15 @@ impl Prikaz {
             Self::VlozitTri => ("3", "", false),
             Self::VlozitCtyri => ("4", "", false),
             Self::VlozitPet => ("5", "", false),
+            Self::Krok1 => (Krok::VSE[0].nazev(), "1", false),
+            Self::Krok2 => (Krok::VSE[1].nazev(), "2", false),
+            Self::Krok3 => (Krok::VSE[2].nazev(), "3", false),
+            Self::Krok4 => (Krok::VSE[3].nazev(), "4", false),
+            Self::Krok5 => (Krok::VSE[4].nazev(), "5", false),
+            Self::Krok6 => (Krok::VSE[5].nazev(), "6", false),
+            Self::Krok7 => (Krok::VSE[6].nazev(), "7", false),
+            Self::Krok8 => (Krok::VSE[7].nazev(), "8", false),
+            Self::Krok9 => (Krok::VSE[8].nazev(), "9", false),
             Self::OAplikaci => (
                 jadro::t!("O aplikaci TimeLapse", "About TimeLapse"),
                 "",
@@ -100,7 +118,7 @@ impl Prikaz {
         })
     }
 
-    const VSE: [Self; 21] = [
+    const VSE: [Self; 30] = [
         Self::OAplikaci,
         Self::Aktualizace,
         Self::Nastaveni,
@@ -122,12 +140,22 @@ impl Prikaz {
         Self::VlozitTri,
         Self::VlozitCtyri,
         Self::VlozitPet,
+        Self::Krok1,
+        Self::Krok2,
+        Self::Krok3,
+        Self::Krok4,
+        Self::Krok5,
+        Self::Krok6,
+        Self::Krok7,
+        Self::Krok8,
+        Self::Krok9,
     ];
 }
 #[cfg(unix)]
 thread_local! {
     static CIL: std::cell::RefCell<Option<Retained<Cil>>> = const { std::cell::RefCell::new(None) };
     static VYTVORENE: std::cell::RefCell<Vec<(AkceVytvoreneho, Retained<NSMenuItem>)>> = const { std::cell::RefCell::new(Vec::new()) };
+static KROKY:std::cell::RefCell<Vec<Retained<NSMenuItem>>>=const{std::cell::RefCell::new(Vec::new())};
     static SNIMEK: std::cell::RefCell<Option<Retained<NSMenuItem>>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -201,6 +229,7 @@ pub fn vytvor(ctx: &eframe::egui::Context) {
         n
     };
     VYTVORENE.with_borrow_mut(Vec::clear);
+    KROKY.with_borrow_mut(Vec::clear);
     let polozka = |n: &NSMenu, p: Prikaz| {
         let (s, k, shift) = p.popis();
         // SAFETY: selektor prikaz: třída Cil má a cíl žije po celou dobu běhu.
@@ -219,7 +248,9 @@ pub fn vytvor(ctx: &eframe::egui::Context) {
             i.setTarget(Some(&*(Retained::as_ptr(&cil).cast::<AnyObject>())));
             i.setTag(p as isize);
             n.addItem(&i);
-            if p == Prikaz::Snimek {
+            if (p as isize) >= Prikaz::Krok1 as isize {
+                KROKY.with_borrow_mut(|v| v.push(i));
+            } else if p == Prikaz::Snimek {
                 n.setAutoenablesItems(false);
                 SNIMEK.replace(Some(i));
             } else if let Some(a) = p.akce() {
@@ -292,7 +323,7 @@ pub fn vytvor(ctx: &eframe::egui::Context) {
     rodic.setHidden(true);
     s.addItem(&rodic);
     VYTVORENE.with_borrow_mut(|v| v.push((a, rodic)));
-    for &p in &Prikaz::VSE[16..] {
+    for &p in &Prikaz::VSE[16..21] {
         polozka(&podnabidka, p);
     }
     cara(&s);
@@ -302,6 +333,10 @@ pub fn vytvor(ctx: &eframe::egui::Context) {
     polozka(&u, Prikaz::KopirovatUpravy);
     polozka(&u, Prikaz::VlozitUpravy);
 
+    let kroky = nabidka(jadro::t!("Kroky", "Steps"));
+    for &p in &Prikaz::VSE[21..] {
+        polozka(&kroky, p);
+    }
     let o = nabidka(jadro::t!("Okno", "Window"));
     systemova(
         &o,
@@ -326,6 +361,15 @@ impl Aplikace {
             return;
         }
         let ma = self.otevreny.is_some();
+        if ma && (p as isize) >= Prikaz::Krok1 as isize {
+            if let Some(&k) = self
+                .viditelne_kroky()
+                .get(p as usize - Prikaz::Krok1 as usize)
+            {
+                self.nastav_krok(k);
+            }
+            return;
+        }
         match p {
             Prikaz::OAplikaci => self.dialog = Some(Dialog::OAplikaci),
             Prikaz::Aktualizace => {
@@ -362,6 +406,15 @@ impl Aplikace {
     #[cfg(unix)]
     pub(crate) fn nastav_nabidku_vytvorenych(&self) {
         let i = self.pohled.snimek;
+        let kroky = self.viditelne_kroky();
+        KROKY.with_borrow(|v| {
+            for (j, item) in v.iter().enumerate() {
+                item.setHidden(self.otevreny.is_none() || j >= kroky.len());
+                if let Some(k) = kroky.get(j) {
+                    item.setTitle(&NSString::from_str(k.nazev()));
+                }
+            }
+        });
         VYTVORENE.with_borrow(|polozky| {
             for (akce, polozka) in polozky {
                 let (videt, lze) = self
@@ -414,6 +467,22 @@ pub(crate) fn lista(ui: &mut eframe::egui::Ui, aplikace: &mut Aplikace, export: 
             };
             menu("TimeLapse", &vse[..4]);
             menu(jadro::t!("Soubor", "File"), &vse[4..10]);
+            ui.menu_button(jadro::t!("Kroky", "Steps"), |ui| {
+                if aplikace.projekt().is_some() {
+                    for (j, k) in aplikace.viditelne_kroky().into_iter().enumerate() {
+                        if ui
+                            .add(
+                                egui::Button::new(k.nazev())
+                                    .shortcut_text(format!("Ctrl+{}", j + 1)),
+                            )
+                            .clicked()
+                        {
+                            aplikace.nastav_krok(k);
+                            ui.close();
+                        }
+                    }
+                }
+            });
             ui.menu_button(jadro::t!("Snímek", "Frame"), |ui| {
                 let i = aplikace.pohled.snimek;
                 if let Some(p) = aplikace.projekt()

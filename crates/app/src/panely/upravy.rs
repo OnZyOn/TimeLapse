@@ -262,15 +262,8 @@ impl Aplikace {
 
     pub(super) fn panel_upravy(&mut self, ui: &mut Ui) {
         self.sleduj_vyber_uprav();
-        if self.pohled.orez.is_some() {
-            self.panel_orez(ui);
-            return;
-        }
         self.histogram_ui(ui);
         ui.add_space(8.);
-        self.karta_oznacenych(ui);
-        ui.add_space(12.);
-        self.sekce_dronu(ui);
         let Some(p) = self.projekt() else { return };
         let mut u = p.upravy(self.pohled.snimek);
         let pred = u.clone();
@@ -279,7 +272,7 @@ impl Aplikace {
                 && self.panel.histogram_klic == Some((self.pohled.snimek, self.klic_obrazu()))
         });
         let raw = p.raw.is_some();
-        let geo = p.geometrie.clone();
+
         let v = Upravy::default();
         const EV: Rozsah = Rozsah {
             od: -5.,
@@ -669,91 +662,16 @@ impl Aplikace {
         }
         self.sekce_masek(ui, &mut u);
         self.sekce_skvrn(ui);
-        let mut orez = false;
-        let mut otaceni = None;
-        if sekce_s_id(
-            ui,
-            "Geometrie",
-            jadro::t!("Geometrie", "Geometry"),
-            false,
-            geo != Geometrie::default(),
-            |ui| {
-                let w = ui.available_width();
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.;
-                    orez = Tl::nove(jadro::t!("Oříznout a narovnat", "Crop and straighten"))
-                        .ikona(Ikona::Orez)
-                        .sirka(w - 72.)
-                        .ukaz(ui)
-                        .clicked();
-                    if IkonaTl::nova(
-                        Ikona::OtocitVlevo,
-                        jadro::t!("Otočit doleva", "Rotate left"),
-                    )
-                    .ukaz(ui)
-                    .clicked()
-                    {
-                        otaceni = Some(false);
-                    }
-                    if IkonaTl::nova(
-                        Ikona::OtocitVpravo,
-                        jadro::t!("Otočit doprava", "Rotate right"),
-                    )
-                    .ukaz(ui)
-                    .clicked()
-                    {
-                        otaceni = Some(true);
-                    }
-                });
-                ui.add_space(6.);
-                odstavec(
-                    ui,
-                    jadro::t!(
-                        "Ořez a otočení jsou společné pro celou sekvenci.",
-                        "Crop and rotation apply to the entire sequence."
-                    ),
-                );
-            },
-        ) {
-            self.uprav(|p| p.geometrie = Geometrie::default());
-        }
-        if orez {
-            self.prepni_orez();
-        }
-        if let Some(v) = otaceni {
-            self.uprav(|p| otoc(p, v));
-        }
         if u != pred {
             self.zapis_upravy(u);
         }
     }
 
     pub(super) fn pata_uprav(&mut self, ui: &mut Ui) {
-        if self.pohled.orez.is_some() {
-            let w = (ui.available_width() - 8.) / 2.;
-            if Tl::nove(jadro::t!("Zrušit", "Cancel"))
-                .vyska(36.)
-                .sirka(w)
-                .ukaz(ui)
-                .clicked()
-                && let Some(o) = self.pohled.orez.take()
-            {
-                self.uprav(|p| p.geometrie = o.puvodni);
-            }
-            if Tl::hlavni(jadro::t!("Použít ořez", "Apply crop"))
-                .vyska(36.)
-                .sirka(w)
-                .ukaz(ui)
-                .clicked()
-            {
-                self.pohled.orez = None;
-            }
-            return;
-        }
         ui.vertical(|ui| {
             // Na vlastním řádku: vedle ostatních tlačítek se popisek nevejde.
             if self.projekt().is_some_and(|p| p.klice.len() >= 2)
-                && Tl::nove(jadro::t!("Na všechny vzorové", "Apply to all references"))
+                && Tl::nove(jadro::t!("Na všechny záchytné", "Apply to all keyframes"))
                     .vyska(36.)
                     .sirka(ui.available_width())
                     .ukaz(ui)
@@ -961,7 +879,7 @@ impl Aplikace {
         }));
     }
 
-    fn panel_orez(&mut self, ui: &mut Ui) {
+    pub(super) fn panel_orez(&mut self, ui: &mut Ui) {
         let (Some(o), Some(p)) = (self.pohled.orez.clone(), self.projekt()) else {
             return;
         };

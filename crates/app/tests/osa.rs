@@ -54,6 +54,8 @@ fn klepnuti_a_shift_vyberou_rozsah_v_tabulce() {
     let _cip = spolecne::cip();
     let slozka = tempfile::tempdir().unwrap();
     let mut h = spolecne::s_projektem(slozka.path(), spolecne::VELKE, 1., 12);
+    h.state_mut()
+        .nastav_krok(timelapse::aplikace::Krok::Zachytne);
     h.state_mut().pohled.tabulka = true;
     h.run_steps(3);
     let klepni =
@@ -82,6 +84,8 @@ fn nabidka_vynecha_a_vrati_jen_nesouvisly_vyber() {
     let _cip = spolecne::cip();
     let d = tempfile::tempdir().unwrap();
     let mut h = spolecne::s_projektem(d.path(), spolecne::VELKE, 1., 5);
+    h.state_mut()
+        .nastav_krok(timelapse::aplikace::Krok::Zachytne);
     h.state_mut().pohled.tabulka = true;
     h.run_steps(3);
     for s in ["Snímek 2,", "Snímek 4,"] {

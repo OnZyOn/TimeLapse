@@ -256,6 +256,13 @@ fn zmena_mereni(a: &Projekt, b: &Projekt) -> bool {
         })
 }
 
+fn stejny_zpusob_mereni(a: &Projekt, b: &Projekt) -> bool {
+    !zmena_mereni(a, b)
+        && a.deflicker.nebe == b.deflicker.nebe
+        && (b.deflicker.nebe || a.deflicker.oblasti == b.deflicker.oblasti)
+        && a.deflicker.strihy == b.deflicker.strihy
+}
+
 fn plan(p: &Projekt, stara: Option<&Verze>, limity: (u32, u64)) -> Option<Arc<jadro::Plan>> {
     if let Some(v) = stara
         && v.p.stabilizace == p.stabilizace
@@ -334,17 +341,18 @@ impl Stroj {
             })
         };
         let plan = plan(p, stara.as_ref(), self.0.limity);
-        let merit = stejna.is_none_or(|v| {
-            zmena_mereni(&v.p, p)
-                || v.p.geometrie != p.geometrie
-                || v.plan != plan
-                || v.p.deflicker != p.deflicker
-                || v.p
+        // Shodné zdroje, ořez a výběr tvoří klíč masky v této verzi.
+        let stejne_nebe = stejna.filter(|v| {
+            v.p.geometrie == p.geometrie
+                && v.p
                     .snimky
                     .iter()
                     .zip(&p.snimky)
-                    .any(|(a, b)| a.vynechan != b.vynechan)
+                    .all(|(a, b)| a.vynechan == b.vynechan)
         });
+        let stejne_mereni = stejne_nebe.filter(|v| stejny_zpusob_mereni(&v.p, p));
+        let merit = stejne_mereni.is_none();
+        let novy_cil = stara.as_ref().is_some_and(|v| v.p.deflicker != p.deflicker);
         let stejny_plan = stejna.filter(|v| v.plan == plan);
         let stejny_vyber = stejna.filter(|v| {
             v.p.snimky
@@ -353,6 +361,8 @@ impl Stroj {
                 .all(|(a, b)| a.vynechan == b.vynechan)
         });
         let mut v = Verze {
+            nebe: stejne_nebe.map(|v| v.nebe.clone()).unwrap_or_default(),
+            mereni: stejne_mereni.map(|v| v.mereni.clone()).unwrap_or_default(),
             potreba: stejny_plan.map(|v| v.potreba.clone()).unwrap_or_default(),
             sit: stejna.map(|v| v.sit.clone()).unwrap_or_default(),
             rev_zdroje: stejny_plan
@@ -391,17 +401,20 @@ impl Stroj {
         {
             self.mer(v, id)
         } else {
-            v.prepocitej_po()
+            self.prepocitej_graf(&v, novy_cil)
         }
     }
     pub fn zkus_znovu(&self) {
-        let Some(v) = self.verze() else { return };
-        let id = {
+        let (v, id) = {
+            let mut stav = zam(&self.0.stav);
+            let Some(v) = stav.v.as_mut() else { return };
             let mut a = zam(&v.data.ram);
             if !a.obnov_vadne() {
                 return;
             }
-            v.data.mereni.fetch_add(1, Relaxed) + 1
+            v.nebe = Default::default();
+            v.mereni = Default::default();
+            (v.clone(), v.data.mereni.fetch_add(1, Relaxed) + 1)
         };
         self.priprav_vse(v.p.snimky.len());
         self.mer(v, id);
@@ -627,7 +640,7 @@ impl Verze {
     }
 
     // Interaktivní čtení může předběhnout rozpracovaný snímek sekvence.
-    fn nacti_pracovni_s_kontrolou(
+    pub(super) fn nacti_pracovni_s_kontrolou(
         &self,
         s: &Stroj,
         i: usize,
@@ -1060,6 +1073,23 @@ fn vlozeny(a: &Maly) -> Obraz {
 mod testy {
     use super::*;
     #[test]
+    fn cil_a_stabilizace_nemeni_klic_mereni() {
+        let a = Projekt::novy("", vec![]);
+        let mut b = a.clone();
+        b.stabilizace = Some(Default::default());
+        b.deflicker.perioda = 300.;
+        b.deflicker.sila = 0.4;
+        b.deflicker.dlouhodoba.insert(1, 0.1);
+        b.deflicker.zapnuto = !a.deflicker.zapnuto;
+        assert!(stejny_zpusob_mereni(&a, &b));
+        b.deflicker.nebe = true;
+        assert!(!stejny_zpusob_mereni(&a, &b));
+        let a = b.clone();
+        b.deflicker.oblasti.push([0., 0.5, 1., 1.]);
+        assert!(stejny_zpusob_mereni(&a, &b));
+    }
+
+    #[test]
     fn zrno_nemeni_mereni() {
         let mut a = Projekt::novy("", vec![]);
         a.klice.insert(0, Default::default());
@@ -1205,6 +1235,8 @@ fn dron_plan_a_zruseni_mereni() {
         ..Default::default()
     });
     let v = Verze {
+        nebe: Default::default(),
+        mereni: Default::default(),
         p: Arc::new(p.clone()),
         plan: plan(&p, None, (16384, u64::MAX)),
         rev: 1,

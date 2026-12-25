@@ -30,6 +30,7 @@ struct Zmensenina {
 pub struct Osa {
     pas: HashMap<usize, Zmensenina>,
     tik: u64,
+    posledni: Option<usize>,
     /// Tažený klíč: původní a současné místo, klíče před tahem.
     tah: Option<(usize, usize, BTreeMap<usize, Upravy>)>,
     k_radku: Option<usize>,
@@ -42,6 +43,10 @@ pub struct Osa {
     zobrazeny_graf: bool,
 }
 impl Osa {
+    pub(crate) fn over_klice(&mut self, p: &Projekt) {
+        self.vyber.retain(|i| p.klice.contains_key(i));
+        self.kotva = self.kotva.filter(|i| p.klice.contains_key(i));
+    }
     pub fn vyber(&self) -> &BTreeSet<usize> {
         &self.vyber
     }
@@ -262,32 +267,24 @@ fn nabidka_snimku(
         }
     }
     if !p.klice.contains_key(&i)
-        && polozka(ui, jadro::t!("Označit jako vzorovou", "Mark as reference"))
+        && polozka(ui, jadro::t!("Označit jako záchytnou", "Mark as keyframe"))
     {
         akce = Some(AkceSnimku::Vzor(i));
         ui.close();
     }
     if p.klice.contains_key(&i)
-        && polozka(
-            ui,
-            jadro::t!("Zrušit vzorovou fotku", "Remove reference photo"),
-        )
+        && polozka(ui, jadro::t!("Zrušit záchytnou fotku", "Remove keyframe"))
     {
         akce = Some(AkceSnimku::ZrusitVzor(i));
         ui.close();
     }
     if vyber.iter().any(|j| !p.klice.contains_key(j))
-        && polozka(ui, jadro::t!("Označit jako vzorové", "Mark as references"))
+        && polozka(ui, jadro::t!("Označit jako záchytné", "Mark as keyframes"))
     {
         akce = Some(AkceSnimku::VzoryVyberu);
         ui.close();
     }
-    if n > 1
-        && polozka(
-            ui,
-            jadro::t!("Vybrat vzorové fotky…", "Select reference photos…"),
-        )
-    {
+    if n > 1 && polozka(ui, jadro::t!("Vybrat záchytné fotky…", "Select keyframes…")) {
         akce = Some(AkceSnimku::VybratVzory);
         ui.close();
     }
@@ -331,14 +328,10 @@ impl Aplikace {
             }
             AkceSnimku::Vzor(i) => self.oznac_vzorove(&[i]),
             AkceSnimku::VzoryVyberu => self.oznac_vzorove(&self.oznacene()),
-            AkceSnimku::VybratVzory => {
-                self.dialog = Some(crate::dialogy::Dialog::Pruvodce {
-                    pocet: self.n().min(5),
-                });
-            }
+            AkceSnimku::VybratVzory => self.nastav_krok(crate::aplikace::Krok::Zachytne),
             AkceSnimku::Zrusit => self.osa.zrus_vyber(),
             AkceSnimku::ZrusitVzor(i) => self.uprav(|p| {
-                p.klice.remove(&i);
+                p.odeber_zachytnou(i);
             }),
         }
     }
@@ -354,6 +347,62 @@ impl Aplikace {
         }
     }
 
+    pub(crate) fn pas_zachytnych(&mut self, ui: &mut Ui) {
+        self.osa.plocha = None;
+        self.osa.radek_klicu = None;
+        let klice: Vec<_> = self.projekt().unwrap().klice.keys().copied().collect();
+        let m = self.osa.klavesy_stisku(ui);
+        let mut nahrano = 0;
+        ui.add_space(8.);
+        egui::ScrollArea::horizontal().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.add_space(6.);
+                for (j, &i) in klice.iter().enumerate() {
+                    let (r, o) = ui.allocate_exact_size(vec2(124., 98.), Sense::click());
+                    let nazev = format!("{}. {}", j + 1, self.nazev_fotky(i));
+                    let aktivni = i == self.pohled.snimek;
+                    let vybrana = aktivni || self.osa.vyber.contains(&i);
+                    if aktivni && self.osa.posledni != Some(i) {
+                        o.scroll_to_me(None);
+                        self.osa.posledni = Some(i);
+                    }
+                    let p = ui.painter();
+                    p.rect_filled(r, 5., PRVEK);
+                    if let Some((id, v)) = self.zmensenina(i, &mut nahrano) {
+                        let c = Rect::from_center_size(
+                            r.center_top() + vec2(0., 38.),
+                            v * (118. / v.x).min(70. / v.y),
+                        );
+                        p.image(
+                            id,
+                            c,
+                            Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+                            Color32::WHITE,
+                        );
+                    }
+                    text_do(
+                        p,
+                        r.left_bottom() + vec2(6., -13.),
+                        Align2::LEFT_CENTER,
+                        &nazev,
+                        zaklad(),
+                        TEXT,
+                        112.,
+                    );
+                    if vybrana {
+                        p.rect_stroke(r, 5., Stroke::new(2., MODRA), egui::StrokeKind::Inside);
+                    }
+                    o.widget_info(|| WidgetInfo::selected(Role::Button, true, vybrana, &nazev));
+                    if o.clicked() {
+                        let cil = self.osa.klepni(i, self.pohled.snimek, m);
+                        self.osa.vyber.retain(|k| klice.contains(k));
+                        self.jdi(cil);
+                    }
+                    o.on_hover_text(nazev);
+                }
+            });
+        });
+    }
     pub fn casova_osa(&mut self, ui: &mut Ui) {
         let mut akce = None;
         let r = ui.max_rect();
@@ -915,10 +964,7 @@ impl Aplikace {
         let (pred, za) = (self.sousedni_klic(false), self.sousedni_klic(true));
         if IkonaTl::nova(
             Ikona::KlicPredchozi,
-            jadro::t!(
-                "Předchozí vzorová fotka (↑)",
-                "Previous reference photo (↑)"
-            ),
+            jadro::t!("Předchozí záchytná fotka (↑)", "Previous keyframe (↑)"),
         )
         .velikost(24.)
         .povoleno(pred.is_some())
@@ -931,14 +977,14 @@ impl Aplikace {
         let (ikona, popis) = if je {
             (
                 Ikona::KlicMinus,
-                jadro::t!("Zrušit vzorovou fotku (K)", "Remove reference photo (K)"),
+                jadro::t!("Zrušit záchytnou fotku (K)", "Remove keyframe (K)"),
             )
         } else {
             (
                 Ikona::KlicPlus,
                 jadro::t!(
-                    "Udělat z této fotky vzorovou (K)",
-                    "Make this a reference photo (K)"
+                    "Udělat z této fotky záchytnou (K)",
+                    "Make this a keyframe (K)"
                 ),
             )
         };
@@ -951,7 +997,7 @@ impl Aplikace {
         }
         if IkonaTl::nova(
             Ikona::KlicDalsi,
-            jadro::t!("Další vzorová fotka (↓)", "Next reference photo (↓)"),
+            jadro::t!("Další záchytná fotka (↓)", "Next keyframe (↓)"),
         )
         .velikost(24.)
         .povoleno(za.is_some())
@@ -1031,8 +1077,8 @@ impl Aplikace {
                     true,
                     vybrany,
                     jadro::tf!(
-                        "Vzorová fotka {}, snímek {}",
-                        "Reference photo {}, frame {}",
+                        "Záchytná fotka {}, snímek {}",
+                        "Keyframe {}, frame {}",
                         poradi + 1,
                         k + 1
                     ),
@@ -1044,10 +1090,7 @@ impl Aplikace {
                 for (s, a) in [
                     (jadro::t!("Kopírovat úpravy", "Copy edits"), 0),
                     (jadro::t!("Vložit úpravy", "Paste edits"), 1),
-                    (
-                        jadro::t!("Zrušit vzorovou fotku", "Remove reference photo"),
-                        2,
-                    ),
+                    (jadro::t!("Zrušit záchytnou fotku", "Remove keyframe"), 2),
                 ] {
                     if polozka(ui, s) {
                         akce = Some((k, a));
@@ -1057,8 +1100,8 @@ impl Aplikace {
             });
             o.on_hover_cursor(CursorIcon::ResizeHorizontal)
                 .on_hover_text(jadro::tf!(
-                    "Vzorová fotka {} na snímku {}. Tažením ji přesunete.",
-                    "Reference photo {} on frame {}. Drag to move it.",
+                    "Záchytná fotka {} na snímku {}. Tažením ji přesunete.",
+                    "Keyframe {} on frame {}. Drag to move it.",
                     poradi + 1,
                     k + 1
                 ));
@@ -1079,11 +1122,7 @@ impl Aplikace {
                     self.osa.tah = Some((od, cil, pred.clone()));
                     self.pohled.snimek = cil;
                     self.uprav(|p| {
-                        let mut k = pred;
-                        if let Some(u) = k.remove(&od) {
-                            k.insert(cil, u);
-                        }
-                        p.klice = k;
+                        p.presun_zachytnou(ted, cil);
                     });
                 }
             }
@@ -1348,7 +1387,7 @@ impl Aplikace {
                         barva = VAROVANI;
                     }
                     if p.klice.contains_key(&i) {
-                        stav.push(jadro::t!("Vzorová fotka", "Reference photo").into());
+                        stav.push(jadro::t!("Záchytná fotka", "Keyframe").into());
                     }
                     if !vytvoreny && s.je_hdr() {
                         stav.push(format!("HDR {}", s.fotky.len()));

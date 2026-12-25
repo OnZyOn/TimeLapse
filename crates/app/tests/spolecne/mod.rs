@@ -80,6 +80,7 @@ pub fn s_projektem(slozka: &Path, velikost: Vec2, k: f32, n: usize) -> H {
     let mut h = aplikace(slozka, velikost, k);
     let p = projekt(slozka, n);
     h.state_mut().otevri_projekt(p, None, Bok::default());
+    h.state_mut().nastav_krok(Krok::Upravy);
     cekej(&mut h);
     h
 }
@@ -316,7 +317,7 @@ pub fn obrazovky() {
             h.state_mut().prepni_orez();
             h.run_steps(3);
             uloz(&mut h, &format!("orez-{s}"));
-            h.state_mut().pohled.orez = None;
+
             for (krok, n) in [(Krok::Import, "krok-import"), (Krok::Hdr, "krok-hdr")] {
                 h.state_mut().nastav_krok(krok);
                 h.run_steps(3);
@@ -361,6 +362,7 @@ pub fn obrazovky() {
         h.state_mut().uprav(|p| p.korekce.clear());
         cekej(&mut h);
         uloz(&mut h, &format!("export-chybi-blikani-{s}"));
+        h.state_mut().nastav_krok(Krok::Upravy);
         h.state_mut().pohled.asistent = true;
         h.state_mut().asist.claude = Some(asistent::Stav::Prihlasen("ucet@example.com".into()));
         h.run_steps(3);
@@ -371,7 +373,7 @@ pub fn obrazovky() {
     }
 }
 
-/// Úpravy, masky, vzorové fotky, lokální AI a velké rozlišení.
+/// Úpravy, masky, záchytné fotky, lokální AI a velké rozlišení.
 fn nove_casti() {
     let d = tempfile::tempdir().unwrap();
     let mut h = s_projektem(d.path(), vec2(1512., 1500.), 1., 60);
@@ -385,7 +387,11 @@ fn nove_casti() {
     });
     h.state_mut().jdi(24);
     cekej(&mut h);
-    uloz(&mut h, "karta-vzorove");
+    h.state_mut().nastav_krok(Krok::Zachytne);
+    cekej(&mut h);
+    uloz(&mut h, "zachytne");
+    h.state_mut().nastav_krok(Krok::Upravy);
+    cekej(&mut h);
     klepni(&mut h, t!("Světlo", "Light"));
     klepni(&mut h, t!("Barva", "Color"));
     klepni(&mut h, t!("Barevné tónování", "Color grading"));
@@ -416,7 +422,7 @@ fn nove_casti() {
     cekej(&mut h);
     uloz(&mut h, "skvrny");
     klepni(&mut h, t!("Skvrny na snímači", "Sensor dust"));
-    klepni(&mut h, t!("Stabilizace", "Stabilization"));
+    h.state_mut().nastav_krok(Krok::Vyrovnani);
     cekej(&mut h);
     uloz(&mut h, "dron-pred");
     h.state_mut().uprav(|p| {
@@ -463,6 +469,7 @@ fn nove_casti() {
     h.state_mut().nastav_krok(Krok::Export);
     cekej(&mut h);
     uloz(&mut h, "export-16k");
+    h.state_mut().nastav_krok(Krok::Upravy);
     h.state_mut().pohled.asistent = true;
     h.state_mut().nastaveni.sluzba = asistent::Sluzba::Lokalni;
     h.run_steps(3);

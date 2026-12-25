@@ -18,7 +18,7 @@ impl Aplikace {
             ui,
             "Dron",
             t!("Stabilizace", "Stabilization"),
-            false,
+            true,
             (aktivni, upraveno),
             |ui| {
                 ui.spacing_mut().item_spacing.y = 8.;

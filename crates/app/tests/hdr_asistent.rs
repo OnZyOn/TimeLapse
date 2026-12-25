@@ -132,6 +132,7 @@ fn navrh_pro_oznacene_fotky_zachova_ostatni_klice_a_nabidne_deflicker() {
         expozice: -0.5,
         ..Default::default()
     };
+    p.klice.insert(2, Default::default());
     p.klice.insert(4, stary.clone());
     let mut h = aplikace(d.path(), p, Bok::default());
     let a = h.state_mut();
@@ -173,6 +174,7 @@ fn prepinac_nabizi_tri_sluzby_v_obou_jazycich() {
     let d = tempfile::tempdir().unwrap();
     let mut h = aplikace(d.path(), projekt(d.path(), 1, 1), Bok::default());
     h.set_size(Vec2::new(1200., 945.));
+    h.state_mut().nastav_krok(timelapse::aplikace::Krok::Upravy);
     h.state_mut().pohled.asistent = true;
     let puvodni = jazyk();
     for (jazyk, sluzba, lokalni) in [
@@ -198,6 +200,7 @@ fn preskupeni_zustane_na_stejnem_miste() {
     let d = tempfile::tempdir().unwrap();
     let mut h = aplikace(d.path(), projekt(d.path(), 90, 1), Bok::default());
     let a = h.state_mut();
+    a.nastav_krok(timelapse::aplikace::Krok::Hdr);
     a.pohled.snimek = 87;
     assert!(a.preskup(3));
     assert_eq!((a.n(), a.pohled.snimek), (30, 29));
@@ -218,6 +221,7 @@ fn zpet_po_hdr_vrati_misto_osu_i_platnost_blikani() {
     };
     let mut h = aplikace(d.path(), p, bok);
     let a = h.state_mut();
+    a.nastav_krok(timelapse::aplikace::Krok::Hdr);
     a.pohled.snimek = 87;
     assert_eq!(a.deflicker_plati(), Some(true));
     assert!(a.preskup(3));

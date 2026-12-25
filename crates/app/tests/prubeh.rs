@@ -119,16 +119,18 @@ fn tlacitko_dal_vede_z_uprav_pres_blikani_k_exportu() {
     let d = tempfile::tempdir().unwrap();
     let mut h = s_projektem(d.path(), VELKE, 1., 6);
     assert_eq!(h.state().pohled.krok, Krok::Upravy);
-    klepni(&mut h, "Dál: odstranit blikání");
+    klepni(&mut h, "Dál: Rozpočítání");
+    klepni(&mut h, "Dál: Blikání");
     assert_eq!(h.state().pohled.krok, Krok::Deflicker);
-    assert!(h.query_by_label("Dál: export").is_none());
+    assert!(h.query_by_label("Dál: Export").is_none());
     klepni(&mut h, "Odstranit blikání");
     dokud(&mut h, "odstranění blikání", |h| {
         h.state().deflicker_plati() == Some(true)
     });
     cekej(&mut h);
     h.get_by_label("Spočítat znovu");
-    klepni(&mut h, "Dál: export");
+    klepni(&mut h, "Dál: Vyrovnání");
+    klepni(&mut h, "Dál: Export");
     assert_eq!(h.state().pohled.krok, Krok::Export);
     assert!(h.query_by_label("Odstranit blikání a exportovat").is_none());
 }
@@ -143,7 +145,7 @@ fn krok_hdr_je_videt_jen_se_seriemi_a_jde_otevrit_z_fotek() {
     h.run_steps(3);
     klepni(&mut h, "Složit série…");
     assert_eq!(h.state().pohled.krok, Krok::Hdr);
-    h.get_by_label_contains("Krok HDR");
+    assert!(h.query_by_label_contains("Krok HDR").is_none());
     h.state_mut().nastav_krok(Krok::Upravy);
     h.run_steps(3);
     assert!(h.query_by_label_contains("Krok HDR").is_none());
@@ -158,11 +160,14 @@ fn krok_hdr_je_videt_jen_se_seriemi_a_jde_otevrit_z_fotek() {
 }
 
 #[test]
-fn stabilizace_je_sbalena_nad_svetlem() {
+fn stabilizace_je_rozbalena_ve_vyrovnani() {
     let _c = cip();
     let d = tempfile::tempdir().unwrap();
-    let h = s_projektem(d.path(), VELKE, 1., 6);
-    let stabilizace = h.get_by_label("Stabilizace").rect();
-    assert!(stabilizace.bottom() <= h.get_by_label("Světlo").rect().top());
-    assert!(h.query_by_label("Vyrovnat roztřesený záběr").is_none());
+    let mut h = s_projektem(d.path(), VELKE, 1., 6);
+    h.get_by_label("Světlo");
+    assert!(h.query_by_label("Stabilizace").is_none());
+    h.state_mut().nastav_krok(Krok::Vyrovnani);
+    h.run_steps(3);
+    h.get_by_label("Stabilizace");
+    h.get_by_label("Vyrovnat roztřesený záběr");
 }

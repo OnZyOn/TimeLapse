@@ -21,7 +21,7 @@ fn rozbalene_casti_panelu() {
     let _c = cip();
     let d = tempfile::tempdir().unwrap();
     let mut h = s_projektem(d.path(), vec2(1100., 1800.), 2., 60);
-    for s in ["Křivka", "Jednotlivé barvy", "Detail", "Geometrie"] {
+    for s in ["Křivka", "Jednotlivé barvy", "Detail"] {
         klepni(&mut h, s);
     }
     uloz(&mut h, "upravy-rozbalene");
@@ -88,13 +88,13 @@ fn sloupce_v_panelech_jsou_zarovnane() {
 }
 
 #[test]
-fn prvni_uprava_vytvori_klic_a_tah_je_jeden_krok_zpet() {
+fn prvni_uprava_zachova_klic_a_tah_je_jeden_krok_zpet() {
     let _c = cip();
     let d = tempfile::tempdir().unwrap();
     let mut h = s_projektem(d.path(), VELKE, 1., 40);
     h.state_mut().jdi(12);
     h.run_steps(2);
-    assert!(p(&h).klice.is_empty());
+    assert_eq!(p(&h).klice.len(), 1);
     let r = h.get_by_label("Expozice").rect();
     tahni(&mut h, r.center(), r.center() + vec2(30., 0.));
     assert_eq!(
@@ -104,17 +104,20 @@ fn prvni_uprava_vytvori_klic_a_tah_je_jeden_krok_zpet() {
     );
     assert!(p(&h).upravy(12).expozice > 0.3);
     klavesa(&mut h, Modifiers::COMMAND, Key::Z);
-    assert!(p(&h).klice.is_empty(), "celý tah je jeden krok");
+    assert_eq!(p(&h).klice[&0], Upravy::default(), "celý tah je jeden krok");
     klavesa(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
     assert_eq!(p(&h).klice.len(), 1);
-    // S druhým klíčem už úprava mezi klíči vytvoří nový.
+    h.state_mut().nastav_krok(Krok::Zachytne);
+    h.state_mut().jdi(12);
     klavesa(&mut h, Modifiers::NONE, Key::K);
     assert_eq!(p(&h).klice.len(), 2);
     h.state_mut().jdi(25);
+    h.state_mut().nastav_krok(Krok::Upravy);
+    assert_eq!(h.state().pohled.snimek, 12);
     h.run_steps(2);
     let r = h.get_by_label("Expozice").rect();
     tahni(&mut h, r.center(), r.center() - vec2(30., 0.));
-    assert_eq!(p(&h).klice.keys().copied().collect::<Vec<_>>(), [0, 12, 25]);
+    assert_eq!(p(&h).klice.keys().copied().collect::<Vec<_>>(), [0, 12]);
 }
 
 #[test]
@@ -122,6 +125,7 @@ fn klic_jde_pretahnout_a_osa_hleda() {
     let _c = cip();
     let d = tempfile::tempdir().unwrap();
     let mut h = s_projektem(d.path(), VELKE, 1., 40);
+    h.state_mut().nastav_krok(Krok::Zachytne);
     h.state_mut().uprav(|p| {
         p.klice.insert(0, Upravy::default());
         p.klice.insert(
@@ -300,6 +304,7 @@ fn dlouha_sekvence_drzi_v_pameti_jen_viditelne_nahledy() {
     let vzor = q.snimky[0].clone();
     q.snimky = vec![vzor; 5000];
     h.state_mut().otevri_projekt(q, None, Bok::default());
+    h.state_mut().nastav_krok(Krok::Zachytne);
     h.run_steps(4);
     let t = std::time::Instant::now();
     for k in 0..40 {
@@ -546,17 +551,25 @@ fn zkratky_na_ceske_klavesnici() {
     // Klávesa 1 píše na české klávesnici plus, ostatní číslice písmena s háčky.
     ceska_klavesa(&mut h, cmd, Key::Plus, Key::Num1);
     assert_eq!(h.state().pohled.krok, Krok::VSE[0]);
-    for (i, k) in [Key::Num2, Key::Num3, Key::Num4, Key::Num5]
-        .into_iter()
-        .enumerate()
+    for (i, k) in [
+        Key::Num2,
+        Key::Num3,
+        Key::Num4,
+        Key::Num5,
+        Key::Num6,
+        Key::Num7,
+        Key::Num8,
+    ]
+    .into_iter()
+    .enumerate()
     {
         ceska_klavesa(&mut h, cmd, k, k);
-        assert_eq!(h.state().pohled.krok, Krok::VSE[i + 1]);
+        assert_eq!(h.state().pohled.krok, h.state().viditelne_kroky()[i + 1]);
     }
     // Samotné plus ani ⇧⌘ krok nemění.
     ceska_klavesa(&mut h, Modifiers::NONE, Key::Plus, Key::Num1);
     ceska_klavesa(&mut h, cmd.plus(Modifiers::SHIFT), Key::Num1, Key::Num1);
-    assert_eq!(h.state().pohled.krok, Krok::VSE[4]);
+    assert_eq!(h.state().pohled.krok, Krok::Export);
 
     // Kopírování a vložení úprav na jiný snímek.
     ceska_klavesa(&mut h, cmd, Key::Num3, Key::Num3);

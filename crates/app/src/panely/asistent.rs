@@ -12,7 +12,7 @@ use eframe::egui::{self, Response, Stroke, Ui, WidgetInfo, accesskit::Role};
 use jadro::*;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+
 use std::sync::{
     Arc,
     atomic::{AtomicU32, Ordering::Relaxed},
@@ -29,13 +29,6 @@ struct KontextDotazu {
     skupiny: Vec<Vec<std::path::PathBuf>>,
     oznacene: Vec<usize>,
     sluzba: Sluzba,
-}
-
-#[derive(PartialEq)]
-struct RozsahAsistenta {
-    projekt: PathBuf,
-    vyber: Vec<usize>,
-    oznaceny: bool,
 }
 
 struct CekajiciDotaz {
@@ -55,21 +48,12 @@ pub struct Asist {
     prihlaseni: Option<(Sluzba, Prace<Result<(), String>>)>,
     dotaz: Option<CekajiciDotaz>,
     lokalni_prace: Option<PraceLokalni>,
-    cela_sekvence: bool,
-    rozsah: Option<RozsahAsistenta>,
     upravy_pred_dotazem: BTreeMap<usize, Upravy>,
     pub navrh: Option<Navrh>,
     pub ukaz_navrh: bool,
     pub chyba: Option<String>,
 }
 impl Asist {
-    fn obnov_rozsah(&mut self, rozsah: Option<RozsahAsistenta>) {
-        if self.rozsah != rozsah {
-            self.rozsah = rozsah;
-            self.cela_sekvence = false;
-        }
-    }
-
     pub fn bezi(&self) -> bool {
         self.dotaz.is_some()
     }
@@ -140,10 +124,7 @@ fn napady(oznacene: bool) -> [&'static str; 4] {
         ];
     }
     [
-        jadro::t!(
-            "Teplý západ slunce bez blikání",
-            "Warm sunset with no flicker"
-        ),
+        jadro::t!("Teplý západ slunce", "Warm sunset"),
         jadro::t!(
             "Víc detailů ve stínech, přirozené barvy",
             "Bring out shadow detail and keep colors natural"
@@ -152,10 +133,7 @@ fn napady(oznacene: bool) -> [&'static str; 4] {
             "Studená noční obloha, jasné hvězdy",
             "Cool night sky with bright stars"
         ),
-        jadro::t!(
-            "Připrav vše pro 4K video na web",
-            "Set up a 4K video for the web"
-        ),
+        jadro::t!("Přirozené denní světlo", "Natural daylight"),
     ]
 }
 
@@ -209,7 +187,9 @@ impl Aplikace {
             k.projekt == o.rozpracovana
                 && k.sluzba == self.nastaveni.sluzba
                 && snimky.len() == k.skupiny.len()
-                && k.oznacene.iter().all(|&i| i < snimky.len())
+                && k.oznacene
+                    .iter()
+                    .all(|&i| i < snimky.len() && o.p.klice.contains_key(&i))
                 && snimky
                     .iter()
                     .zip(&k.skupiny)
@@ -218,7 +198,6 @@ impl Aplikace {
     }
 
     pub(crate) fn zrus_dotaz(&mut self) {
-        self.asist.cela_sekvence = false;
         if self.asist.dotaz.take().is_some() {
             self.hlaska(jadro::t!(
                 "Dotaz byl zrušen kvůli změně projektu nebo služby.",
@@ -238,12 +217,6 @@ impl Aplikace {
     }
 
     pub fn asistent_logika(&mut self) {
-        let rozsah = self.otevreny.as_ref().map(|o| RozsahAsistenta {
-            projekt: o.rozpracovana.clone(),
-            vyber: self.vzorove_pro_ai(),
-            oznaceny: !self.oznacene().is_empty(),
-        });
-        self.asist.obnov_rozsah(rozsah);
         if let Some(v) = self.asist.kontrola.as_ref().and_then(Prace::hotovo) {
             self.asist.kontrola = None;
             if let Some([a, b, l]) = v {
@@ -311,7 +284,7 @@ impl Aplikace {
         match n.over(self.n()) {
             Ok(n) => {
                 self.asist.navrh = Some(n);
-                self.asist.ukaz_navrh = true;
+                self.asist.ukaz_navrh = self.pohled.krok == crate::aplikace::Krok::Upravy;
                 self.asist.chyba = None;
                 self.pohled.pred = false;
             }
@@ -323,7 +296,17 @@ impl Aplikace {
             return;
         };
         self.asist.upravy_pred_dotazem.clear();
-        self.uprav(|p| n.pouzij(p));
+        if n.jen_klice {
+            self.uprav(|p| {
+                for (&i, u) in n.klice.iter().flatten() {
+                    if let Some(cil) = p.klice.get_mut(&i) {
+                        cil.clone_from(u);
+                    }
+                }
+            });
+        } else {
+            self.uprav(|p| n.pouzij(p));
+        }
         self.hlaska(jadro::t!(
             "Návrh je použitý. Jedním krokem Zpět ho vrátíte.",
             "Suggestion applied. A single Undo reverts it."
@@ -349,11 +332,7 @@ impl Aplikace {
             return;
         };
         let Some(p) = self.projekt() else { return };
-        let upravy = if oznacene.is_empty() {
-            (0..p.snimky.len()).map(|i| (i, p.upravy(i))).collect()
-        } else {
-            oznacene.iter().map(|&i| (i, p.upravy(i))).collect()
-        };
+        let upravy = oznacene.iter().map(|&i| (i, p.upravy(i))).collect();
         let klice: Vec<_> = p.klice.keys().copied().collect();
         let oznacene = vzorek_oznacenych(&oznacene, &klice, self.nastaveni.sluzba);
         self.asist.chyba = None;
@@ -390,7 +369,9 @@ impl Aplikace {
                         prehled,
                         nahledy,
                         oznacene,
-                    },
+                    }
+                    .jen_zachytne()
+                    .map_err(|e| e.to_string())?,
                     stop,
                 )
                 .map_err(|e| e.to_string())
@@ -553,7 +534,7 @@ impl Aplikace {
         }
     }
 
-    pub(super) fn panel_asistent(&mut self, ui: &mut Ui) {
+    pub(crate) fn vyber_sluzby(&mut self,ui:&mut Ui){
         let w = ui.available_width();
         let mut sluzba = self.nastaveni.sluzba;
         if prepinac_s_id(
@@ -579,7 +560,6 @@ impl Aplikace {
                     self.nastaveni.uloz(&self.prostredi);
                 }
                 Err(e) => {
-                    sluzba = self.nastaveni.sluzba;
                     self.chyba(jadro::tf!(
                         "Souhlas se nepodařilo uložit: {e}",
                         "Couldn’t save consent: {e}"
@@ -588,7 +568,11 @@ impl Aplikace {
             }
         }
         ui.add_space(10.);
-        self.ucet(ui, sluzba);
+        }
+pub(super) fn panel_asistent(&mut self,ui:&mut Ui){
+ let w=ui.available_width();self.vyber_sluzby(ui);
+ let sluzba=self.nastaveni.sluzba;
+ self.ucet(ui,sluzba);
         if let Some(n) = self.asist.navrh.clone() {
             delitko(ui);
             self.karta_navrhu(ui, &n);
@@ -631,96 +615,47 @@ impl Aplikace {
             ui,
             jadro::t!("Co má asistent připravit", "What should the assistant do?"),
         );
-        let vyber = self.vzorove_pro_ai();
-        let volba_rozsahu = !vyber.is_empty();
-        if volba_rozsahu {
-            let oznacene = if self.oznacene().is_empty() {
-                jadro::t!("Tato fotka", "This photo").to_owned()
-            } else {
-                jadro::tf!("Označené ({})", "Selected ({})", vyber.len())
-            };
-            let bezi = self.asist.bezi();
-            ui.add_enabled_ui(!bezi, |ui| {
-                prepinac_s_id(
-                    ui,
-                    "cela_sekvence",
-                    jadro::t!("Rozsah úprav", "Edit scope"),
-                    &mut self.asist.cela_sekvence,
-                    &[
-                        (false, &oznacene),
-                        (true, jadro::t!("Celá sekvence", "Entire sequence")),
-                    ],
-                    w,
-                );
-            });
-        }
-        let oznacene = if let Some(d) = &self.asist.dotaz {
-            d.kontext.oznacene.clone()
-        } else if self.asist.cela_sekvence {
-            vec![]
-        } else {
-            vyber
-        };
+        let oznacene = self
+            .asist
+            .dotaz
+            .as_ref()
+            .map_or_else(|| self.vzorove_pro_ai(), |d| d.kontext.oznacene.clone());
         let celkem = oznacene.len();
-        let klice: Vec<_> = self
-            .projekt()
-            .map_or(vec![], |p| p.klice.keys().copied().collect());
-        let upravi = vzorek_oznacenych(&oznacene, &klice, sluzba).len();
-        if upravi < celkem {
-            odstavec(
-                ui,
+        odstavec(
+            ui,
+            if celkem > 50 {
                 jadro::tf!(
-                    "AI upraví {upravi} z {celkem} označených fotek, zbytek se dopočítá.",
-                    "AI will edit {upravi} of {celkem} selected photos; the rest will be calculated."
-                ),
-            );
-        } else if celkem == 1 && self.oznacene().is_empty() {
-            odstavec(
-                ui,
-                jadro::t!(
-                    "AI upraví tuto vzorovou fotku, zbytek se dopočítá.",
-                    "AI will edit this reference photo; the rest will be calculated."
-                ),
-            );
-        } else if celkem > 0 {
-            odstavec(
-                ui,
+                    "Asistent upraví 50 z {celkem} záchytných fotek.",
+                    "The assistant will edit 50 of {celkem} keyframes."
+                )
+            } else if self.osa.vyber().is_empty() {
                 jadro::tf!(
-                    "AI upraví {}, zbytek se dopočítá.",
-                    "AI will edit {}; the rest will be calculated.",
-                    pocet(
-                        celkem,
-                        ["označenou fotku", "označené fotky", "označených fotek"],
-                        ["selected photo", "selected photos"]
-                    )
-                ),
-            );
-        }
-        if volba_rozsahu {
-            ui.add_space(8.);
-        }
+                    "Asistent upraví všechny záchytné fotky ({celkem}).",
+                    "The assistant will edit all keyframes ({celkem})."
+                )
+            } else {
+                jadro::tf!(
+                    "Asistent upraví jen označené záchytné fotky ({celkem}).",
+                    "The assistant will edit only selected keyframes ({celkem})."
+                )
+            },
+        );
+        ui.add_space(8.);
         let mut zadani = std::mem::take(&mut self.asist.zadani);
         pole_s_id(
             ui,
             "Zadání pro asistenta",
             jadro::t!("Zadání pro asistenta", "Assistant request"),
             &mut zadani,
-            if oznacene.is_empty() {
-                jadro::t!(
-                    "Popište výsledek vlastními slovy, třeba teplý západ bez blikání, 4K.",
-                    "Describe what you want, for example a warm sunset with no flicker in 4K."
-                )
-            } else {
-                jadro::t!(
-                    "Popište, jak mají označené fotky vypadat.",
-                    "Describe how the selected photos should look."
-                )
-            },
+            jadro::t!(
+                "Popište, jak mají záchytné fotky vypadat.",
+                "Describe how the keyframes should look."
+            ),
             4,
         );
         ui.add_space(8.);
         if zadani.trim().is_empty() {
-            for s in napady(!oznacene.is_empty()) {
+            for s in napady(!self.osa.vyber().is_empty()) {
                 if napad(ui, s) {
                     zadani = s.into();
                 }
@@ -891,8 +826,8 @@ impl Aplikace {
             odstavec(
                 ui,
                 jadro::t!(
-                    "Ostatní vzorové fotky zůstanou beze změny.",
-                    "Other reference photos stay as they are."
+                    "Ostatní záchytné fotky zůstanou beze změny.",
+                    "Other keyframes stay as they are."
                 ),
             );
         }
@@ -930,8 +865,8 @@ impl Aplikace {
                         .into()
                     } else {
                         jadro::tf!(
-                            "Asistent doporučuje sloučit vždy {} do jednoho snímku. Vzorové fotky se přepočítají na nový počet snímků.",
-                            "The assistant recommends merging each set of {} into one frame. Reference photos will adjust to the new frame count.",
+                            "Asistent doporučuje sloučit vždy {} do jednoho snímku. Záchytné fotky se přepočítají na nový počet snímků.",
+                            "The assistant recommends merging each set of {} into one frame. Keyframes will adjust to the new frame count.",
                             pocet(
                                 d as usize,
                                 ["expozici", "expozice", "expozic"],
@@ -988,7 +923,7 @@ impl Aplikace {
                     navrh = None;
                 } else {
                     prepocitej_navrh_hdr(q, stare, self.n());
-                    self.asist.ukaz_navrh = true;
+                    self.asist.ukaz_navrh = self.pohled.krok == crate::aplikace::Krok::Upravy;
                 }
             }
             self.asist.navrh = navrh;
@@ -1124,7 +1059,7 @@ pub fn popis_zmen(p: &Projekt, n: &Navrh) -> Zmeny {
                 .collect();
             let dal = if q.klice.len() > 6 { "…" } else { "" };
             v.push((
-                jadro::t!("Vzorové fotky na snímcích", "Reference photos on frames").into(),
+                jadro::t!("Záchytné fotky na snímcích", "Keyframes on frames").into(),
                 format!("{}{dal}", k.join(", ")),
             ));
         }
@@ -1236,7 +1171,7 @@ pub fn popis_zmen(p: &Projekt, n: &Navrh) -> Zmeny {
         if n.jen_klice {
             if v.is_empty() && !p.klice.contains_key(&prvni) {
                 v.push((
-                    jadro::t!("Vzorová fotka", "Reference photo").into(),
+                    jadro::t!("Záchytná fotka", "Keyframe").into(),
                     jadro::t!("přidán", "added").into(),
                 ));
             }
@@ -1250,7 +1185,7 @@ pub fn popis_zmen(p: &Projekt, n: &Navrh) -> Zmeny {
         }
         if v.is_empty() {
             v.push((
-                jadro::t!("Vzorové fotky", "Reference photos").into(),
+                jadro::t!("Záchytné fotky", "Keyframes").into(),
                 jadro::t!("úpravy se vynulují", "edits will reset").into(),
             ));
         }
@@ -1494,29 +1429,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rozsah_se_vrati_k_vyberu_pri_zmene() {
-        let rozsah = |projekt: &str, vyber, oznaceny| {
-            Some(RozsahAsistenta {
-                projekt: projekt.into(),
-                vyber,
-                oznaceny,
-            })
-        };
-        let mut asist = Asist::default();
-        asist.obnov_rozsah(rozsah("prvni", vec![1, 2, 3], true));
-        asist.cela_sekvence = true;
-        asist.obnov_rozsah(rozsah("prvni", vec![1, 2, 3], true));
-        assert!(asist.cela_sekvence);
-        asist.obnov_rozsah(rozsah("prvni", vec![1], true));
-        assert!(!asist.cela_sekvence);
-        asist.cela_sekvence = true;
-        asist.obnov_rozsah(rozsah("prvni", vec![1], false));
-        assert!(!asist.cela_sekvence);
-        asist.cela_sekvence = true;
-        asist.obnov_rozsah(rozsah("druhy", vec![1], false));
-        assert!(!asist.cela_sekvence);
+    fn zmena_vyberu_omezi_dotaz_na_existujici_klice() {
+        let mut p = Projekt::novy("test", vec![]);
+        p.klice.insert(1, Upravy::default());
+        p.klice.insert(4, Upravy::default());
+        assert_eq!(super::super::zachytne::cile(&p, &[1, 2].into()), [1]);
+        assert_eq!(super::super::zachytne::cile(&p, &[4].into()), [4]);
+        assert_eq!(
+            super::super::zachytne::cile(&p, &Default::default()),
+            [1, 4]
+        );
     }
-
     #[test]
     fn velky_vyber_se_rovnomerne_zmensi() {
         let oznacene: Vec<_> = (0..1600).step_by(2).collect();

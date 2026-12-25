@@ -32,41 +32,123 @@ fn po(p: &Projekt, k: &mut Krivky) {
         .map(|(i, x)| x + p.korekce(i).ev())
         .collect()
 }
-impl Verze {
-    pub(super) fn prepocitej_po(&self) {
-        let a = zam(&self.data.ram).krivky.clone();
-        let mut k = (*a).clone();
-        po(&self.p, &mut k);
-        let mut r = zam(&self.data.ram);
-        if Arc::ptr_eq(&a, &r.krivky) {
-            r.krivky = Arc::new(k)
+#[derive(Default)]
+pub(super) struct Nebe {
+    vysledek: std::sync::OnceLock<Option<Arc<MaskaNebe>>>,
+    hleda: Mutex<()>,
+}
+
+impl Nebe {
+    pub(super) fn stav(&self) -> StavNebe {
+        match self.vysledek.get() {
+            None => StavNebe::HledaSe,
+            Some(Some(maska)) => StavNebe::Nalezena(maska.clone()),
+            Some(None) => StavNebe::Nenalezena,
         }
     }
+
+    fn najdi(
+        &self,
+        over: impl Fn() -> Vysledek<()>,
+        vzorky: impl FnOnce() -> Vysledek<Vec<Obraz>>,
+    ) -> Vysledek<Option<Arc<MaskaNebe>>> {
+        let _hleda = loop {
+            over()?;
+            if let Some(vysledek) = self.vysledek.get() {
+                return Ok(vysledek.clone());
+            }
+            if let Ok(zamek) = self.hleda.try_lock() {
+                break zamek;
+            }
+            thread::sleep(Duration::from_millis(8));
+        };
+        if let Some(vysledek) = self.vysledek.get() {
+            return Ok(vysledek.clone());
+        }
+        let vzorky = vzorky()?;
+        over()?;
+        let maska = deflicker::najdi_nebe(&vzorky.iter().collect::<Vec<_>>()).map(Arc::new);
+        over()?;
+        let _ = self.vysledek.set(maska.clone());
+        Ok(maska)
+    }
+}
+
+pub(super) struct Zmereno {
+    m: Vec<Mereni>,
+    a: Krivka,
+    exif: Vec<Option<f64>>,
+}
+
+impl Zmereno {
+    fn cil(&self, p: &Projekt, k: &mut Krivky) {
+        k.skoky = deflicker::najdi_skoky(&self.a, &self.exif, &p.deflicker);
+        k.cil = cil_grafu(&self.a, &self.exif, &p.deflicker);
+    }
+}
+
+fn zmer_obraz(o: &Obraz, nast: &jadro::NastaveniDeflickeru, maska: Option<&MaskaNebe>) -> Mereni {
+    if let Some(maska) = maska {
+        deflicker::zmer_s_maskou(o, maska)
+    } else {
+        zmer(o, if nast.nebe { &[] } else { &nast.oblasti })
+    }
+}
+
+impl Verze {
     fn param_mereni(&self, s: &Stroj, i: usize, max: Option<u32>) -> Parametry {
         let mut q = self.param(s, i, Rezim::Po, max);
-        if let Some(p) = &self.plan
-            && !p.okraje.is_empty()
-        {
-            q.zobrazeni = p.bez_okraju.as_ref().map(|b| b.zobrazeni[i]);
-        }
+        q.zobrazeni = None;
         q
     }
-    fn zmer(
+
+    fn maska_nebe(
+        &self,
+        s: &Stroj,
+        over: impl Fn() -> Vysledek<()> + Sync,
+    ) -> Vysledek<Option<Arc<MaskaNebe>>> {
+        if !self.p.deflicker.nebe {
+            return Ok(None);
+        }
+        let maska = self.nebe.najdi(&over, || {
+            let indexy: Vec<_> = self
+                .p
+                .snimky
+                .iter()
+                .enumerate()
+                .filter_map(|(i, f)| (!f.vynechan).then_some(i))
+                .collect();
+            let mut vzorky = Vec::new();
+            for j in rozloz(indexy.len(), 9) {
+                let i = indexy[j];
+                let mut q = self.param(s, i, Rezim::Pred, None);
+                q.zobrazeni = None;
+                if let Some(o) = self.obraz_mereni(s, i, &q, &over)? {
+                    vzorky.push(o);
+                }
+            }
+            Ok(vzorky)
+        })?;
+        s.bud();
+        Ok(maska)
+    }
+
+    fn obraz_mereni(
         &self,
         s: &Stroj,
         i: usize,
-        k: Korekce,
-        over: impl Fn() -> Vysledek<()>,
-    ) -> Vysledek<Mereni> {
-        if self.p.snimky[i].vynechan {
-            return Ok(Mereni::default());
-        }
+        q: &Parametry,
+        over: &(impl Fn() -> Vysledek<()> + Sync),
+    ) -> Vysledek<Option<Obraz>> {
+        over()?;
         let vzorek = zam(&self.data.ram).vzorky[i].clone();
         let vzorek = match vzorek {
             Some(v) => v,
             None => {
-                if self.pracovni(s, i).is_err() {
-                    return Ok(Mereni::default());
+                let r = self.nacti_pracovni_s_kontrolou(s, i, false, &|| over().is_err());
+                over()?;
+                if r.is_err() {
+                    return Ok(None);
                 }
                 zam(&self.data.ram).vzorky[i].clone().ok_or(jadro::t!(
                     "Chybí vzorek jasu.",
@@ -74,15 +156,33 @@ impl Verze {
                 ))?
             }
         };
-        over()?;
-        let mut q = self.param_mereni(s, i, None);
-        q.korekce = k;
         let vstup = vzorek.obraz();
         over()?;
         let z = s.0.motor.nahraj(&vstup);
-        let o = s.0.motor.vykresli_linearne(&z, &q)?;
+        let o = s.0.motor.vykresli_linearne(&z, q)?;
         over()?;
-        Ok(zmer(&o, &self.p.deflicker.oblasti))
+        Ok(Some(o))
+    }
+
+    fn zmer(
+        &self,
+        s: &Stroj,
+        i: usize,
+        k: Korekce,
+        maska: Option<&MaskaNebe>,
+        over: impl Fn() -> Vysledek<()> + Sync,
+    ) -> Vysledek<Mereni> {
+        over()?;
+        if self.p.snimky[i].vynechan {
+            return Ok(Mereni::default());
+        }
+        let mut q = self.param_mereni(s, i, None);
+        q.korekce = k;
+        Ok(self
+            .obraz_mereni(s, i, &q, &over)?
+            .map_or_else(Mereni::default, |o| {
+                zmer_obraz(&o, &self.p.deflicker, maska)
+            }))
     }
 }
 #[derive(Default)]
@@ -121,6 +221,26 @@ impl Poradi {
     }
 }
 impl Stroj {
+    pub(super) fn prepocitej_graf(&self, v: &Verze, novy_cil: bool) {
+        {
+            let stav = zam(&self.0.stav);
+            let Some(a) = stav
+                .v
+                .as_ref()
+                .filter(|a| a.rev == v.rev && Arc::ptr_eq(&a.data, &v.data))
+            else {
+                return;
+            };
+            let mut r = zam(&a.data.ram);
+            let k = Arc::make_mut(&mut r.krivky);
+            if novy_cil && let Some(m) = a.mereni.get() {
+                m.cil(&a.p, k);
+            }
+            po(&a.p, k);
+        }
+        self.bud();
+    }
+
     pub(super) fn mer(&self, v: Verze, id: u64) {
         let s = self.clone();
         self.0.rizeni.spawn(move || {
@@ -129,13 +249,17 @@ impl Stroj {
                     .filter(|a| Arc::ptr_eq(&a.data, &v.data) && v.data.mereni.load(Relaxed) == id)
                     .ok_or(Chyba::Zruseno)
             };
-            let zverejni = |mut k: Krivky| -> Vysledek<()> {
+            let zverejni = |mut k: Krivky, m: Option<Zmereno>| -> Vysledek<()> {
                 let stav = zam(&s.0.stav);
                 let a = stav
                     .v
                     .as_ref()
                     .filter(|a| Arc::ptr_eq(&a.data, &v.data) && v.data.mereni.load(Relaxed) == id)
                     .ok_or(Chyba::Zruseno)?;
+                if let Some(m) = m {
+                    m.cil(&a.p, &mut k);
+                    let _ = a.mereni.set(m);
+                }
                 po(&a.p, &mut k);
                 zam(&v.data.ram).krivky = Arc::new(k);
                 s.bud();
@@ -147,6 +271,7 @@ impl Stroj {
                     thread::sleep(Duration::from_millis(10))
                 }
                 let _bdi = apple::zacni_cinnost();
+                let maska = v.maska_nebe(&s, || aktualni().map(|_| ()))?;
                 let n = v.p.snimky.len();
                 let mut m = vec![Mereni::default(); n];
                 let mut k = Krivky {
@@ -166,7 +291,7 @@ impl Stroj {
                         poradi.dopln(&zam(&v.data.ram), bezi, |i| v.p.upravy(i).opar != 0.);
                     }
                     if zmena && cas.elapsed() >= Duration::from_millis(150) {
-                        zverejni(k.clone())?;
+                        zverejni(k.clone(), None)?;
                         cas = Instant::now();
                         zmena = false;
                     }
@@ -193,7 +318,9 @@ impl Stroj {
                                 aktualni()?;
                                 Ok((
                                     i,
-                                    v.zmer(&s, i, Korekce::default(), || aktualni().map(|_| ()))?,
+                                    v.zmer(&s, i, Korekce::default(), maska.as_deref(), || {
+                                        aktualni().map(|_| ())
+                                    })?,
                                 ))
                             })
                             .collect::<Vysledek<Vec<_>>>()
@@ -210,15 +337,12 @@ impl Stroj {
                 }
                 aktualni()?;
                 let a = krivka(&m, &v.p.deflicker.strihy);
-                let p = aktualni()?.p;
                 k.puvodni = a.ev.iter().map(|&x| x as f32).collect();
                 k.nejiste = (0..n)
                     .filter(|&i| a.nejisty[i] || m[i].dlazdice.is_empty())
                     .collect();
-                let exif = exif(&p, &m);
-                k.skoky = deflicker::najdi_skoky(&a, &exif, &p.deflicker);
-                k.cil = cil_grafu(&a, &exif, &p.deflicker);
-                zverejni(k)
+                let exif = exif(&v.p, &m);
+                zverejni(k, Some(Zmereno { m, a, exif }))
             });
             if let Err(e) = r
                 && aktualni().is_ok()
@@ -395,9 +519,19 @@ pub(super) fn klice(y: &[f32], pocet: usize) -> Vec<usize> {
 impl Prace {
     pub(super) fn vyrovnej(&self) -> Vysledek<Udalost> {
         let v = self.projekt()?;
+        let maska = v.maska_nebe(&self.s, || self.over())?;
+        let zmereno = v.mereni.get();
         vypocet(
             &v.p,
-            |i, k| v.zmer(&self.s, i, k, || self.over()),
+            |i, k| {
+                self.over()?;
+                if k == Korekce::default()
+                    && let Some(m) = zmereno
+                {
+                    return Ok(m.m[i].clone());
+                }
+                v.zmer(&self.s, i, k, maska.as_deref(), || self.over())
+            },
             || self.over(),
             |i, n, t| self.postup(i, n, t),
         )
@@ -521,9 +655,15 @@ fn cil_grafu(a: &Krivka, exif: &[Option<f64>], nast: &jadro::NastaveniDeflickeru
     for (posun, jas) in ev.iter_mut().zip(&a.ev) {
         *posun += jas;
     }
+    let sila = if nast.sila.is_finite() {
+        f64::from(nast.sila.clamp(0., 1.))
+    } else {
+        0.
+    };
     deflicker::cil(&ev, nast)
         .into_iter()
-        .map(|x| x as f32)
+        .zip(ev)
+        .map(|(cil, jas)| (jas + sila * (cil - jas)) as f32)
         .collect()
 }
 
@@ -617,19 +757,150 @@ fn jas_pri_chveni_svetleho_okraje() {
     let maly = dokresleni::plan_pro_gpu(&p, (320, u64::MAX)).unwrap();
     assert!(maly.okraje.is_empty() && maly.priblizeni > 1.);
     assert_eq!(plan.bez_okraju.as_deref(), Some(&maly));
-    let Ok(m) = Motor::samostatny() else { return };
+    let m = match Motor::samostatny() {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("Přeskakuji jas_pri_chveni_svetleho_okraje. {e}");
+            return;
+        }
+    };
     let s = Stroj::novy(m, tmp.path().into(), Box::new(|| {}));
     s.nastav(&p);
     let v = s.verze().unwrap();
-    let jas: Vec<_> = (0..posuny.len())
-        .map(|i| {
-            let m = v.zmer(&s, i, Korekce::default(), || Ok(())).unwrap();
-            assert!(!m.dlazdice.is_empty());
-            m.median
-        })
-        .collect();
-    assert!(jas.iter().all(|x| (x - jas[0]).abs() < 0.01), "{jas:?}");
+    assert!(v.param_mereni(&s, 0, None).zobrazeni.is_none());
+    assert_eq!(v.param_mereni(&s, 0, None).geometrie, p.geometrie);
+    p.deflicker.zapnuto = true;
+    p.korekce = vec![
+        Korekce {
+            blikani: 0.3,
+            ..Default::default()
+        };
+        posuny.len()
+    ];
+    s.nastav(&p);
+    let s_korekci = s.verze().unwrap();
+    let mut q = s_korekci.param(&s, 0, Rezim::Po, None);
+    assert_eq!(q.korekce, p.korekce[0]);
+    assert_eq!(q.zobrazeni, Some(plan.zobrazeni[0]));
+    s_korekci.nastav_okraj(&mut q, 0, [0; 4]);
+    assert_eq!(q.zobrazeni, Some(maly.zobrazeni[0]));
+    assert_eq!(q.korekce, p.korekce[0]);
+    let jas = |v: &Verze| {
+        (0..posuny.len())
+            .map(|i| {
+                let m = v.zmer(&s, i, Korekce::default(), None, || Ok(())).unwrap();
+                assert!(!m.dlazdice.is_empty());
+                m.median
+            })
+            .collect::<Vec<_>>()
+    };
+    let se_stabilizaci = jas(&v);
+    p.stabilizace.as_mut().unwrap().zapnuto = false;
+    s.nastav(&p);
+    let bez = s.verze().unwrap();
+    assert_eq!(se_stabilizaci, jas(&bez));
+    let id = v.data.mereni.load(Relaxed);
+    p.deflicker.perioda = 100.;
+    p.deflicker.sila = 0.3;
+    p.deflicker.dlouhodoba.insert(2, 0.1);
+    p.deflicker.zapnuto = !p.deflicker.zapnuto;
+    s.nastav(&p);
+    assert_eq!(id, v.data.mereni.load(Relaxed));
+    assert!(Arc::ptr_eq(&v.mereni, &s.verze().unwrap().mereni));
+    assert!(Arc::ptr_eq(&v.mereni, &bez.mereni));
     p.snimky[2].vynechan = true;
     s.nastav(&p);
     assert!(Arc::ptr_eq(&v.sit, &s.verze().unwrap().sit));
+}
+
+#[test]
+fn nebe_ma_prednost_a_bez_nebe_se_meri_cely_obraz() {
+    let zem = |x, y| {
+        if (x / 8 + y / 8) % 2 == 0 {
+            [0.03; 3]
+        } else {
+            [0.4; 3]
+        }
+    };
+    let snimek = |nebe: f32, jas_zeme: f32| {
+        Obraz::z_funkce(320, 192, |x, y| {
+            if y < 96 {
+                [0.13, 0.31, 0.54].map(|p| p * nebe)
+            } else {
+                zem(x, y).map(|p| p * jas_zeme)
+            }
+        })
+    };
+    let (a, b, c) = (snimek(1., 1.), snimek(2., 1.), snimek(1., 2.));
+    let maska = deflicker::najdi_nebe(&[&a, &b, &c]).unwrap();
+    let nast = jadro::NastaveniDeflickeru {
+        nebe: true,
+        oblasti: vec![[0., 0.75, 1., 1.]],
+        ..Default::default()
+    };
+    let mer = |o| zmer_obraz(o, &nast, Some(&maska)).median;
+    assert!((mer(&b) - mer(&a) - 1.).abs() < 1e-5);
+    assert_eq!(mer(&a), mer(&c));
+    let bez = Obraz::z_funkce(320, 192, zem);
+    assert!(deflicker::najdi_nebe(&[&bez]).is_none());
+    assert_eq!(
+        zmer_obraz(&bez, &nast, None).dlazdice.len(),
+        zmer(&bez, &[]).dlazdice.len()
+    );
+}
+
+#[test]
+fn zrusene_hledani_neuklada_vysledek() {
+    use std::cell::Cell;
+    let nebe = Nebe::default();
+    let stop = Cell::new(false);
+    let r = nebe.najdi(
+        || {
+            if stop.get() {
+                Err(Chyba::Zruseno)
+            } else {
+                Ok(())
+            }
+        },
+        || {
+            stop.set(true);
+            Ok(vec![])
+        },
+    );
+    assert!(matches!(r, Err(Chyba::Zruseno)));
+    assert!(matches!(nebe.stav(), StavNebe::HledaSe));
+    assert!(nebe.najdi(|| Ok(()), || Ok(vec![])).unwrap().is_none());
+    assert!(matches!(nebe.stav(), StavNebe::Nenalezena));
+    assert!(
+        nebe.najdi(|| Ok(()), || panic!("Výsledek už je uložený"))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn cil_z_ulozene_krivky_pro_dva_tisice_snimku() {
+    let n: usize = 2000;
+    let mut p = Projekt::novy("", vec![]);
+    let m = Zmereno {
+        m: vec![],
+        a: Krivka {
+            ev: (0..n)
+                .map(|i| (i as f64 / 27.).sin() + 0.08 * (i % 7) as f64)
+                .collect(),
+            ..Default::default()
+        },
+        exif: vec![None; n],
+    };
+    let mut k = Krivky::default();
+    m.cil(&p, &mut k);
+    let prvni = k.cil.clone();
+    p.deflicker.perioda = 300.;
+    p.deflicker.sila = 0.6;
+    p.deflicker.dlouhodoba.insert(1500, 0.3);
+    let cas = Instant::now();
+    m.cil(&p, &mut k);
+    eprintln!("Přepočet cíle pro {n} snímků: {:?}", cas.elapsed());
+    assert_eq!(k.cil.len(), n);
+    assert_ne!(k.cil, prvni);
 }

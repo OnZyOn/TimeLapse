@@ -31,6 +31,7 @@ fn nabidka_nahradi_vyber_a_nahled_vrati_jeden_original() {
     let _c = cip();
     let d = tempfile::tempdir().unwrap();
     let mut h = s_projektem(d.path(), VELKE, 1., 5);
+    h.state_mut().nastav_krok(Krok::Zachytne);
     h.state_mut().pohled.tabulka = true;
     h.run_steps(3);
     for s in ["Snímek 2,", "Snímek 4,"] {
@@ -63,6 +64,7 @@ fn s_mezerami(d: &std::path::Path) -> (H, Projekt) {
         projekt.snimky.remove(i);
     }
     assert_eq!(projekt.mezery().len(), 2);
+    projekt.dopln_zachytnou();
     h.state_mut()
         .otevri_projekt(projekt.clone(), None, Bok::default());
     h.state_mut().nastav_krok(Krok::Import);
@@ -115,6 +117,7 @@ fn necitelny_snimek_lze_vytvorit_z_nahledu() {
     let projekt = projekt(d.path(), 3);
     std::fs::write(&projekt.snimky[1].hlavni().cesta, "nečitelná fotografie").unwrap();
     h.state_mut().otevri_projekt(projekt, None, Bok::default());
+    h.state_mut().nastav_krok(Krok::Zachytne);
     h.state_mut().jdi(1);
     cekej(&mut h);
     klepni(&mut h, "Vytvořit ze sousedních");
@@ -129,6 +132,7 @@ fn posledni_puvodni_snimek_v_useku_nelze_nahradit() {
     let d = tempfile::tempdir().unwrap();
     let mut h = s_projektem(d.path(), VELKE, 1., 3);
     h.state_mut().uprav(|p| p.deflicker.strihy = vec![1]);
+    h.state_mut().nastav_krok(Krok::Zachytne);
     h.state_mut().pohled.tabulka = true;
     h.run_steps(3);
     radek(
@@ -276,4 +280,47 @@ fn vlozeny_snimek_ma_vlastni_nazev() {
         timelapse::panely::export::nazev_ukladaneho_snimku(&p, 12).as_deref(),
         Some("Vytvořený snímek 13.jpg")
     );
+}
+#[test]
+fn premereni_po_zpet_zachova_obema_smery_historii() {
+    let _c = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = aplikace(d.path(), VELKE, 1.);
+    let p = projekt(d.path(), 5);
+    let textura = image::RgbImage::from_fn(320, 240, |x, y| {
+        let v = (x.wrapping_mul(264_437) ^ y.wrapping_mul(65_537)).rotate_left((x + y) % 31) as u8;
+        image::Rgb([v; 3])
+    });
+    for s in &p.snimky {
+        textura.save(&s.hlavni().cesta).unwrap();
+    }
+    h.state_mut().otevri_projekt(p, None, Bok::default());
+    h.state_mut().uprav(|p| {
+        p.stabilizace = Some(jadro::Stabilizace {
+            zapnuto: true,
+            ..Default::default()
+        })
+    });
+    h.run_steps(2);
+    let a = h.state_mut();
+    a.uprav(|p| p.stabilizace = None);
+    a.zpet(false);
+    assert!(a.projekt().unwrap().chybi_mereni_pohybu());
+    // Uložení může spustit čekající přeměření ještě v témže snímku UI.
+    a.uloz_tento_snimek();
+    for _ in 0..100 {
+        h.run_steps(2);
+        if spolecne::p(&h).pohyb_zmeren() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(spolecne::p(&h).pohyb_zmeren());
+    assert!(h.state().otevreny.as_ref().unwrap().historie.lze_vpred());
+    h.state_mut().zpet(false);
+    assert!(spolecne::p(&h).stabilizace.is_none());
+    h.state_mut().zpet(true);
+    assert!(spolecne::p(&h).pohyb_zmeren());
+    h.state_mut().zpet(true);
+    assert!(spolecne::p(&h).stabilizace.is_none());
 }

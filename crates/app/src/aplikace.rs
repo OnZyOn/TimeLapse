@@ -56,29 +56,70 @@ fn prubeh_na_cpu_neblokuje_vstup() {
 pub enum Krok {
     Import,
     Hdr,
+    Orez,
+    Zachytne,
     Upravy,
+    Rozpocet,
     Deflicker,
+    Vyrovnani,
     Export,
 }
 impl Krok {
-    pub const VSE: [Self; 5] = [
+    pub const VSE: [Self; 9] = [
         Self::Import,
         Self::Hdr,
+        Self::Orez,
+        Self::Zachytne,
         Self::Upravy,
+        Self::Rozpocet,
         Self::Deflicker,
+        Self::Vyrovnani,
         Self::Export,
     ];
     pub fn nazev(self) -> &'static str {
         match self {
             Self::Import => jadro::t!("Fotky", "Photos"),
-            Self::Hdr => "HDR",
+            Self::Hdr => jadro::t!("HDR", "HDR"),
+            Self::Orez => jadro::t!("Ořez", "Crop"),
+            Self::Zachytne => jadro::t!("Záchytné", "Keyframes"),
             Self::Upravy => jadro::t!("Úpravy", "Edit"),
+            Self::Rozpocet => jadro::t!("Rozpočítání", "Blend"),
             Self::Deflicker => jadro::t!("Blikání", "Flicker"),
-            Self::Export => "Export",
+            Self::Vyrovnani => jadro::t!("Vyrovnání", "Stabilize"),
+            Self::Export => jadro::t!("Export", "Export"),
         }
     }
 }
-
+/// Prostor mezi ovládáním okna a pěti tlačítky vpravo.
+pub fn rozmisteni_kroku(ui:&Ui,r:Rect,viditelne:&[Krok])->Vec<Rect>{
+if viditelne.is_empty(){return Vec::new();}
+            let sirky: Vec<f32> = viditelne
+                .iter()
+                .map(|k| {
+                    (sirka(ui,k.nazev(),tucne(13.)).max(sirka(ui,k.nazev(),zaklad()))
+                        + if matches!(k, Krok::Deflicker | Krok::Export) {
+                            42.
+                        } else {
+                            22.
+                        })
+                    .ceil()
+                })
+                .collect();
+            let sirka = sirky.iter().sum::<f32>();
+            let konec = r.right() - 180.;
+            let zacatek = r.left() + SEMAFOR;
+            let prostor = konec - zacatek;
+            let mezer = (sirky.len() - 1).max(1) as f32;
+            let mezera = ((prostor - sirka - 112.) / mezer).floor().clamp(0., 20.);
+            let celkem = sirka + mezer * mezera;
+            let mut x = (r.center().x - celkem / 2.)
+                .round()
+                .max(zacatek + if prostor - celkem >= 112. { 112. } else { 0. })
+                .min(konec - celkem);
+sirky.into_iter().map(|w|{
+ let c=Rect::from_min_size(pos2(x,r.center().y-15.),vec2(w,30.));x+=w+mezera;c
+}).collect()
+}
 fn zmena_dopoctu(a: &Projekt, b: &Projekt) -> bool {
     a.snimky.len() != b.snimky.len()
         || a.snimky
@@ -100,7 +141,28 @@ pub struct Historie {
     zpet: Vec<StavHistorie>,
     vpred: Vec<StavHistorie>,
 }
+#[test]
+fn cekajici_premereni_nesmaze_vpred() {
+    let stav = |s| (Projekt::novy(s, vec![]), Bok::default());
+    let mut h = Historie::default();
+    h.zapis(stav("prvni"));
+    h.vpred.push(stav("treti"));
+    h.zapis_mereni(stav("druhy"), false, true);
+    h.zapis_mereni(stav("druhy"), true, false);
+    assert!(h.lze_vpred());
+    assert_eq!(h.zpet.len(), 1);
+    h.zapis_mereni(stav("druhy"), false, false);
+    assert!(!h.lze_vpred());
+    assert_eq!(h.zpet.len(), 2);
+}
 impl Historie {
+    fn zapis_mereni(&mut self, pred: StavHistorie, automaticke: bool, obnov: bool) {
+        // Export může zahájit čekající přeměření ještě před dalším průchodem UI.
+        if !automaticke && !obnov {
+            self.zapis(pred);
+        }
+    }
+
     fn zapis(&mut self, pred: StavHistorie) {
         self.vpred.clear();
         if self.zpet.last() != Some(&pred) {
@@ -426,6 +488,9 @@ impl Aplikace {
         }
         self.obnov_mereni |= obnov_mereni;
         self.asist.ukaz_navrh = false;
+        if matches!(self.pohled.krok, Krok::Upravy | Krok::Orez) {
+            self.over_krok();
+        }
     }
     fn uzavri_tah(&mut self) {
         if self.ctx.input(|i| i.pointer.any_down()) {
@@ -479,7 +544,8 @@ impl Aplikace {
         if zmena_skupin || zmena_stabilizace {
             self.zrus_mereni_pohybu();
         }
-        self.obnov_mereni |= obnov_mereni;
+        self.obnov_mereni =
+            obnov_mereni || (!zmena_skupin && !zmena_stabilizace && self.obnov_mereni);
         if zmena_skupin {
             self.zrus_dotaz();
             self.zrus_navrh_po_preskupeni();
@@ -487,7 +553,7 @@ impl Aplikace {
             self.osa.zapomen(self.rs.as_ref());
             self.panel.hdr = None;
         }
-        self.pohled.orez = None;
+
         self.pohled.oblast = None;
         let n = self.n();
         let snimek = misto.unwrap_or(self.pohled.snimek);
@@ -498,6 +564,7 @@ impl Aplikace {
         }
         self.sleduj_vyber_uprav();
         self.osa.over(&mut self.pohled, n);
+        self.over_krok();
         self.over_nastroj();
     }
     pub fn n(&self) -> usize {
@@ -564,7 +631,14 @@ impl Aplikace {
         Some(o.bok.otisk == Some(Self::otisk(&o.p)) && o.bok.pokryva(&o.p))
     }
 
-    pub fn otevri_projekt(&mut self, p: Projekt, cesta: Option<PathBuf>, bok: Bok) {
+    pub fn otevri_projekt(&mut self, mut p: Projekt, cesta: Option<PathBuf>, mut bok: Bok) {
+        // Starší projekty bez klíčů mají shodný obraz i po doplnění výchozí fotky.
+        if p.klice.is_empty() {
+            let platil = bok.otisk == Some(Self::otisk(&p));
+            if p.dopln_zachytnou() && platil {
+                bok.otisk = Some(Self::otisk(&p));
+            }
+        }
         let cas = self.cas();
         let nazev = format!("{} {}", bezpecny_nazev(&p.nazev), ted());
         let novy = cesta.is_none();
@@ -586,6 +660,8 @@ impl Aplikace {
             snimek: bok.snimek.min(n.saturating_sub(1)),
             krok: if novy && p.snimky.iter().any(|s| s.pocet_fotek() > 1) {
                 Krok::Hdr
+            } else if novy {
+                Krok::Orez
             } else {
                 Krok::Upravy
             },
@@ -596,7 +672,7 @@ impl Aplikace {
         self.osa.zapomen(self.rs.as_ref());
         self.otisk_behu = None;
         self.panel = Default::default();
-        let mut bok = bok;
+
         bok.dopln_vynechane(&p);
         self.otevreny = Some(Otevreny {
             p,
@@ -613,6 +689,7 @@ impl Aplikace {
             exportovano: None,
             mezery: Default::default(),
         });
+        self.nastav_krok(self.pohled.krok);
         self.sleduj_vyber_uprav();
         if chybi > 0 {
             self.dialog = Some(Dialog::Chybejici);
@@ -1130,12 +1207,13 @@ impl Aplikace {
         self.uzavri_tah();
         let export = std::mem::take(&mut self.panel.export);
         self.uprav(|p| p.stabilizace = Some(s));
-        if std::mem::take(&mut self.automaticke_mereni) {
-            if let Some(o) = &mut self.otevreny {
-                o.tah = None;
-            }
-        } else {
-            self.uzavri_tah();
+        let automaticke = std::mem::take(&mut self.automaticke_mereni);
+        let obnov = std::mem::take(&mut self.obnov_mereni);
+        if let Some(o) = &mut self.otevreny
+            && let Some(pred) = o.tah.take()
+            && pred.0 != o.p
+        {
+            o.historie.zapis_mereni(pred, automaticke, obnov);
         }
         self.panel.export = export;
         self.obnov_plan_dronu();
@@ -1427,16 +1505,33 @@ impl Aplikace {
         if n == 0 {
             return;
         }
-        self.pohled.snimek = i.min(n - 1);
+        self.pohled.snimek = match self.pohled.krok {
+            Krok::Upravy => self.nejblizsi(i.min(n - 1)),
+            Krok::Orez => self
+                .projekt()
+                .and_then(|p| p.snimky.iter().position(|s| !s.vynechan))
+                .unwrap_or(0),
+            _ => i.min(n - 1),
+        };
         self.sleduj_vyber_uprav();
         self.pohled.hraje = None;
         self.osa.ukaz(&mut self.pohled, n);
         self.ctx.request_repaint();
     }
     pub fn posun(&mut self, o: isize) {
-        self.jdi(self.pohled.snimek.saturating_add_signed(o));
+        if self.pohled.krok == Krok::Upravy {
+            if let Some(i) = self.sousedni_klic(o > 0) {
+                self.osa.zrus_vyber();
+                self.jdi(i);
+            }
+        } else {
+            self.jdi(self.pohled.snimek.saturating_add_signed(o));
+        }
     }
     pub fn prehraj(&mut self) {
+        if matches!(self.pohled.krok, Krok::Upravy | Krok::Orez) {
+            return;
+        }
         let cas = self.cas();
         if self.pohled.hraje.take().is_none() && self.n() > 1 {
             if self.pohled.snimek + 1 >= self.n() {
@@ -1444,7 +1539,6 @@ impl Aplikace {
                 self.sleduj_vyber_uprav();
             }
             self.pohled.hraje = Some((cas, self.pohled.snimek));
-            self.pohled.orez = None;
         }
     }
     fn hraj(&mut self) {
@@ -1469,19 +1563,25 @@ impl Aplikace {
 
     /// Který klíč se úpravou na současném snímku změní.
     pub fn cilovy_klic(&self) -> usize {
-        match self.projekt() {
-            Some(p) if p.klice.len() > 1 || self.osa.vyber().contains(&self.pohled.snimek) => {
-                self.pohled.snimek
-            }
-            Some(p) => p.klice.keys().next().copied().unwrap_or(0),
-            None => 0,
-        }
+        self.nejblizsi(self.pohled.snimek)
+    }
+    fn nejblizsi(&self, i: usize) -> usize {
+        self.projekt()
+            .and_then(|p| p.klice.keys().min_by_key(|k| k.abs_diff(i)))
+            .copied()
+            .unwrap_or(0)
+    }
+    fn vybrane_klice(&self) -> Vec<usize> {
+        self.oznacene()
+            .into_iter()
+            .filter(|i| self.projekt().is_some_and(|p| p.klice.contains_key(i)))
+            .collect()
     }
     pub fn zapis_upravy(&mut self, mut u: Upravy) {
         self.sleduj_vyber_uprav();
         u.omez();
         let k = self.cilovy_klic();
-        let vyber = self.oznacene();
+        let vyber = self.vybrane_klice();
         let i = self.pohled.snimek;
         self.uprav(|p| {
             if vyber.len() >= 2 && vyber.contains(&i) {
@@ -1600,8 +1700,8 @@ impl Aplikace {
         };
         let Some(zmeny) = Self::zmeny_klicu(p, zaklad, &aktualni) else {
             self.hlaska(jadro::t!(
-                "Od výběru vzorové fotky se nic nezměnilo.",
-                "Nothing changed since you selected this reference photo."
+                "Od výběru záchytné fotky se nic nezměnilo.",
+                "Nothing changed since you selected this keyframe."
             ));
             return;
         };
@@ -1613,15 +1713,9 @@ impl Aplikace {
         }
         self.pohled.zaklad_uprav = self.projekt().map(|p| (i, p.upravy(i)));
         self.hlaska(match n {
-            1 => jadro::t!("Změněna 1 vzorová fotka.", "Changed 1 reference photo.").to_owned(),
-            2..=4 => jadro::tf!(
-                "Změněny {n} vzorové fotky.",
-                "Changed {n} reference photos."
-            ),
-            _ => jadro::tf!(
-                "Změněno {n} vzorových fotek.",
-                "Changed {n} reference photos."
-            ),
+            1 => jadro::t!("Změněna 1 záchytná fotka.", "Changed 1 keyframe.").to_owned(),
+            2..=4 => jadro::tf!("Změněny {n} záchytné fotky.", "Changed {n} keyframes."),
+            _ => jadro::tf!("Změněno {n} záchytných fotek.", "Changed {n} keyframes."),
         });
     }
 
@@ -1629,7 +1723,7 @@ impl Aplikace {
         self.sleduj_vyber_uprav();
         u.omez();
         let k = self.cilovy_klic();
-        let vyber = self.oznacene();
+        let vyber = self.vybrane_klice();
         self.uprav(|p| Self::nahrad_vyber(p, &vyber, k, u));
     }
 
@@ -1649,16 +1743,15 @@ impl Aplikace {
 
     pub fn prepni_klic(&mut self) {
         let i = self.pohled.snimek;
-        let Some(p) = self.projekt() else { return };
-        if p.klice.contains_key(&i) {
+        if matches!(self.pohled.krok, Krok::Orez | Krok::Upravy) {
+            return;
+        }
+        if self.projekt().is_some_and(|p| p.klice.contains_key(&i)) {
             self.uprav(|p| {
-                p.klice.remove(&i);
+                p.odeber_zachytnou(i);
             });
         } else {
-            let u = p.upravy(i);
-            self.uprav(|p| {
-                p.klice.insert(i, u);
-            });
+            self.oznac_vzorove(&[i]);
         }
     }
     pub fn sousedni_klic(&self, vpred: bool) -> Option<usize> {
@@ -1670,6 +1763,9 @@ impl Aplikace {
         }
     }
     pub fn kopiruj_upravy(&mut self) {
+        if !self.je_zachytna() {
+            return;
+        }
         let Some(p) = self.projekt() else { return };
         let u = p.upravy(self.pohled.snimek);
         if let Ok(s) = serde_json::to_string(&u) {
@@ -1678,7 +1774,16 @@ impl Aplikace {
         self.schranka = Some(u);
         self.hlaska(jadro::t!("Úpravy jsou zkopírované.", "Edits copied."));
     }
+    fn je_zachytna(&self) -> bool {
+        self.pohled.krok != Krok::Orez
+            && self
+                .projekt()
+                .is_some_and(|p| p.klice.contains_key(&self.pohled.snimek))
+    }
     pub fn vloz_upravy(&mut self, text: Option<&str>) {
+        if !self.je_zachytna() {
+            return;
+        }
         let u = text
             .and_then(|s| serde_json::from_str::<Upravy>(s).ok())
             .or_else(|| self.schranka.clone());
@@ -1707,17 +1812,51 @@ impl Aplikace {
             self.prepni_klic();
         }
     }
+    pub fn viditelne_kroky(&self) -> Vec<Krok> {
+        let hdr = self.ma_serie();
+        Krok::VSE
+            .into_iter()
+            .filter(|k| hdr || *k != Krok::Hdr)
+            .collect()
+    }
+    fn over_krok(&mut self) {
+        if let Some(o) = &mut self.otevreny {
+            o.p.dopln_zachytnou();
+            if self.pohled.krok == Krok::Upravy {
+                self.osa.over_klice(&o.p);
+            }
+        }
+        if matches!(self.pohled.krok, Krok::Orez | Krok::Upravy) {
+            self.jdi(self.pohled.snimek);
+        }
+    }
     pub fn nastav_krok(&mut self, k: Krok) {
+        if k != Krok::Orez
+            && let Some(o) = self.pohled.orez.take()
+        {
+            self.pohled.snimek = o.snimek.min(self.n().saturating_sub(1));
+        }
+        if self.pohled.krok != k {
+            self.osa.zrus_vyber();
+            self.asist.ukaz_navrh = false;
+            self.pohled.zaklad_uprav = None;
+        }
         self.pohled.krok = k;
         self.pohled.asistent = false;
-        if k != Krok::Upravy {
-            self.pohled.orez = None;
+        self.pohled.hraje = None;
+        self.pohled.nastroj = Default::default();
+        if k == Krok::Orez && self.pohled.orez.is_none() {
+            self.osa.plocha=None; self.osa.radek_klicu=None;self.pohled.pred = false;
+            self.pohled.orez = Some(crate::nahled::Orez {
+                snimek: self.pohled.snimek,
+                pomer: crate::nahled::Pomer::Volny,
+            });
         }
         if k != Krok::Deflicker {
             self.pohled.oblast = None;
         }
+        self.over_krok();
     }
-
     // Klávesy.
 
     fn klavesy(&mut self) {
@@ -1764,7 +1903,10 @@ impl Aplikace {
         if self.otevreny.is_none() {
             return;
         }
-        if self.pohled.tabulka && zkratka(P, Key::A) {
+        if !matches!(self.pohled.krok, Krok::Orez | Krok::Upravy)
+            && self.pohled.tabulka
+            && zkratka(P, Key::A)
+        {
             self.osa.vyber_vse(self.n(), self.pohled.snimek);
         }
         if zkratka(PS, Key::S) {
@@ -1780,9 +1922,19 @@ impl Aplikace {
         if zkratka(P, Key::E) {
             self.nastav_krok(Krok::Export);
         }
-        for (i, k) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5]
-            .into_iter()
-            .enumerate()
+        for (i, k) in [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+            Key::Num8,
+            Key::Num9,
+        ]
+        .into_iter()
+        .enumerate()
         {
             // Česká klávesnice má v horní řadě „+ěšč“, proto rozhoduje i poloha klávesy.
             let cislo = ctx.input_mut(|i| {
@@ -1793,8 +1945,8 @@ impl Aplikace {
                 });
                 i.events.len() < puvodne
             });
-            if cislo {
-                self.nastav_krok(Krok::VSE[i]);
+            if cislo && let Some(&k) = self.viditelne_kroky().get(i) {
+                self.nastav_krok(k);
             }
         }
         let schranka: Vec<_> = ctx.input(|i| {
@@ -1845,6 +1997,9 @@ impl Aplikace {
         if zkratka(N, Key::End) {
             self.jdi(usize::MAX);
         }
+        if !ctx.input(|i|i.modifiers.command) && zkratka(N, Key::C) {
+            self.prepni_orez();
+        }
         if zkratka(N, Key::K) {
             self.prepni_klic();
         }
@@ -1859,7 +2014,7 @@ impl Aplikace {
         }
         if zkratka(N, Key::Escape) {
             self.pohled.nastroj = Default::default();
-            self.pohled.orez = None;
+
             self.pohled.oblast = None;
             self.osa.zrus_vyber();
         }
@@ -1886,43 +2041,13 @@ impl Aplikace {
         // Kroky uprostřed okna.
         let mut kroky = Rect::NOTHING;
         if self.otevreny.is_some() {
-            let hdr = self.pohled.krok == Krok::Hdr || self.ma_serie();
-            let viditelne: Vec<_> = Krok::VSE
-                .into_iter()
-                .filter(|k| hdr || *k != Krok::Hdr)
-                .collect();
-            let sirky: Vec<f32> = viditelne
-                .iter()
-                .map(|k| {
-                    (sirka(ui, k.nazev(), tucne(13.))
-                        + if matches!(k, Krok::Deflicker | Krok::Export) {
-                            42.
-                        } else {
-                            22.
-                        })
-                    .ceil()
-                })
-                .collect();
-            const MEZERA: f32 = 20.;
-            let celkem = sirky.iter().sum::<f32>() + (sirky.len() - 1) as f32 * MEZERA;
-            let mut x = (r.center().x - celkem / 2.).round();
-            kroky = Rect::from_min_size(pos2(x, r.top()), vec2(celkem, r.height()));
-            for (i, k) in viditelne.into_iter().enumerate() {
-                let c = Rect::from_min_size(pos2(x, y - 15.), vec2(sirky[i], 30.));
-                self.krok(ui, k, c);
-                x += sirky[i];
-                if i + 1 < sirky.len() {
-                    ikony::kresli(
-                        ui.painter(),
-                        pos2(x + MEZERA / 2. - 2., y),
-                        Ikona::Vpravo,
-                        TEXT3,
-                    );
-                }
-                x += MEZERA;
-            }
-        }
-
+            let viditelne = self.viditelne_kroky();
+let mut pred=None;
+for (k,c) in viditelne.iter().zip(rozmisteni_kroku(ui,r,&viditelne)){
+ if let Some(x)=pred && c.left()-x>=20. {ikony::kresli(ui.painter(),pos2((c.left()+x)*0.5,y),Ikona::Vpravo,TEXT3);}
+ self.krok(ui,*k,c);kroky=kroky.union(c);pred=Some(c.right());
+}
+}
         // Název projektu vlevo.
         let vlevo = r.left() + SEMAFOR;
         let konec = if kroky.is_positive() {
@@ -1930,7 +2055,9 @@ impl Aplikace {
         } else {
             r.center().x
         };
-        if let Some(o) = &self.otevreny {
+        if konec - vlevo >= 96.
+            && let Some(o) = &self.otevreny
+        {
             let nazev = if o.cesta.is_some() {
                 o.p.nazev.clone()
             } else {
@@ -2037,7 +2164,13 @@ impl Aplikace {
             return false;
         };
         match k {
-            Krok::Import | Krok::Hdr | Krok::Upravy => false,
+            Krok::Import
+            | Krok::Hdr
+            | Krok::Upravy
+            | Krok::Orez
+            | Krok::Zachytne
+            | Krok::Rozpocet
+            | Krok::Vyrovnani => false,
             Krok::Deflicker => self.deflicker_plati() == Some(true),
             Krok::Export => o.exportovano.is_some(),
         }
@@ -2555,18 +2688,48 @@ impl eframe::App for Aplikace {
             // Panel mohl změnit i počet snímků, osa se proto ptá až na nový stav.
             self.synchronizuj();
             let h = if plocha.height() >= 760. { 268. } else { 220. };
-            Panel::bottom("osa")
-                .default_size(h)
-                .size_range(200.0..=(plocha.height() * 0.6).max(220.))
-                .resizable(true)
-                .show_separator_line(false)
-                .frame(ramec(PANEL))
-                .show(ui, |ui| {
-                    self.casova_osa(ui);
-                    let r = ui.max_rect();
-                    ui.painter()
-                        .hline(r.x_range(), r.top() + 0.5, Stroke::new(1., LINKA));
-                });
+            match self.pohled.krok {
+                Krok::Orez => {
+                    Panel::bottom("popis_orezu")
+                        .exact_size(40.)
+                        .resizable(false)
+                        .frame(ramec(PANEL))
+                        .show(ui, |ui| {
+                            text(
+                                ui.painter(),
+                                ui.max_rect().center(),
+                                Align2::CENTER_CENTER,
+                                jadro::t!(
+                                    "Ořez první fotografie platí pro celé video.",
+                                    "The crop of the first photo applies to the whole video."
+                                ),
+                                zaklad(),
+                                TEXT2,
+                            );
+                        });
+                }
+                Krok::Upravy => {
+                    Panel::bottom("zachytne")
+                        .exact_size(128.)
+                        .resizable(false)
+                        .frame(ramec(PANEL))
+                        .show(ui, |ui| self.pas_zachytnych(ui));
+                }
+                _ => {
+                    Panel::bottom("osa")
+                        .default_size(h)
+                        .size_range(200.0..=(plocha.height() * 0.6).max(220.))
+                        .resizable(true)
+                        .show_separator_line(false)
+                        .frame(ramec(PANEL))
+                        .show(ui, |ui| {
+                            self.casova_osa(ui);
+                            let r = ui.max_rect();
+                            ui.painter()
+                                .hline(r.x_range(), r.top() + 0.5, Stroke::new(1., LINKA));
+                        });
+                }
+            }
             self.synchronizuj();
             if self.pohled.nastroj == crate::panely::Nastroj::Skvrny {
                 self.obnov_plan_dronu();

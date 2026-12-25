@@ -144,8 +144,7 @@ impl Aplikace {
                         },
                     );
                     ui.add_space(8.);
-                    self.dalsi_krok(ui);
-                    ui.add_space(8.);
+
                     Tl::nove(jadro::t!("Spočítat znovu", "Recalculate"))
                 }
                 Some(false) => {

@@ -108,6 +108,17 @@ pub struct Krivky {
     pub nejiste: Vec<usize>,
 }
 
+pub use deflicker::MaskaNebe;
+
+/// Výsledek hledání společné masky pro měření blikání.
+#[derive(Clone, Debug)]
+pub enum StavNebe {
+    HledaSe,
+    /// Mřížka vah v prostoru měřeného obrazu po ořezu, bez stabilizace.
+    Nalezena(Arc<MaskaNebe>),
+    Nenalezena,
+}
+
 #[derive(Clone, Debug)]
 pub enum Udalost {
     Importovano(Import),
@@ -287,6 +298,8 @@ struct Verze {
     p: Arc<Projekt>,
     data: Arc<nahledy::Data>,
     rev: u64,
+    nebe: Arc<uloha_deflicker::Nebe>,
+    mereni: Arc<std::sync::OnceLock<uloha_deflicker::Zmereno>>,
     plan: Option<Arc<jadro::Plan>>,
     rev_zdroje: u64,
     sit: Arc<uloha_stabilizace::Model>,
@@ -398,6 +411,12 @@ impl Stroj {
     pub fn histogram(&self, i: usize) -> Option<Arc<[[u32; 256]; 4]>> {
         self.hist(i)
     }
+    /// Vrací stav hledání, pokud je měření oblohy zapnuté.
+    pub fn stav_nebe(&self) -> Option<StavNebe> {
+        let v = self.verze()?;
+        v.p.deflicker.nebe.then(|| v.nebe.stav())
+    }
+
     pub fn krivky(&self) -> Arc<Krivky> {
         self.verze()
             .map(|v| zam(&v.data.ram).krivky.clone())

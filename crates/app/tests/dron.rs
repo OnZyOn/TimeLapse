@@ -98,7 +98,9 @@ fn dron_vynechany_odhad_a_preskupeni() {
     let _c = cip();
     let d = tempfile::tempdir().unwrap();
     let mut h = s_projektem(d.path(), vec2(1512., 2250.), 1., 6);
-    klepni(&mut h, "Stabilizace");
+    h.state_mut()
+        .nastav_krok(timelapse::aplikace::Krok::Vyrovnani);
+    h.run_steps(3);
     h.state_mut().uprav(|p| {
         zmereno(p, 2, 1.25);
         p.snimky[0].vynechan = true;
@@ -138,7 +140,9 @@ fn dron_dokresleni_okraju_a_zpet() {
     let _c = cip();
     let d = tempfile::tempdir().unwrap();
     let mut h = s_projektem(d.path(), vec2(1512., 2250.), 1., 6);
-    klepni(&mut h, "Stabilizace");
+    h.state_mut()
+        .nastav_krok(timelapse::aplikace::Krok::Vyrovnani);
+    h.run_steps(3);
     assert!(h.query_by_label("Dokreslit okraje").is_none());
 
     h.state_mut().uprav(|p| zmereno(p, 0, 1.));
@@ -209,7 +213,9 @@ fn dron_sekce_rezim_varovani_a_reset() {
     let d = tempfile::tempdir().unwrap();
     let mut h = s_projektem(d.path(), vec2(1512., 2250.), 1., 6);
     assert!(h.query_by_label("Vyrovnat roztřesený záběr").is_none());
-    klepni(&mut h, "Stabilizace");
+    h.state_mut()
+        .nastav_krok(timelapse::aplikace::Krok::Vyrovnani);
+    h.run_steps(3);
     h.get_by_label("Vyrovnat roztřesený záběr");
     // Před prvním měřením se režim nevolí, aplikace ho pozná sama.
     assert!(h.query_by_label("Pohyb kamery: Kamera jede").is_none());
@@ -282,7 +288,9 @@ fn dron_kontrola_ukazuje_neklid() {
         m.kroky = kroky_z_posunu(&m.pozy);
     });
     h.run_steps(2);
-    klepni(&mut h, "Stabilizace");
+    h.state_mut()
+        .nastav_krok(timelapse::aplikace::Krok::Vyrovnani);
+    h.run_steps(3);
     h.get_by_label("Neklid obrazu klesl z 2,4 na 0,4 bodu.");
 }
 
@@ -312,7 +320,9 @@ fn dron_kontrola_mista_a_vynechani_snimku() {
         m.kroky = kroky_z_posunu(&[Poza::default(); 15]);
     });
     h.run_steps(2);
-    klepni(&mut h, "Stabilizace");
+    h.state_mut()
+        .nastav_krok(timelapse::aplikace::Krok::Vyrovnani);
+    h.run_steps(3);
     h.get_by_label("S tímto nastavením je obraz neklidnější než původní záběr. Zkuste nižší sílu nebo vyšší plynulost.");
     h.get_by_label("Obraz ještě cukne na 2 místech.");
     for i in [3, 10, 3] {
@@ -383,7 +393,9 @@ fn dron_neuspesne_prvni_mereni_neprida_krok_zpet() {
     let nazev = p(&h).nazev.clone();
     h.state_mut().uprav(|p| p.nazev = "Změna".into());
     h.run_steps(2);
-    klepni(&mut h, "Stabilizace");
+    h.state_mut()
+        .nastav_krok(timelapse::aplikace::Krok::Vyrovnani);
+    h.run_steps(3);
     klepni(&mut h, "Vyrovnat roztřesený záběr");
     assert!(p(&h).stabilizace.is_none());
     pockej_na_mereni(&mut h);
@@ -410,7 +422,9 @@ fn zmereny_let(d: &std::path::Path, posun: [u32; 6]) -> H {
     h.state_mut()
         .otevri_projekt(projekt, None, timelapse::soubory::Bok::default());
     cekej(&mut h);
-    klepni(&mut h, "Stabilizace");
+    h.state_mut()
+        .nastav_krok(timelapse::aplikace::Krok::Vyrovnani);
+    h.run_steps(3);
     klepni(&mut h, "Vyrovnat roztřesený záběr");
     pockej_na_mereni(&mut h);
     h

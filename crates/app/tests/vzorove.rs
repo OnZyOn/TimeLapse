@@ -7,11 +7,18 @@ use spolecne::*;
 use timelapse::aplikace::Krok;
 
 fn pas(h: &mut H, i: usize, modifiers: Modifiers) {
-    let r = h.state().osa.plocha.unwrap();
-    let bod = pos2(
-        r.left() + r.width() * (i as f32 + 0.5) / h.state().n() as f32,
-        r.bottom() - 12.,
-    );
+    let bod = if h.state().pohled.krok == Krok::Upravy {
+        let j = p(h).klice.range(..=i).count();
+        h.get_by_label(&format!("{j}. DSC_{:04}.jpg", 1201 + i))
+            .rect()
+            .center()
+    } else {
+        let r = h.state().osa.plocha.unwrap();
+        pos2(
+            r.left() + r.width() * (i as f32 + 0.5) / h.state().n() as f32,
+            r.bottom() - 12.,
+        )
+    };
     h.event(Event::ModifiersChanged(modifiers));
     h.event(Event::PointerMoved(bod));
     h.run_steps(1);
@@ -32,7 +39,9 @@ fn pas(h: &mut H, i: usize, modifiers: Modifiers) {
 fn pas_vybere_jednotlive_fotky_i_rozsah_a_preda_je_ai() {
     let _cip = cip();
     let d = tempfile::tempdir().unwrap();
-    let mut h = s_projektem(d.path(), VELKE, 1., 10);
+    let mut h = s_projektem(d.path(), vec2(1800., 945.), 1., 10);
+    h.state_mut().uprav(|p| p.rozmisti_zachytne(10));
+    h.run_steps(3);
     klavesa(&mut h, Modifiers::COMMAND, Key::A);
     assert!(h.state().oznacene().is_empty());
     pas(&mut h, 7, Modifiers::COMMAND);
@@ -45,7 +54,7 @@ fn pas_vybere_jednotlive_fotky_i_rozsah_a_preda_je_ai() {
     assert_eq!(h.state().oznacene(), [5, 6, 7]);
     pas(&mut h, 1, Modifiers::NONE);
     assert_eq!(h.state().pohled.snimek, 1);
-    assert!(h.state().vzorove_pro_ai().is_empty());
+    assert_eq!(h.state().vzorove_pro_ai().len(), p(&h).klice.len());
 }
 
 fn pas_nabidka(h: &mut H, i: usize) {
@@ -74,6 +83,8 @@ fn vyber_prezije_modifikator_pusteny_pred_tlacitkem() {
     let _cip = cip();
     let d = tempfile::tempdir().unwrap();
     let mut h = s_projektem(d.path(), VELKE, 1., 10);
+    h.state_mut().nastav_krok(Krok::Zachytne);
+    h.run_steps(3);
     let mut klik = |i: usize, m: Modifiers| {
         let r = h.state().osa.plocha.unwrap();
         let pos = pos2(
@@ -113,17 +124,24 @@ fn oznaceni_zachova_vzhled_a_tah_upravi_jen_vybrane_klice() {
         ..Default::default()
     };
     h.state_mut().pouzij_vzhled(u.clone());
+    h.state_mut().nastav_krok(Krok::Zachytne);
+    h.run_steps(3);
     pas(&mut h, 3, Modifiers::COMMAND);
     pas(&mut h, 8, Modifiers::COMMAND);
     // Hromadné označení je v nabídce pásu fotek.
     pas_nabidka(&mut h, 3);
-    klepni(&mut h, "Označit jako vzorové");
+    klepni(&mut h, "Označit jako záchytné");
     assert_eq!(p(&h).klice.len(), 3);
     for i in 0..10 {
         let upravy = p(&h).upravy(i);
         assert!((upravy.kontrast - u.kontrast).abs() < 0.001);
         assert_eq!(upravy.expozice, u.expozice);
     }
+    h.state_mut().nastav_krok(Krok::Upravy);
+    h.run_steps(3);
+    pas(&mut h, 3, Modifiers::COMMAND);
+    pas(&mut h, 8, Modifiers::SHIFT);
+    assert_eq!(h.state().oznacene(), [3, 8]);
     let r = h.get_by_label("Expozice").rect();
     tahni(&mut h, r.center(), r.center() + vec2(35., 0.));
     assert!(p(&h).klice[&3].expozice > 0.);
@@ -133,17 +151,20 @@ fn oznaceni_zachova_vzhled_a_tah_upravi_jen_vybrane_klice() {
     assert_eq!(p(&h).klice.len(), 3);
     assert!(p(&h).klice.values().all(|v| *v == u));
     klavesa(&mut h, Modifiers::NONE, Key::Escape);
-    assert_eq!(h.state().vzorove_pro_ai(), [8]);
-    pas(&mut h, 6, Modifiers::NONE);
-    assert!(h.state().vzorove_pro_ai().is_empty());
+    assert_eq!(h.state().vzorove_pro_ai(), [0, 3, 8]);
+    pas(&mut h, 3, Modifiers::NONE);
+    assert_eq!(h.state().vzorove_pro_ai().len(), p(&h).klice.len());
 }
 
 #[test]
-fn vlozeni_na_jednu_oznacenou_vytvori_dalsi_klic() {
+fn vlozeni_na_jednu_oznacenou_zachova_pocet_klicu() {
     let _cip = cip();
     let d = tempfile::tempdir().unwrap();
     let mut h = s_projektem(d.path(), VELKE, 1., 10);
-    h.state_mut().pouzij_vzhled(Upravy::default());
+    h.state_mut().uprav(|p| {
+        p.pridej_zachytnou(4);
+    });
+    h.run_steps(3);
     pas(&mut h, 4, Modifiers::COMMAND);
     let u = Upravy {
         expozice: 1.,
@@ -154,7 +175,8 @@ fn vlozeni_na_jednu_oznacenou_vytvori_dalsi_klic() {
     assert_eq!(p(&h).klice[&4], u);
     assert_eq!(p(&h).klice[&0], Upravy::default());
     h.run_steps(2);
-    klepni(&mut h, "Upravit pomocí AI");
+    assert_eq!(p(&h).klice.len(), 2);
+    klepni(&mut h, "Panel: Asistent");
     assert!(h.state().pohled.asistent);
     assert_eq!(h.state().pohled.krok, Krok::Upravy);
 }
@@ -169,12 +191,9 @@ fn odstraneni_blikani_zapne_volbu_a_lze_ho_vratit_i_s_korekcemi() {
         p.klice.insert(0, Upravy::default());
     });
     h.run_steps(3);
-    // S jedinou vzorovou fotkou je karta malá a dopočet se nenabízí.
-    h.get_by_label("Měnit úpravy v průběhu videa…");
-    assert!(h.query_by_label("Dopočítat zbytek").is_none());
+    h.get_by_label("Dál: Rozpočítání");
+    assert!(h.query_by_label("Na všechny záchytné").is_none());
     assert!(h.query_by_label("Upravit pomocí AI").is_none());
-    // Vypnuté odstranění blikání vede rovnou k exportu.
-    h.get_by_label("Dál: export");
     h.state_mut().nastav_krok(Krok::Deflicker);
     h.run_steps(3);
     klepni(&mut h, "Odstranit blikání");
@@ -198,6 +217,11 @@ fn vlozeni_vzhled_i_reset_nahradi_cely_vyber() {
     let _cip = cip();
     let d = tempfile::tempdir().unwrap();
     let mut h = s_projektem(d.path(), VELKE, 1., 10);
+    h.state_mut().uprav(|p| {
+        p.pridej_zachytnou(3);
+        p.pridej_zachytnou(8);
+    });
+    h.run_steps(3);
     pas(&mut h, 3, Modifiers::COMMAND);
     pas(&mut h, 8, Modifiers::COMMAND);
     let u = Upravy {

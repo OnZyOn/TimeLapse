@@ -62,9 +62,6 @@ pub enum Dialog {
     Prerusit(Dalsi),
     Obnova(Vec<Nedavny>),
     Chybejici,
-    Pruvodce {
-        pocet: usize,
-    },
     SpustitDeflicker,
     Preskupit(usize),
 }
@@ -486,53 +483,6 @@ impl Aplikace {
                 });
                 co
             }
-            Dialog::Pruvodce { pocet: k } => {
-                let n = self.n();
-                titulek(
-                    ui,
-                    t!("Vybrat vzorové fotky…", "Select reference photos…"),
-                    Some(t!(
-                        "Podle změn jasu vybereme vzorové fotky včetně první a poslední. Zachovají si současné úpravy.",
-                        "We’ll pick reference photos based on brightness changes, including the first and last photos. They keep their current edits."
-                    )),
-                );
-                let maximum = n.clamp(2, 12);
-                *k = (*k).clamp(2, maximum);
-                if maximum > 2 {
-                    let mut v = *k as f32;
-                    posuvnik_id(
-                        ui,
-                        "pruvodce-pocet",
-                        t!("Počet vzorových fotek", "Number of reference photos"),
-                        &mut v,
-                        Rozsah {
-                            od: 2.,
-                            do_: maximum as f32,
-                            vychozi: maximum.min(5) as f32,
-                            znamenko: false,
-                            ..Rozsah::STO
-                        },
-                        None,
-                    );
-                    *k = v as usize;
-                }
-                let mut co = Co::Zustat;
-                tlacitka(ui, |ui| {
-                    if Tl::hlavni(t!("Vybrat vzorové fotky", "Select reference photos"))
-                        .vyska(34.)
-                        .povoleno(n > 1)
-                        .ukaz(ui)
-                        .clicked()
-                    {
-                        self.navrhni_klice(*k);
-                        co = Co::Zavrit;
-                    }
-                    if tl(t!("Zrušit", "Cancel")).ukaz(ui).clicked() {
-                        co = Co::Zavrit;
-                    }
-                });
-                co
-            }
             Dialog::Preskupit(delka) => {
                 titulek(
                     ui,
@@ -590,22 +540,6 @@ impl Aplikace {
         }
     }
 
-    pub fn navrhni_klice(&mut self, pocet_: usize) {
-        self.synchronizuj();
-        let nove = self.stroj.navrhni_klice(pocet_);
-        self.oznac_vzorove(&nove);
-        self.osa.zrus_vyber();
-        let k = self.projekt().map_or(0, |p| p.klice.len());
-        self.hlaska(tf!(
-            "Sekvence má {}.",
-            "The sequence has {}.",
-            pocet(
-                k,
-                ["vzorovou fotku", "vzorové fotky", "vzorových fotek"],
-                ["reference photo", "reference photos"]
-            )
-        ));
-    }
     pub fn presmeruj(&mut self, slozka: &std::path::Path) {
         let mut nalezeno = 0;
         self.uprav(|p| nalezeno = p.presmeruj(slozka));
@@ -1010,7 +944,7 @@ impl Aplikace {
             ),
         );
         ui.add_space(20.);
-        nadpis(ui, t!("Asistent", "Assistant"));
+        nadpis(ui, t!("Asistent", "Assistant"));self.vyber_sluzby(ui);
         if self.nastaveni.sluzba == Sluzba::Lokalni {
             odstavec(
                 ui,
@@ -1386,8 +1320,8 @@ fn dialog_zkratek(ui: &mut Ui) -> Co {
         (crate::platforma("⌘E", "Ctrl+E"), "Export"),
         (
             t!(
-                crate::platforma("⌘1 až ⌘5", "Ctrl+1 až Ctrl+5"),
-                crate::platforma("⌘1 to ⌘5", "Ctrl+1 to Ctrl+5")
+                crate::platforma("⌘1 až ⌘9", "Ctrl+1 až Ctrl+9"),
+                crate::platforma("⌘1 to ⌘9", "Ctrl+1 to Ctrl+9")
             ),
             t!("Přejít na krok", "Go to step"),
         ),
@@ -1397,6 +1331,7 @@ fn dialog_zkratek(ui: &mut Ui) -> Co {
         ),
     ];
     let p = [
+        ("C", t!("Ořez", "Crop")),
         (
             t!("Mezerník", "Space"),
             t!("Přehrát nebo pozastavit", "Play or pause"),
@@ -1408,24 +1343,21 @@ fn dialog_zkratek(ui: &mut Ui) -> Co {
         ),
         (
             "↑ ↓",
-            t!(
-                "Na sousední vzorovou fotku",
-                "Previous or next reference photo"
-            ),
+            t!("Na sousední záchytnou fotku", "Previous or next keyframe"),
         ),
         ("Home End", t!("Na začátek, na konec", "Go to start or end")),
         (
             "K",
             t!(
-                "Přidat nebo zrušit vzorovou fotku",
-                "Add or delete reference photo"
+                "Přidat nebo zrušit záchytnou fotku",
+                "Add or delete keyframe"
             ),
         ),
         (
             "Delete",
             t!(
-                "Smazat oblast nebo zrušit vzorovou fotku",
-                "Delete area or reference photo"
+                "Smazat oblast nebo zrušit záchytnou fotku",
+                "Delete area or keyframe"
             ),
         ),
         (

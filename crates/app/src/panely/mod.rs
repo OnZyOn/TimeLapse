@@ -6,9 +6,11 @@ pub mod export;
 mod hdr;
 mod import;
 mod masky;
+mod rozpocet;
 mod tonovani;
 mod upravy;
-mod vzorove;
+mod vyrovnani;
+mod zachytne;
 pub(crate) use hdr::stejne_skupiny;
 pub use hdr::{volba_delky, volba_stredu};
 pub use masky::Nastroj;
@@ -42,15 +44,14 @@ impl Aplikace {
     }
 
     pub(super) fn dalsi_krok(&mut self, ui: &mut Ui) {
-        let (popis, krok) = if self.chybi_deflicker() {
-            (
-                jadro::t!("Dál: odstranit blikání", "Next: remove flicker"),
-                Krok::Deflicker,
-            )
-        } else {
-            (jadro::t!("Dál: export", "Next: export"), Krok::Export)
+        let viditelne = self.viditelne_kroky();
+        let Some(krok) = viditelne
+            .into_iter()
+            .find(|k| (*k as u8) > self.pohled.krok as u8)
+        else {
+            return;
         };
-        if Tl::hlavni(popis)
+        if Tl::hlavni(&jadro::tf!("Dál: {}", "Next: {}", krok.nazev()))
             .sirka(ui.available_width())
             .vyska(36.)
             .ukaz(ui)
@@ -68,11 +69,14 @@ impl Aplikace {
                 pos2(r.right() - OKRAJ, r.top() + 40.),
             ),
         ));
+        self.pohled.asistent &= self.pohled.krok == Krok::Upravy;
         let mut asistent = self.pohled.asistent;
         let w = hlava.available_width();
-        if prepinac(
+        if self.pohled.krok != Krok::Upravy {
+            nadpis(&mut hlava, self.pohled.krok.nazev());
+        } else if prepinac(
             &mut hlava,
-            "Panel",
+            jadro::t!("Panel", "Panel"),
             &mut asistent,
             &[
                 (false, self.pohled.krok.nazev()),
@@ -81,20 +85,13 @@ impl Aplikace {
             w,
         ) {
             self.pohled.asistent = asistent;
-            self.pohled.orez = None;
         }
         ui.painter()
             .hline(r.x_range(), r.top() + 39.5, Stroke::new(1., LINKA));
-        let pata = !self.pohled.asistent && matches!(self.pohled.krok, Krok::Export | Krok::Upravy);
-        let dve_rady = (self.pohled.krok == Krok::Upravy && self.pohled.orez.is_none())
-            || (self.pohled.krok == Krok::Export && self.nabidnout_blikani());
+        let upravy = self.pohled.krok == Krok::Upravy && !self.pohled.asistent;
+        let dve_rady = upravy || (self.pohled.krok == Krok::Export && self.nabidnout_blikani());
         let konec = r.bottom()
-            - if !pata {
-                0.
-            } else if self.pohled.krok == Krok::Upravy
-                && self.pohled.orez.is_none()
-                && self.projekt().is_some_and(|p| p.klice.len() >= 2)
-            {
+            - if upravy && self.projekt().is_some_and(|p| p.klice.len() >= 2) {
                 PATA + 92.
             } else if dve_rady {
                 PATA + 48.
@@ -128,13 +125,17 @@ impl Aplikace {
                             (true, _) => self.panel_asistent(ui),
                             (_, Krok::Import) => self.panel_import(ui),
                             (_, Krok::Hdr) => self.panel_hdr(ui),
+                            (_, Krok::Orez) => self.panel_orez(ui),
+                            (_, Krok::Zachytne) => self.panel_zachytne(ui),
+                            (_, Krok::Rozpocet) => self.panel_rozpocet(ui),
+                            (_, Krok::Vyrovnani) => self.panel_vyrovnani(ui),
                             (_, Krok::Upravy) => self.panel_upravy(ui),
                             (_, Krok::Deflicker) => self.panel_deflicker(ui),
                             (_, Krok::Export) => self.panel_export(ui),
                         }
                     });
             });
-        if pata {
+        {
             let c = Rect::from_min_max(pos2(r.left(), konec), r.max);
             ui.painter()
                 .hline(c.x_range(), c.top() + 0.5, Stroke::new(1., LINKA));
@@ -150,7 +151,8 @@ impl Aplikace {
             );
             match self.pohled.krok {
                 Krok::Export => self.pata_exportu(&mut u, dve_rady),
-                _ => self.pata_uprav(&mut u),
+                Krok::Upravy if upravy => self.pata_uprav(&mut u),
+                _ => self.dalsi_krok(&mut u),
             }
         }
     }

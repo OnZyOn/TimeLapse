@@ -254,12 +254,14 @@ fn kratky_tah_posuvniku_je_jeden_krok_zpet() {
     let d = tempfile::tempdir().unwrap();
     let mut h = s_projektem(d.path(), VELKE, 1., 4);
     let stred = h.get_by_label("Expozice").rect().center();
-    assert!(p(&h).klice.is_empty());
+    assert_eq!(p(&h).klice.len(), 1);
+    assert_eq!(p(&h).klice[&0], jadro::Upravy::default());
     kratky_tah(&mut h, stred + vec2(5., 0.), stred + vec2(35., 0.));
     let expozice = p(&h).upravy(0).expozice;
     assert!(expozice > 0.3);
     h.state_mut().zpet(false);
-    assert!(p(&h).klice.is_empty());
+    assert_eq!(p(&h).klice.len(), 1);
+    assert_eq!(p(&h).klice[&0], jadro::Upravy::default());
     h.state_mut().zpet(true);
     assert_eq!(p(&h).upravy(0).expozice, expozice);
     h.state_mut().zpet(true);

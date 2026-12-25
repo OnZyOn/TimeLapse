@@ -7,15 +7,15 @@ use eframe::egui::{
     self, Align2, Color32, CursorIcon, Id, Painter, Pos2, Rect, Sense, Stroke, StrokeKind,
     TextureId, Ui, Vec2, pos2, vec2,
 };
-use jadro::{Geometrie, Oblast};
+use jadro::Oblast;
 use stroj::{Rezim, StavSnimku};
 
 const LISTA_NAHLEDU: f32 = 40.;
 
-/// Rozpracovaný ořez. Zrušení vrátí původní geometrii.
+/// Snímek pro návrat z ořezu a zvolený poměr stran.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Orez {
-    pub puvodni: Geometrie,
+    pub snimek: usize,
     pub pomer: Pomer,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -739,21 +739,8 @@ impl Aplikace {
     }
 
     pub fn prepni_orez(&mut self) {
-        if self.pohled.orez.take().is_none() {
-            let Some(p) = self.projekt() else { return };
-            let puvodni = p.geometrie.clone();
-            self.pohled.krok = Krok::Upravy;
-            self.pohled.asistent = false;
-            self.pohled.hraje = None;
-            self.pohled.nastroj = Default::default();
-            self.pohled.pred = false;
-            self.pohled.orez = Some(Orez {
-                puvodni,
-                pomer: Pomer::Volny,
-            });
-        }
+        self.nastav_krok(Krok::Orez);
     }
-
     fn orez_ui(&mut self, ui: &mut Ui, plocha: Rect, obraz: Rect, cely: Vec2) {
         let (Some(n), Some(p)) = (&self.pohled.orez, self.projekt()) else {
             return;
