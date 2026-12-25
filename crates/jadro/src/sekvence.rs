@@ -166,6 +166,40 @@ pub fn najdi_fotky(slozka: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(vse)
 }
 
+/// Fotoaparát po IMG_9999 pokračuje od IMG_0001. Vrátí index první fotografie focení,
+/// pokud seřazené názvy vypadají jako takové přetočení, jinak 0.
+fn pretoceni(f: &[Fotka]) -> usize {
+    let mut prvni = None;
+    let mut cisla = Vec::with_capacity(f.len());
+    for a in f {
+        let nazev = a.cesta.file_stem().unwrap_or_default().to_string_lossy();
+        let zaklad = nazev.trim_end_matches(|c: char| c.is_ascii_digit());
+        let cislice = &nazev[zaklad.len()..];
+        let Ok(cislo) = cislice.parse::<u32>() else {
+            return 0;
+        };
+        let rada = (zaklad.to_owned(), cislice.len());
+        if *prvni.get_or_insert_with(|| rada.clone()) != rada {
+            return 0;
+        }
+        cisla.push(cislo);
+    }
+    let Some(rozsah) = prvni
+        .filter(|(_, mist)| *mist >= 4)
+        .and_then(|(_, mist)| 10_u32.checked_pow(mist as u32))
+    else {
+        return 0;
+    };
+    if cisla[0] > 1 || cisla[cisla.len() - 1] != rozsah - 1 {
+        return 0;
+    }
+    // Souvislá řada od 0001 do 9999 takovou mezeru nemá.
+    cisla
+        .windows(2)
+        .position(|w| w[1] - w[0] > rozsah / 2)
+        .map_or(0, |i| i + 1)
+}
+
 /// Pořadí importu podle času, při shodě nebo chybějících časech podle názvu.
 pub fn serad(f: &mut [Fotka]) {
     f.sort_by(|a, b| {
@@ -175,6 +209,8 @@ pub fn serad(f: &mut [Fotka]) {
         )
         .then(a.cesta.cmp(&b.cesta))
     });
+    let zacatek = pretoceni(f);
+    f.rotate_left(zacatek);
     if f.iter().all(|a| a.meta.cas.is_some_and(f64::is_finite)) {
         f.sort_by(|a, b| {
             a.meta
@@ -455,6 +491,40 @@ mod tests {
         let mut v = vec!["IMG_10", "img_9", "IMG_010", "A"];
         v.sort_by(|a, b| prirozene(a, b));
         assert_eq!(v, ["A", "img_9", "IMG_010", "IMG_10"]);
+    }
+
+    #[test]
+    fn razeni_po_pretoceni_cisel() {
+        let serazene = |cisla: &[&str], cas: Option<f64>| {
+            let mut f: Vec<_> = cisla
+                .iter()
+                .map(|n| Fotka {
+                    cesta: format!("DSC_{n}.NEF").into(),
+                    meta: Metadata {
+                        cas,
+                        ..Default::default()
+                    },
+                })
+                .collect();
+            serad(&mut f);
+            f.iter()
+                .map(|a| a.cesta.to_string_lossy()[4..].replace(".NEF", ""))
+                .collect::<Vec<_>>()
+        };
+        let pretocene = ["9998", "9999", "0001", "0002"];
+        for cas in [None, Some(5.)] {
+            assert_eq!(serazene(&["0001", "0002", "9998", "9999"], cas), pretocene);
+        }
+        // Bez obou krajů řady nebo při různých názvech pořadí neměníme.
+        for beze_zmeny in [
+            ["0001", "0002", "9000", "9001"],
+            ["0500", "0501", "9998", "9999"],
+            ["0001", "4000", "7000", "9999"],
+            ["001", "002", "998", "999"],
+            ["0001", "0002", "9999", "9999b"],
+        ] {
+            assert_eq!(serazene(&beze_zmeny, None), beze_zmeny);
+        }
     }
 
     #[test]

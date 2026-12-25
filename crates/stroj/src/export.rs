@@ -39,6 +39,45 @@ fn zaznam(cache: &Path, tmp: &Path) -> std::io::Result<tempfile::NamedTempFile> 
     f.flush()?;
     Ok(f)
 }
+/// Drží záznam o pracovní složce. Musí zaniknout až po ní.
+struct Zaznam {
+    soubor: Option<tempfile::NamedTempFile>,
+    slozka: PathBuf,
+}
+impl Zaznam {
+    fn novy(cache: &Path, tmp: &Path) -> std::io::Result<Self> {
+        Ok(Self {
+            soubor: Some(zaznam(cache, tmp)?),
+            slozka: tmp.to_owned(),
+        })
+    }
+}
+impl Drop for Zaznam {
+    fn drop(&mut self) {
+        // Ovladač exFAT v macOS po zaplnění disku odmítá smazat prázdnou složku až do
+        // nového připojení. Se záznamem ji uklidí příští spuštění.
+        // Zachované výsledky obsahují soubory, ty se uklízet nesmí.
+        if jen_slozky(&self.slozka)
+            && let Some(f) = self.soubor.take()
+        {
+            let _ = f.keep();
+        }
+    }
+}
+/// Složka existuje a kromě podsložek má nejvýš průvodní soubory `._` systému macOS.
+fn jen_slozky(c: &Path) -> bool {
+    fs::read_dir(c).is_ok_and(|mut d| {
+        d.all(|e| {
+            e.is_ok_and(|e| {
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    jen_slozky(&e.path())
+                } else {
+                    e.file_name().to_string_lossy().starts_with("._")
+                }
+            })
+        })
+    })
+}
 fn vlastni(jmeno: &str, zacatek: &str) -> bool {
     jmeno
         .strip_prefix(zacatek)
@@ -73,7 +112,8 @@ pub(super) fn uklid(cache: &Path) {
         }
         if let Ok(m) = fs::symlink_metadata(&cesta)
             && m.is_dir()
-            && identita(&cesta).ok() == Some((disk, id))
+            // Znovu připojený disk může mít jinou identitu. Pak smažeme jen prázdnou složku.
+            && (identita(&cesta).ok() == Some((disk, id)) || jen_slozky(&cesta))
             && fs::remove_dir_all(&cesta).is_ok()
         {
             let _ = fs::remove_file(e.path());
@@ -104,6 +144,49 @@ fn uklid_po_padu() {
     drop(zaznam(&cache, &cizi).unwrap().keep().unwrap());
     uklid(&cache);
     assert!(!c.exists() && jina.exists() && cizi.exists());
+
+    // Disk se po novém připojení hlásí jinak: prázdná složka zmizí, s obsahem zůstane.
+    for (jmeno, soubor) in [
+        (".timelapse-1234567890abcdef", None),
+        (".timelapse-1234567890abcdeh", Some("video.mp4")),
+    ] {
+        let c = nova(jmeno);
+        fs::create_dir(c.join("výstup")).unwrap();
+        fs::write(c.join("._výstup"), "x").unwrap();
+        if let Some(s) = soubor {
+            fs::write(c.join("výstup").join(s), "x").unwrap();
+        }
+        let zapis = serde_json::to_vec(&(0_u64, 0_u64, c.canonicalize().unwrap())).unwrap();
+        fs::write(cache.join("export-1234567890abcdef"), zapis).unwrap();
+        uklid(&cache);
+        assert_eq!(c.exists(), soubor.is_some());
+    }
+}
+
+#[test]
+fn zaznam_zustane_jen_u_nesmazane_prazdne_slozky() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = d.path().join("cache");
+    let zaznamu = || fs::read_dir(&cache).unwrap().count();
+    let c = d.path().join(".timelapse-1234567890abcdef");
+    fs::create_dir(&c).unwrap();
+    // Zachované video se při příštím spuštění smazat nesmí.
+    let z = Zaznam::novy(&cache, &c).unwrap();
+    fs::write(c.join("video.mp4"), "x").unwrap();
+    drop(z);
+    assert_eq!(zaznamu(), 0);
+    fs::remove_file(c.join("video.mp4")).unwrap();
+    // Složka, kterou systém odmítl smazat.
+    drop(Zaznam::novy(&cache, &c).unwrap());
+    assert_eq!(zaznamu(), 1);
+    uklid(&cache);
+    assert!(!c.exists() && zaznamu() == 0);
+    // Běžně smazaná složka.
+    fs::create_dir(&c).unwrap();
+    let z = Zaznam::novy(&cache, &c).unwrap();
+    fs::remove_dir(&c).unwrap();
+    drop(z);
+    assert_eq!(zaznamu(), 0);
 }
 
 fn video(f: Format) -> bool {
@@ -1040,6 +1123,8 @@ impl Prace {
         };
         let zvetseny = Mutex::new(Vec::new());
         misto(slozka, pocet, w, h, &n)?;
+        // Zaniká až po pracovní složce, proto stojí před ní.
+        let _zaznam;
         let tmp = tempfile::Builder::new()
             .prefix(PREDPONA)
             .rand_bytes(16)
@@ -1054,7 +1139,7 @@ impl Prace {
                 }
                 _ => e.into(),
             })?;
-        let _zaznam = zaznam(&self.s.0.exporty, tmp.path())?;
+        _zaznam = Zaznam::novy(&self.s.0.exporty, tmp.path())?;
         let c = tmp.path().join(cil.file_name().ok_or(jadro::t!(
             "Chybí název cíle.",
             "The destination name is missing."

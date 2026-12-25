@@ -164,13 +164,23 @@ impl Disk {
                 .args(["-size", &format!("{mb}m")])
                 .arg(&obraz),
         );
-        spust(
-            std::process::Command::new("/usr/bin/hdiutil")
-                .args(["attach", "-quiet", "-nobrowse", "-mountpoint"])
-                .arg(d.path().join("bod"))
-                .arg(&obraz),
-        );
-        Self(d)
+        let disk = Self(d);
+        disk.pripoj();
+        disk
+    }
+    fn pripoj(&self) {
+        let stav = std::process::Command::new("/usr/bin/hdiutil")
+            .args(["attach", "-quiet", "-nobrowse", "-mountpoint"])
+            .arg(self.bod())
+            .arg(self.0.path().join("disk.dmg"))
+            .status();
+        assert!(stav.unwrap().success());
+    }
+    fn odpoj(&self) {
+        let _ = std::process::Command::new("/usr/bin/hdiutil")
+            .args(["detach", "-quiet", "-force"])
+            .arg(self.bod())
+            .status();
     }
     fn bod(&self) -> PathBuf {
         self.0.path().join("bod")
@@ -179,10 +189,7 @@ impl Disk {
 #[cfg(target_os = "macos")]
 impl Drop for Disk {
     fn drop(&mut self) {
-        let _ = std::process::Command::new("/usr/bin/hdiutil")
-            .args(["detach", "-quiet", "-force"])
-            .arg(self.bod())
-            .status();
+        self.odpoj();
     }
 }
 
@@ -213,6 +220,13 @@ fn plny_disk_behem_exportu() {
         assert!(!cil.exists());
         fs::remove_file(vata).unwrap();
     }
+    // Složku, kterou ovladač exFAT odmítl smazat, uklidí spuštění po novém připojení.
+    let zbyva = || jmena(&disk.bod()).iter().any(|j| j.starts_with(PREDPONA));
+    println!("Zbyla pracovní složka: {}", zbyva());
+    disk.odpoj();
+    disk.pripoj();
+    uklid(&s.0.exporty);
+    assert!(!zbyva());
 }
 
 #[test]
