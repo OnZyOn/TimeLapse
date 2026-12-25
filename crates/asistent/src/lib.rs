@@ -305,7 +305,11 @@ impl Navrh {
             }
         }
         if let Some(x) = &self.export {
-            p.export = x.clone();
+            // Prolnutí asistent nenavrhuje, volba uživatele zůstává.
+            p.export = NastaveniExportu {
+                prolnuti: p.export.prolnuti,
+                ..x.clone()
+            };
         }
         if d != p.deflicker || g != p.geometrie || k != p.klice {
             p.korekce.clear();

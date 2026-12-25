@@ -205,6 +205,62 @@ fn tok_a_video() {
     ))
 }
 #[test]
+fn export_s_prolnutim_konce() {
+    let c = slozka();
+    let c = c.path();
+    let Some(s) = stroj(c) else { return };
+    // Šedé snímky s rostoucím jasem, ať je z výstupu poznat, z čeho vznikl.
+    let fotky: Vec<_> = (0..12)
+        .map(|i| {
+            let cesta = c.join(format!("{i:02}.jpg"));
+            apple::uloz_jpg(&cesta, 64, 48, &vec![[8000 + i * 4000; 4]; 64 * 48], 100).unwrap();
+            Fotka {
+                meta: apple::metadata(&cesta).unwrap(),
+                cesta,
+            }
+        })
+        .collect();
+    let mut p = projekt(fotky);
+    p.export.format = Format::Jpg;
+    p.export.rozliseni = Rozliseni::Puvodni;
+    p.export.kvalita = 100;
+    p.export.fps = 4;
+    let exportuj = |p: &Projekt, jmeno: &str| {
+        s.nastav(p);
+        let cil = c.join(jmeno);
+        s.exportuj(cil.clone(), None);
+        let u = udalost(&s);
+        assert!(matches!(u, Udalost::Exportovano(..)), "{u:?}");
+        najdi_fotky(&cil)
+            .unwrap()
+            .iter()
+            .map(|f| apple::nacti(f, None, None).unwrap().rgb(32, 24)[0])
+            .collect::<Vec<_>>()
+    };
+    let bez = exportuj(&p, "bez");
+    assert_eq!(bez.len(), 12);
+    p.export.prolnuti = 1;
+    let s_prolnutim = exportuj(&p, "s prolnutím");
+    assert_eq!(s_prolnutim.len(), 8);
+    // Načtený obraz je v lineárním světle, šedou proto můžeme přímo míchat.
+    for (j, a) in [(0, 0.), (3, 0.), (4, 0.104), (6, 0.648), (7, 0.896)] {
+        let konec = bez[j + 4];
+        let zacatek = bez[j.saturating_sub(4)];
+        let cekane = konec * (1. - a) + zacatek * a;
+        assert!(
+            (s_prolnutim[j] - cekane).abs() < 0.006,
+            "{j}: {} {cekane}",
+            s_prolnutim[j]
+        );
+    }
+    // Ukázka úseku se neprolíná.
+    s.nastav(&p);
+    let cil = c.join("úsek");
+    s.exportuj(cil.clone(), Some(0..6));
+    assert!(matches!(udalost(&s), Udalost::Exportovano(..)));
+    assert_eq!(najdi_fotky(&cil).unwrap().len(), 6);
+}
+#[test]
 fn preruseni_a_vymena() {
     let c = slozka();
     let c = c.path();

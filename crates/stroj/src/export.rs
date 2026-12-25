@@ -510,7 +510,8 @@ fn srgb(x: f32) -> u16 {
     };
     (y * 65535.).round() as u16
 }
-fn prumer(okno: &VecDeque<Arc<Vystup>>) -> Vec<[u16; 4]> {
+/// Vážený průměr snímků v lineárním světle.
+fn prumer(okno: &[(Arc<Vystup>, f32)]) -> Vec<[u16; 4]> {
     use std::sync::OnceLock;
     static TAB: OnceLock<Vec<f32>> = OnceLock::new();
     static KOD: OnceLock<Vec<u16>> = OnceLock::new();
@@ -518,21 +519,21 @@ fn prumer(okno: &VecDeque<Arc<Vystup>>) -> Vec<[u16; 4]> {
     // I v nejstrmější části sRGB je chyba kvantování pod polovinou úrovně.
     const N: usize = 1 << 20;
     let kod = KOD.get_or_init(|| (0..=N).map(|i| srgb(i as f32 / N as f32)).collect());
-    let mut data = vec![[65535; 4]; okno[0].data.len()];
-    let w = okno[0].sirka as usize;
-    let meritko = N as f32 / okno.len() as f32;
+    let mut data = vec![[65535; 4]; okno[0].0.data.len()];
+    let w = okno[0].0.sirka as usize;
+    let meritko = N as f32 / okno.iter().map(|(_, v)| v).sum::<f32>();
     data.par_chunks_mut(w).enumerate().for_each(|(y, radek)| {
         let mut suma = vec![[0f32; 3]; w];
-        for o in okno {
+        for (o, vaha) in okno {
             for (s, p) in suma.iter_mut().zip(&o.data[y * w..][..w]) {
                 for c in 0..3 {
-                    s[c] += tab[p[c] as usize];
+                    s[c] += tab[p[c] as usize] * vaha;
                 }
             }
         }
         for (p, s) in radek.iter_mut().zip(suma) {
             for c in 0..3 {
-                p[c] = kod[(s[c] * meritko + 0.5) as usize];
+                p[c] = kod[((s[c] * meritko + 0.5) as usize).min(N)];
             }
         }
     });
@@ -1103,8 +1104,15 @@ impl Prace {
         n.format = n.format_cile();
         let delka = n.rozmazani.clamp(1, 9) as usize;
         let prvni = indexy.first().copied();
+        let cele = jeden.is_none() && usek.is_none();
         let (indexy, zapis) = vyber(&indexy, usek, delka);
-        let pocet = zapis.len();
+        // Ukázka úseku ani jediný snímek se neprolínají.
+        let prolnuti = if cele {
+            n.prolnute_snimky(zapis.len())
+        } else {
+            0
+        };
+        let pocet = zapis.len() - prolnuti;
         let Some(prvni) = prvni.filter(|_| pocet > 0) else {
             return Err(jadro::t!("Žádné snímky k exportu.", "No frames to export.").into());
         };
@@ -1167,7 +1175,12 @@ impl Prace {
             self.zajisti_sit()?;
         }
         let dopocet = indexy.iter().any(|&i| p.snimky[i].dopocet.is_some());
-        let mut plan: Vec<_> = indexy.iter().map(|&i| Davka::pro_snimek(p, i)).collect();
+        let skladba = Skladba::nova(indexy.len(), delka, zapis.clone(), prolnuti);
+        let mut plan: Vec<_> = skladba
+            .mista
+            .iter()
+            .map(|m| Davka::pro_snimek(p, indexy[m.zdroj]))
+            .collect();
         let zapisovacu = if zvetseni || film.is_some() || jeden.is_some() {
             1
         } else {
@@ -1176,7 +1189,13 @@ impl Prace {
         let film = Mutex::new(film);
         let bajtu_snimku = w as u64 * h as u64 * 8;
         let rezerva = pamet_zapisu(n.format, w as u64 * h as u64, zvetseni);
-        let (mut fronty, volno) = fronty(rw as u64 * rh as u64 * 8, delka, zapisovacu, rezerva);
+        // Při prolnutí drží okno konec i začátek a každý z nich svůj náhradní snímek.
+        let okno = if prolnuti > 0 {
+            skladba.okno() + 1
+        } else {
+            delka
+        };
+        let (mut fronty, volno) = fronty(rw as u64 * rh as u64 * 8, okno, zapisovacu, rezerva);
         let sousede = if doplnit || dopocet {
             // Jedna práce na celou HDR skupinu, i když ji vyžádá soused.
             for d in &mut plan {
@@ -1224,11 +1243,13 @@ impl Prace {
             None
         };
         self.postup(0, pocet, jadro::t!("Export snímků", "Exporting frames"));
-        let zrno = delka > 1 && p.klice.values().any(|u| u.detail.zrno > 0.);
+        // Zrno patří až na prolnutý obraz, jinak by se průměrováním vytratilo.
+        let po_slozeni = delka > 1 || prolnuti > 0;
+        let zrno = po_slozeni && p.klice.values().any(|u| u.detail.zrno > 0.);
         let prodlouzene = Mutex::new(Vec::new());
         let mut nahrady = proud(
             &plan,
-            delka,
+            &skladba,
             fronty,
             || self.over(),
             |i, k| {
@@ -1274,7 +1295,7 @@ impl Prace {
                 self.over()?;
                 let mut q = v.param(&self.s, i, Rezim::Po, None);
                 v.nastav_okraj(&mut q, i, okraj);
-                q.bez_zrna = delka > 1;
+                q.bez_zrna = po_slozeni;
                 q.geometrie = geometrie(&q.geometrie, zdroj, &n);
                 if pevne {
                     q.max_strana = Some(rw.max(rh));
@@ -1303,12 +1324,14 @@ impl Prace {
                 Ok(ramecek(o, rw, rh))
             },
             |j, mut snimek| {
-                if !zapis.contains(&j) {
-                    return Ok(());
-                }
                 if zrno {
-                    let i = plan[j].i;
-                    let d = p.upravy(i).detail;
+                    let i = indexy[zapis.start + prolnuti + j];
+                    let mut d = p.upravy(i).detail;
+                    if let Some((zacatek, a)) = nabeh(indexy.len(), prolnuti, j) {
+                        let z = p.upravy(indexy[zacatek]).detail;
+                        d.zrno += (z.zrno - d.zrno) * a;
+                        d.velikost_zrna += (z.velikost_zrna - d.velikost_zrna) * a;
+                    }
                     if d.zrno > 0. {
                         Arc::make_mut(&mut snimek)
                             .data
@@ -1318,7 +1341,6 @@ impl Prace {
                     }
                 }
                 let data = snimek.data.as_slice();
-                let j = j - zapis.start;
                 self.postup(j, pocet, jadro::t!("Export snímků", "Exporting frames"));
                 let mut pamet;
                 let data = if zvetseni {
@@ -1429,10 +1451,7 @@ fn prolnuti_a_okraje() {
         vyska: 1,
         data: vec![[x, x, x, 65535]],
     };
-    let a = prumer(&VecDeque::from([
-        Arc::new(pixel(0)),
-        Arc::new(pixel(65535)),
-    ]));
+    let a = prumer(&[(Arc::new(pixel(0)), 1.), (Arc::new(pixel(65535)), 1.)]);
     assert!(a[0][0].abs_diff(48192) < 2);
     let b = ramecek(pixel(444), 3, 3);
     assert_eq!(b.data[4][1], 444);
@@ -1729,10 +1748,88 @@ impl StavProudu {
     }
 }
 
+/// Jedno vykreslení v plánu.
+struct Misto {
+    /// Pořadí mezi exportovanými snímky.
+    zdroj: usize,
+    /// 0 běží do konce videa, 1 je začátek přidaný k prolnutí. V obou proudech
+    /// snímky následují po sobě, náhradu za vadný proto hledáme uvnitř proudu.
+    proud: usize,
+}
+/// Co se vykreslí a z čeho vznikne každý výstupní snímek. Snímky začátku se
+/// vykreslují vedle konce, se kterým se prolínají, takže v paměti nečekají.
+struct Skladba {
+    mista: Vec<Misto>,
+    /// Pro každý výstup místa v plánu a jejich váhy.
+    vystupy: Vec<Vec<(usize, f32)>>,
+}
+/// Kterým snímkem začátku a jakou vahou se prolne výstup `j`. `n` je počet
+/// snímků a `k` z nich se přesouvá ze začátku na konec.
+fn nabeh(n: usize, k: usize, j: usize) -> Option<(usize, f32)> {
+    let m = j.checked_sub(n - 2 * k).filter(|&m| m < k)?;
+    let t = (m + 1) as f32 / (k + 1) as f32;
+    Some((m, t * t * (3. - 2. * t)))
+}
+impl Skladba {
+    /// `delka` je okno rozmazání. Bez prolnutí vzniknou výstupy z `zapis`,
+    /// s prolnutím `k` snímků z celé řady `n` snímků a `zapis` ji musí pokrýt.
+    fn nova(n: usize, delka: usize, zapis: Range<usize>, k: usize) -> Self {
+        let pocet = if k > 0 { n - k } else { zapis.len() };
+        let mut mista = Vec::new();
+        let mut vystupy = Vec::with_capacity(pocet);
+        // Dvojice (snímek, místo v plánu) z předchozího výstupu. Co dál nenavazuje,
+        // uvolníme a při další potřebě vykreslíme znovu.
+        let mut drzene: Vec<(usize, usize)> = Vec::new();
+        for j in 0..pocet {
+            let casti = match nabeh(n, k, j) {
+                Some((m, a)) => vec![(zapis.start + k + j, 1. - a, 0), (m, a, 1)],
+                None => vec![(zapis.start + k + j, 1., 0)],
+            };
+            let mut nove = Vec::new();
+            let mut smes: Vec<(usize, f32)> = Vec::new();
+            for &(stred, vaha, proud) in &casti {
+                let okno = stred.saturating_sub((delka - 1) / 2)..(stred + 1 + delka / 2).min(n);
+                // Samotné okno má celé váhy, průměr tak vyjde přesně.
+                let vaha = if casti.len() == 1 {
+                    1.
+                } else {
+                    vaha / okno.len() as f32
+                };
+                for zdroj in okno {
+                    let misto = drzene
+                        .iter()
+                        .chain(&nove)
+                        .find(|x| x.0 == zdroj)
+                        .map_or_else(
+                            || {
+                                mista.push(Misto { zdroj, proud });
+                                mista.len() - 1
+                            },
+                            |x| x.1,
+                        );
+                    if let Some(x) = smes.iter_mut().find(|x| x.0 == misto) {
+                        x.1 += vaha;
+                    } else {
+                        nove.push((zdroj, misto));
+                        smes.push((misto, vaha));
+                    }
+                }
+            }
+            drzene = nove;
+            vystupy.push(smes);
+        }
+        Self { mista, vystupy }
+    }
+    /// Nejvíc snímků, které skládání potřebuje zároveň.
+    fn okno(&self) -> usize {
+        self.vystupy.iter().map(Vec::len).max().unwrap_or(0)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn proud(
     plan: &[Davka],
-    delka: usize,
+    skladba: &Skladba,
     fronty: Fronty,
     over: impl Fn() -> Vysledek<()> + Sync,
     cti: impl Fn(usize, usize) -> Vysledek<Vysledek<Obraz>> + Sync,
@@ -1753,7 +1850,7 @@ fn proud(
         let kontrola = &kontrola;
         let (zdroj, zdroje) = sync_channel::<Vysledek<Obraz>>(0);
         let (uvolni, uvolneno) = std::sync::mpsc::channel();
-        let (obraz, obrazy) = sync_channel::<Arc<Vystup>>(0);
+        let (obraz, obrazy) = sync_channel::<(usize, Arc<Vystup>)>(0);
         let (vystup, vystupy) = sync_channel::<(usize, Arc<Vystup>)>(fronty.kapacita);
         // Každý konec kanálu vlastní jen jeho stupeň. Při chybě se sousedé
         // odblokují i při plné frontě. Potvrzení GPU nikdy neblokuje.
@@ -1773,11 +1870,22 @@ fn proud(
             });
         }
         drop(vystupy);
-        s.spawn(move || stav.spust(|| rozmaz(plan.len(), delka, kontrola, obrazy, vystup)));
+        s.spawn(move || stav.spust(|| rozmaz(&skladba.vystupy, kontrola, obrazy, vystup)));
         let vykresli = &vykresli;
         let nahrady = &mut nahrady;
         s.spawn(move || {
-            stav.spust(|| kresli(plan, kontrola, vykresli, zdroje, uvolni, obraz, nahrady))
+            stav.spust(|| {
+                kresli(
+                    plan,
+                    &skladba.mista,
+                    kontrola,
+                    vykresli,
+                    zdroje,
+                    uvolni,
+                    obraz,
+                    nahrady,
+                )
+            })
         });
         stav.spust(|| dekoduj(plan, fronty.zdroje, kontrola, &cti, &sluc, zdroj, uvolneno));
     });
@@ -1862,98 +1970,112 @@ fn dekoduj(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn kresli(
     plan: &[Davka],
+    mista: &[Misto],
     kontrola: &impl Fn() -> Vysledek<()>,
     vykresli: &impl Fn(usize, Obraz) -> Vysledek<Vystup>,
     zdroje: Receiver<Vysledek<Obraz>>,
     uvolni: Sender<()>,
-    obraz: SyncSender<Arc<Vystup>>,
+    obraz: SyncSender<(usize, Arc<Vystup>)>,
     nahrady: &mut Vec<usize>,
 ) -> Vysledek<()> {
     // Mezeru vyřeší až nejbližší dobrý snímek zprava. Sdílíme hotové
     // pixely, takže ani dlouhá řada chyb nevyvolá další čtení RAW.
-    let mut minuly: Option<(usize, Arc<Vystup>)> = None;
-    let mut chyby = Vec::new();
+    let mut minuly: [Option<(usize, Arc<Vystup>)>; 2] = [None, None];
+    let mut chyby: [Vec<usize>; 2] = Default::default();
+    let konec = [0, 1].map(|p| mista.iter().rposition(|m| m.proud == p));
     for (j, d) in plan.iter().enumerate() {
         let Ok(r) = zdroje.recv() else { return Ok(()) };
         kontrola()?;
-        if chyby.is_empty() && r.is_ok() {
-            minuly = None;
+        let Misto { zdroj, proud } = mista[j];
+        if chyby[proud].is_empty() && r.is_ok() {
+            minuly[proud] = None;
         }
         let novy = match r {
-            Ok(o) => Some((j, Arc::new(vykresli(d.i, o)?))),
+            Ok(o) => Some((zdroj, Arc::new(vykresli(d.i, o)?))),
             Err(e) if plan.len() == 1 => return Err(e),
             Err(e) => {
-                if chyby.len() == 9 {
+                if chyby[proud].len() == 9 {
                     return Err(jadro::tf!(
                         "Nelze přečíst 10 snímků za sebou. Zkontrolujte zdrojový disk. {e}",
                         "Couldn’t read 10 consecutive frames. Check the source drive. {e}"
                     )
                     .into());
                 }
-                chyby.push(j);
+                chyby[proud].push(j);
                 None
             }
         };
         let _ = uvolni.send(());
-        if novy.is_none() && j + 1 < plan.len() {
+        if novy.is_none() && konec[proud] != Some(j) {
             continue;
         }
-        for k in chyby.drain(..) {
+        for k in chyby[proud].drain(..) {
             kontrola()?;
-            let (_, o) = minuly
+            let (_, o) = minuly[proud]
                 .iter()
                 .chain(&novy)
-                .min_by_key(|(l, _)| l.abs_diff(k))
+                .min_by_key(|(z, _)| z.abs_diff(mista[k].zdroj))
+                // Celý krátký začátek může být vadný, pak poslouží druhý proud.
+                .or(minuly[1 - proud].as_ref())
                 .ok_or(jadro::t!("Žádný čitelný snímek.", "No readable frames."))?;
             nahrady.push(plan[k].i + 1);
-            if obraz.send(o.clone()).is_err() {
+            if obraz.send((k, o.clone())).is_err() {
                 return Ok(());
             }
         }
-        if let Some((_, o)) = &novy
-            && obraz.send(o.clone()).is_err()
-        {
-            return Ok(());
+        if let Some((_, o)) = &novy {
+            if obraz.send((j, o.clone())).is_err() {
+                return Ok(());
+            }
+            minuly[proud] = novy;
         }
-        minuly = novy;
     }
     Ok(())
 }
 
 fn rozmaz(
-    pocet: usize,
-    delka: usize,
+    vystupy: &[Vec<(usize, f32)>],
     kontrola: &impl Fn() -> Vysledek<()>,
-    obrazy: Receiver<Arc<Vystup>>,
+    obrazy: Receiver<(usize, Arc<Vystup>)>,
     vystup: SyncSender<(usize, Arc<Vystup>)>,
 ) -> Vysledek<()> {
-    let mut okno = VecDeque::new();
-    let mut prvni = 0;
-    let mut dalsi = 0;
-    for j in 0..pocet {
-        kontrola()?;
-        while prvni < j.saturating_sub((delka - 1) / 2) {
-            okno.pop_front();
-            prvni += 1;
+    let mut posledni = std::collections::HashMap::new();
+    for (j, smes) in vystupy.iter().enumerate() {
+        for &(misto, _) in smes {
+            posledni.insert(misto, j);
         }
-        while dalsi < (j + 1 + delka / 2).min(pocet) {
-            let Ok(o) = obrazy.recv() else { return Ok(()) };
-            okno.push_back(o);
-            dalsi += 1;
+    }
+    let mut drzene = std::collections::HashMap::new();
+    for (j, smes) in vystupy.iter().enumerate() {
+        kontrola()?;
+        while smes.iter().any(|(m, _)| !drzene.contains_key(m)) {
+            let Ok((m, o)) = obrazy.recv() else {
+                return Ok(());
+            };
+            drzene.insert(m, o);
         }
         kontrola()?;
-        let o = if delka == 1 {
-            prvni += 1;
-            okno.pop_front().unwrap()
-        } else if okno.len() == 1 {
-            okno[0].clone()
+        let mut vstupy: Vec<(Arc<Vystup>, f32)> = smes
+            .iter()
+            .map(|&(m, vaha)| {
+                let o = if posledni[&m] == j {
+                    drzene.remove(&m).unwrap()
+                } else {
+                    drzene[&m].clone()
+                };
+                (o, vaha)
+            })
+            .collect();
+        let o = if vstupy.len() == 1 {
+            vstupy.pop().unwrap().0
         } else {
             Arc::new(Vystup {
-                sirka: okno[0].sirka,
-                vyska: okno[0].vyska,
-                data: prumer(&okno),
+                sirka: vstupy[0].0.sirka,
+                vyska: vstupy[0].0.vyska,
+                data: prumer(&vstupy),
             })
         };
         if vystup.send((j, o)).is_err() {
@@ -1999,7 +2121,7 @@ mod testy_proudu {
             .collect();
         proud(
             &plan,
-            1,
+            &Skladba::nova(plan.len(), 1, 0..plan.len(), 0),
             fronty(8, 1, 1, 0).0,
             || {
                 if stop.load(Relaxed) {
@@ -2112,7 +2234,7 @@ mod testy_proudu {
         let data = Mutex::new([None; 20]);
         proud(
             &plan,
-            3,
+            &Skladba::nova(plan.len(), 3, 0..plan.len(), 0),
             fronty(8, 3, 3, 0).0,
             || Ok(()),
             |i, k| {
@@ -2144,13 +2266,166 @@ mod testy_proudu {
         }
     }
 
+    /// Snímky a váhy každého výstupu podle pořadí ve zdroji, váhy se součtem 1.
+    fn slozeni(s: &Skladba) -> Vec<Vec<(usize, f32)>> {
+        s.vystupy
+            .iter()
+            .map(|smes| {
+                let soucet: f32 = smes.iter().map(|x| x.1).sum();
+                let mut v: Vec<_> = smes
+                    .iter()
+                    .map(|&(m, v)| (s.mista[m].zdroj, v / soucet))
+                    .collect();
+                v.sort_by_key(|x| x.0);
+                v
+            })
+            .collect()
+    }
+
+    #[test]
+    fn skladba_prolnuti() {
+        // Bez prolnutí se nic nemění: každý snímek jednou a ve zdrojovém pořadí.
+        for delka in [1, 4, 9] {
+            let s = Skladba::nova(20, delka, 0..20, 0);
+            assert!(s.mista.iter().map(|m| m.zdroj).eq(0..20));
+            assert!(s.mista.iter().all(|m| m.proud == 0));
+            assert!(s.vystupy.iter().flatten().all(|x| x.1 == 1.));
+            assert_eq!(s.okno(), delka);
+        }
+        let usek = Skladba::nova(6, 4, 1..3, 0);
+        assert!(usek.mista.iter().map(|m| m.zdroj).eq(0..5));
+        assert_eq!(usek.vystupy.len(), 2);
+
+        // Deset snímků, tři se přesouvají na konec.
+        let s = Skladba::nova(10, 1, 0..10, 3);
+        let v = slozeni(&s);
+        assert_eq!(v.len(), 7);
+        for (j, v) in v[..4].iter().enumerate() {
+            assert_eq!(v, &[(j + 3, 1.)]);
+        }
+        for (m, v) in v[4..].iter().enumerate() {
+            assert_eq!([v[0].0, v[1].0], [m, 7 + m]);
+            assert!((v[0].1 + v[1].1 - 1.).abs() < 1e-6);
+        }
+        // Začátek nabíhá plynule: 0,25, 0,5 a 0,75 po vyhlazení.
+        let zacatek: Vec<_> = v[4..].iter().map(|v| v[0].1).collect();
+        assert_eq!(zacatek, [0.15625, 0.5, 0.84375]);
+        // Konec a začátek se kreslí vedle sebe, nic se nedrží dopředu.
+        let poradi: Vec<_> = s.mista.iter().map(|m| m.zdroj).collect();
+        assert_eq!(poradi, [3, 4, 5, 6, 7, 0, 8, 1, 9, 2]);
+        assert_eq!(s.okno(), 2);
+
+        // Nejdelší možné prolnutí a okno přes spoj.
+        for n in 2..24 {
+            for delka in 1..=9 {
+                for k in 1..=n / 2 {
+                    let s = Skladba::nova(n, delka, 0..n, k);
+                    let v = slozeni(&s);
+                    assert_eq!(v.len(), n - k);
+                    for (j, v) in v.iter().enumerate() {
+                        let okno = |x: usize| {
+                            x.saturating_sub((delka - 1) / 2)..(x + 1 + delka / 2).min(n)
+                        };
+                        let a = nabeh(n, k, j);
+                        for &(zdroj, vaha) in v {
+                            let podil = |x: usize, celek: f32| {
+                                if okno(x).contains(&zdroj) {
+                                    celek / okno(x).len() as f32
+                                } else {
+                                    0.
+                                }
+                            };
+                            let cekana = a.map_or_else(
+                                || podil(k + j, 1.),
+                                |(m, a)| podil(k + j, 1. - a) + podil(m, a),
+                            );
+                            assert!((vaha - cekana).abs() < 1e-5);
+                        }
+                        assert!((v.iter().map(|x| x.1).sum::<f32>() - 1.).abs() < 1e-5);
+                    }
+                    assert!(s.okno() <= 2 * delka);
+                    // Uvnitř proudu jdou snímky po sobě vzestupně.
+                    for proud in 0..2 {
+                        let z = s.mista.iter().filter(|m| m.proud == proud);
+                        assert!(z.map(|m| m.zdroj).is_sorted_by(|a, b| a < b));
+                    }
+                }
+            }
+        }
+        // Rozmazaný první snímek videa sahá i před spoj.
+        let v = slozeni(&Skladba::nova(20, 3, 0..20, 5));
+        assert!(v[0].iter().map(|x| x.0).eq(4..7));
+    }
+
+    #[test]
+    fn prolnuti_s_vadnymi_snimky() {
+        // Vadný snímek nahradí soused ve zdroji, ne soused v plánu vykreslení.
+        for (vady, cekane) in [
+            (vec![1], vec![2]),
+            (vec![8], vec![9]),
+            (vec![0, 1], vec![1, 2]),
+        ] {
+            let skladba = Skladba::nova(12, 1, 0..12, 3);
+            let plan: Vec<_> = skladba
+                .mista
+                .iter()
+                .map(|m| Davka::nova(m.zdroj, [(6000, 4000)].into_iter()))
+                .collect();
+            let data = Mutex::new(vec![0; 9]);
+            let nahrady = proud(
+                &plan,
+                &skladba,
+                fronty(8, 3, 1, 0).0,
+                || Ok(()),
+                |i, _| {
+                    Ok(if vady.contains(&i) {
+                        Err("vada".into())
+                    } else {
+                        Ok(Obraz::z_funkce(1, 1, |_, _| [i as f32; 3]))
+                    })
+                },
+                |_, mut fotky| Ok(fotky.remove(0)),
+                |_, o| {
+                    Ok(Vystup {
+                        sirka: 1,
+                        vyska: 1,
+                        data: vec![[o.rgb(0, 0)[0] as u16 * 5000; 4]],
+                    })
+                },
+                |j, o| {
+                    zam(&data)[j] = o.data[0][0];
+                    Ok(())
+                },
+            )
+            .unwrap();
+            let mut nahrady = nahrady;
+            nahrady.sort_unstable();
+            nahrady.dedup();
+            assert_eq!(nahrady, cekane);
+            let hodnota = |i: usize| {
+                let dobry = (0..12)
+                    .filter(|x| !vady.contains(x))
+                    .min_by_key(|x| x.abs_diff(i))
+                    .unwrap();
+                linear((dobry * 5000) as f32 / 65535.)
+            };
+            for (j, &x) in zam(&data).iter().enumerate() {
+                let cekane = match nabeh(12, 3, j) {
+                    Some((m, a)) => hodnota(j + 3) * (1. - a) + hodnota(m) * a,
+                    None => hodnota(j + 3),
+                };
+                assert!(x.abs_diff(srgb(cekane)) <= 1, "{vady:?} {j}");
+            }
+        }
+    }
+
     #[test]
     fn predcasny_konec_gpu() {
         let e = s_limitem(|| {
             let plan: Vec<_> = (0..8).map(|i| davka(i, 50000)).collect();
             proud(
                 &plan,
-                5,
+                &Skladba::nova(plan.len(), 5, 0..plan.len(), 0),
                 fronty(8, 5, 3, 0).0,
                 || Ok(()),
                 |_, _| Ok(Ok(Obraz::z_funkce(1, 1, |_, _| [0.; 3]))),
@@ -2214,7 +2489,7 @@ fn dopocet_v_proudu() {
     let pocet = std::sync::atomic::AtomicUsize::new(0);
     let vady = proud(
         &plan,
-        3,
+        &Skladba::nova(plan.len(), 3, 0..plan.len(), 0),
         Fronty {
             zdroje: 3 * b,
             kapacita: 0,

@@ -209,13 +209,40 @@ fn varovani_velikosti(e: &NastaveniExportu, w: u32, h: u32, snimku: usize) -> Op
     })
 }
 
-fn pocet_snimku(p: &Projekt, usek: bool, od: usize, fps: u32) -> usize {
+/// Počet snímků výsledku. Celý export s prolnutím je o prolnuté snímky kratší.
+fn pocet_snimku(p: &Projekt, usek: bool, od: usize, e: &NastaveniExportu) -> usize {
     let rozsah = if usek {
-        ukazka(p, od, fps)
+        ukazka(p, od, e.fps)
     } else {
         0..p.snimky.len()
     };
-    rozsah.filter(|&i| !p.snimky[i].vynechan).count()
+    let n = rozsah.filter(|&i| !p.snimky[i].vynechan).count();
+    if usek { n } else { n - e.prolnute_snimky(n) }
+}
+
+/// Věta pod volbou prolnutí, když je zapnutá. `snimku` je počet před prolnutím.
+fn popis_prolnuti(e: &NastaveniExportu, snimku: usize) -> String {
+    let fps = e.fps.max(1) as usize;
+    let prolnute = e.prolnute_snimky(snimku);
+    let veta = jadro::t!(
+        "Začátek videa se na konci prolne přes závěr, takže ve smyčce není vidět spoj.",
+        "The beginning fades in over the ending, so the loop has no visible seam."
+    );
+    if prolnute == 0 {
+        jadro::t!(
+            "Na prolnutí je video moc krátké.",
+            "The video is too short to crossfade."
+        )
+        .to_owned()
+    } else if prolnute < fps * usize::from(e.prolnuti) {
+        let s = cislo(prolnute as f64 / fps as f64, 1);
+        jadro::tf!(
+            "{veta} Video je krátké, prolnutí potrvá jen {s} s.",
+            "{veta} The video is short, so the crossfade lasts only {s} s."
+        )
+    } else {
+        veta.to_owned()
+    }
 }
 
 fn formaty() -> [(Format, &'static str, &'static str); 5] {
@@ -941,6 +968,49 @@ impl Aplikace {
                     popis.to_owned()
                 },
             );
+            ui.add_enabled_ui(!self.panel.export.jen_usek, |ui| {
+                let mut zapnuto = e.prolnuti > 0;
+                if vypinac(
+                    ui,
+                    jadro::t!("Prolnutí konce se začátkem", "Loop crossfade"),
+                    &mut zapnuto,
+                )
+                .changed()
+                {
+                    e.prolnuti = if zapnuto { 3 } else { 0 };
+                }
+                if e.prolnuti > 0 {
+                    let mut s = e.prolnuti as f32;
+                    if posuvnik_id(
+                        ui,
+                        "Délka prolnutí",
+                        jadro::t!("Délka prolnutí", "Fade length"),
+                        &mut s,
+                        Rozsah {
+                            od: 1.,
+                            do_: 30.,
+                            vychozi: 3.,
+                            jednotka: "\u{a0}s",
+                            ..Rozsah::KLADNY
+                        },
+                        None,
+                    ) {
+                        e.prolnuti = s.round() as u8;
+                    }
+                    let popis = if self.panel.export.jen_usek {
+                        jadro::t!(
+                            "Ukázka úseku se neprolíná.",
+                            "A segment is exported without the crossfade."
+                        )
+                        .to_owned()
+                    } else {
+                        let p = self.projekt().unwrap();
+                        let snimku = p.snimky.iter().filter(|s| !s.vynechan).count();
+                        popis_prolnuti(&e, snimku)
+                    };
+                    odstavec(ui, popis);
+                }
+            });
 
             delitko(ui);
             nadpis(ui, jadro::t!("Výsledek", "Output"));
@@ -962,7 +1032,7 @@ impl Aplikace {
                 );
             }
             let p = self.projekt().unwrap();
-            let snimku = pocet_snimku(p, self.panel.export.jen_usek, self.pohled.snimek, e.fps);
+            let snimku = pocet_snimku(p, self.panel.export.jen_usek, self.pohled.snimek, &e);
             if let Some((w, h)) = self.stroj.rozmery_exportu(&ucinne) {
                 let puvodni = NastaveniExportu {
                     rozliseni: Rozliseni::Puvodni,
@@ -1149,7 +1219,7 @@ impl Aplikace {
     pub(super) fn pata_exportu(&mut self, ui: &mut Ui, oba: bool) {
         let Some(p) = self.projekt() else { return };
         let (e, podpora) = self.ucinne_nastaveni(&p.export);
-        let snimku = pocet_snimku(p, self.panel.export.jen_usek, self.pohled.snimek, e.fps);
+        let snimku = pocet_snimku(p, self.panel.export.jen_usek, self.pohled.snimek, &e);
         let umi = snimku > 0 && podpora == Some(true);
         let bezi = self.uloha(Uloha::Export);
         let povoleno = umi && bezi.is_none() && self.panel.export.ceka.is_none();
