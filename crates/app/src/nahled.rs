@@ -452,8 +452,9 @@ impl Aplikace {
                 obraz = obraz_od(self, velikost);
             }
         }
-        let kresli_oblast =
-            self.pohled.krok == Krok::Deflicker && !self.pohled.asistent && !orezava;
+        let blikani = self.pohled.krok == Krok::Deflicker && !self.pohled.asistent && !orezava;
+        let nebe = blikani && self.projekt().is_some_and(|p| p.deflicker.nebe);
+        let kresli_oblast = blikani && !nebe && self.vybrana_oblast();
         let tah_nastroje = self.obsluz_nastroj(ui, &o, obraz);
         if o.dragged() && !tah_nastroje && !kresli_oblast && self.pohled.meritko != 0. {
             self.pohled.stred -= o.drag_delta() / velikost;
@@ -522,7 +523,7 @@ impl Aplikace {
             let q = p.with_clip_rect(plocha);
             ztmav_okraje(&q, obraz, r);
             q.rect_stroke(r, 0., Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
-        } else if kresli_oblast {
+        } else if blikani {
             self.oblasti_ui(ui, &o, plocha, obraz);
         } else {
             self.kresli_nastroj(&p.with_clip_rect(plocha.intersect(obraz)), obraz);
@@ -778,10 +779,75 @@ impl Aplikace {
         }
     }
 
+    pub(crate) fn id_oblasti(&self) -> Option<egui::Id> {
+        self.otevreny
+            .as_ref()
+            .map(|o| egui::Id::unique(("zdroj_jasu", &o.rozpracovana)))
+    }
+
+    pub(crate) fn vybrana_oblast(&self) -> bool {
+        self.projekt().is_some_and(|p| {
+            !p.deflicker.oblasti.is_empty()
+                || self
+                    .id_oblasti()
+                    .is_some_and(|id| self.ctx.data(|d| d.get_temp::<bool>(id).unwrap_or(false)))
+        })
+    }
+
     fn oblasti_ui(&mut self, ui: &mut Ui, platno: &egui::Response, plocha: Rect, obraz: Rect) {
         let Some(p) = self.projekt() else { return };
         let oblasti = p.deflicker.oblasti.clone();
         let q = ui.painter().with_clip_rect(plocha);
+        if p.deflicker.nebe {
+            if let Some(stroj::StavNebe::Nalezena(maska)) = self.stroj.stav_nebe() {
+                let id = egui::Id::unique("prekryti_nebe");
+                let cache = ui.data(|data| {
+                    data.get_temp::<(std::sync::Arc<stroj::MaskaNebe>, egui::TextureHandle)>(id)
+                });
+                let textura = match cache {
+                    Some((predchozi, textura)) if std::sync::Arc::ptr_eq(&predchozi, &maska) => {
+                        textura
+                    }
+                    _ => {
+                        let pixels = maska
+                            .vahy
+                            .iter()
+                            .map(|vaha| {
+                                Color32::from_rgba_unmultiplied(
+                                    35,
+                                    136,
+                                    255,
+                                    (120. * vaha.clamp(0., 1.)) as u8,
+                                )
+                            })
+                            .collect();
+                        let obraz = egui::ColorImage::new(
+                            [maska.sirka as usize, maska.vyska as usize],
+                            pixels,
+                        );
+                        let textura = ui.ctx().load_texture(
+                            "maska nebe",
+                            obraz,
+                            egui::TextureOptions::LINEAR,
+                        );
+                        ui.data_mut(|data| data.insert_temp(id, (maska, textura.clone())));
+                        textura
+                    }
+                };
+                q.image(
+                    textura.id(),
+                    obraz,
+                    Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                    Color32::WHITE,
+                );
+            }
+            self.nahled.nova_oblast = None;
+            return;
+        }
+        if !self.vybrana_oblast() {
+            self.nahled.nova_oblast = None;
+            return;
+        }
         let na_podil = |b: Pos2| {
             ((b - obraz.min) / obraz.size())
                 .to_pos2()
@@ -899,27 +965,6 @@ impl Aplikace {
         }
         if let Some((k, o)) = zmena {
             self.uprav(|p| p.deflicker.oblasti[k] = srovnej(o));
-        }
-        if oblasti.is_empty() {
-            let s = jadro::t!(
-                "Měří se celý snímek. Tažením myší vyznačte klidnou část, třeba oblohu.",
-                "Metering the whole frame. Drag to select an area with little movement, such as the sky."
-            );
-            let w = (sirka(ui, s, male()) + 28.).min(plocha.width() - 32.);
-            let r = Rect::from_center_size(
-                pos2(plocha.center().x, plocha.bottom() - 30.),
-                vec2(w, 28.),
-            );
-            q.rect_filled(r, 14., Color32::from_rgba_unmultiplied(24, 24, 22, 225));
-            text_do(
-                &q,
-                r.center(),
-                Align2::CENTER_CENTER,
-                s,
-                male(),
-                TEXT,
-                w - 24.,
-            );
         }
     }
 

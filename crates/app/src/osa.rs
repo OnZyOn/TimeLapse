@@ -20,6 +20,14 @@ const RADEK_KLICU: f32 = 28.;
 const NAHRAT_NAJEDNOU: usize = 6;
 const PAMET_PASU: usize = 300;
 
+#[derive(Clone, Copy)]
+struct TahBoduJasu {
+    snimek: usize,
+    zaklad: f32,
+    stred: f32,
+    rozsah: f32,
+}
+
 struct Zmensenina {
     textura: egui::TextureHandle,
     maly: Arc<Maly>,
@@ -422,8 +430,11 @@ impl Aplikace {
                     .is_some_and(|p| p.deflicker.zapnuto && !p.korekce.is_empty())
                     && (ma_body(&self.krivky.po) || ma_body(&self.krivky.cil)));
         }
-        let graf = self.osa.zobrazeny_graf;
-        let pas = if graf {
+        let blikani = self.pohled.krok == crate::aplikace::Krok::Deflicker;
+        let graf = blikani || self.osa.zobrazeny_graf;
+        let pas = if blikani {
+            44.
+        } else if graf {
             (vyska * 0.36).clamp(50., 96.)
         } else {
             vyska - RADEK_KLICU
@@ -491,9 +502,11 @@ impl Aplikace {
                 ui.scope_id().with(("hledani", k)),
                 Sense::click_and_drag(),
             );
-            if (o.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down())
-                || o.dragged_by(egui::PointerButton::Primary)
-                || (o.clicked() && ui.input(|v| v.pointer.primary_pressed())))
+            let upravuje_krivku = k == 0 && self.krivky_ui(ui, &o, c, &m, n);
+            if !upravuje_krivku
+                && (o.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down())
+                    || o.dragged_by(egui::PointerButton::Primary)
+                    || (o.clicked() && ui.input(|v| v.pointer.primary_pressed())))
                 && let Some(b) = o.interact_pointer_pos()
             {
                 let i = m.snimek(b.x, n);
@@ -515,9 +528,7 @@ impl Aplikace {
                 jadro::t!("Filmový pás", "Filmstrip"),
             ][k];
             o.widget_info(|| WidgetInfo::labeled(Role::Slider, true, popis));
-            if k == 0 {
-                self.krivky_ui(ui, &o, c, &m, n);
-            } else {
+            if k != 0 {
                 let id = o.id.with("snimek_nabidky");
                 if o.secondary_clicked()
                     && let Some(b) = o.interact_pointer_pos()
@@ -769,10 +780,45 @@ impl Aplikace {
         }
     }
 
-    fn krivky_ui(&mut self, ui: &mut Ui, o: &egui::Response, r: Rect, m: &Meritko, n: usize) {
-        let k: Arc<Krivky> = self.krivky.clone();
+    pub(crate) fn smaz_bod_jasu(&mut self) -> bool {
+        if self.pohled.krok != crate::aplikace::Krok::Deflicker {
+            return false;
+        }
+        let id = egui::Id::unique("vybrany_bod_jasu");
+        let Some((graf, i)) = self.ctx.data(|d| d.get_temp::<(egui::Id, usize)>(id)) else {
+            return false;
+        };
+        if !self.ctx.memory(|m| m.has_focus(graf))
+            || !self
+                .projekt()
+                .is_some_and(|p| p.deflicker.dlouhodoba.contains_key(&i))
+        {
+            return false;
+        }
+        self.uprav(|p| {
+            p.deflicker.dlouhodoba.remove(&i);
+        });
+        self.ctx.data_mut(|d| d.remove::<(egui::Id, usize)>(id));
+        true
+    }
+
+    fn krivky_ui(
+        &mut self,
+        ui: &mut Ui,
+        o: &egui::Response,
+        r: Rect,
+        m: &Meritko,
+        n: usize,
+    ) -> bool {
+        let blikani = self.pohled.krok == crate::aplikace::Krok::Deflicker;
+        let aktualni = self.stroj.krivky();
+        let k: Arc<Krivky> = if blikani && !aktualni.puvodni.is_empty() {
+            aktualni
+        } else {
+            self.krivky.clone()
+        };
         let Some(projekt) = self.projekt() else {
-            return;
+            return false;
         };
         let d = projekt.deflicker.clone();
         let ma_vysledek = !projekt.korekce.is_empty() && d.zapnuto;
@@ -806,17 +852,25 @@ impl Aplikace {
             ));
         }
 
-        let rady: [(&str, &[f32], Color32); 3] = [
-            (jadro::t!("Původní", "Original"), &k.puvodni, TEXT3),
+        let mut rady: [(&str, &[f32], Color32); 3] = [
+            (
+                if blikani {
+                    jadro::t!("Jas fotek", "Photo brightness")
+                } else {
+                    jadro::t!("Původní", "Original")
+                },
+                &k.puvodni,
+                TEXT3,
+            ),
             (
                 jadro::t!("Po korekci", "Corrected"),
-                if ma_vysledek { &k.po } else { &[] },
+                if ma_vysledek && !blikani { &k.po } else { &[] },
                 MODRA_SVETLA,
             ),
             (
                 jadro::t!("Cíl", "Target"),
-                if ma_vysledek { &k.cil } else { &[] },
-                TEXT,
+                if blikani || ma_vysledek { &k.cil } else { &[] },
+                if blikani { MODRA_SVETLA } else { TEXT },
             ),
         ];
         let (mut dole, mut nahore) = (f32::MAX, f32::MIN);
@@ -830,14 +884,120 @@ impl Aplikace {
         }
         let zlab = Rect::from_min_max(pos2(r.left() - ZLAB, r.top()), r.left_bottom());
         if dole > nahore {
-            return;
+            return false;
         }
-        let stred = (dole + nahore) / 2.;
-        let rozsah = ((nahore - dole) * 1.12).max(0.3);
+        let id_tahu = o.id.with("tah_bodu_jasu");
+        let mut tah = ui.data(|data| data.get_temp::<TahBoduJasu>(id_tahu));
+        let stred = tah.as_ref().map_or((dole + nahore) / 2., |t| t.stred);
+        let rozsah = tah
+            .as_ref()
+            .map_or(((nahore - dole) * 1.12).max(0.3), |t| t.rozsah);
         let (dole, nahore) = (stred - rozsah / 2., stred + rozsah / 2.);
         // Nahoře zůstává místo na legendu, aby ji křivka neprotínala.
         let (yh, yd) = (r.top() + 22., r.bottom() - 8.);
         let y = |v: f32| yd - (v - dole) / (nahore - dole) * (yd - yh);
+        let mut upravuje = false;
+        if blikani {
+            let hodnota = |i| k.cil.get(i).copied().filter(|v: &f32| v.is_finite());
+            let pozice = |i| hodnota(i).map(|ev| pos2(m.stred(i), y(ev)));
+            let bod = |b: Pos2| {
+                d.dlouhodoba
+                    .keys()
+                    .copied()
+                    .filter(|&i| pozice(i).is_some_and(|p| p.distance(b) <= 9.))
+                    .min_by(|&a, &c| {
+                        pozice(a)
+                            .unwrap()
+                            .distance_sq(b)
+                            .total_cmp(&pozice(c).unwrap().distance_sq(b))
+                    })
+            };
+            let zasah = |b: Pos2| {
+                bod(b).or_else(|| {
+                    let i = m.snimek(b.x, n);
+                    let p = pozice(i)?;
+                    let vedle = if b.x >= p.x {
+                        i + 1
+                    } else {
+                        i.saturating_sub(1)
+                    };
+                    let yy = pozice(vedle).filter(|q| q.x != p.x).map_or(p.y, |q| {
+                        egui::lerp(p.y..=q.y, ((b.x - p.x) / (q.x - p.x)).clamp(0., 1.))
+                    });
+                    ((yy - b.y).abs() <= 8.).then_some(i)
+                })
+            };
+            let id_vyberu = egui::Id::unique("vybrany_bod_jasu");
+            if o.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
+                if let Some(b) = ui.input(|i| i.pointer.press_origin())
+                    && let Some(i) = zasah(b)
+                    && let Some(ev) = hodnota(i)
+                {
+                    tah = Some(TahBoduJasu {
+                        snimek: i,
+                        zaklad: ev - Self::posun_jasu(&d.dlouhodoba, i),
+                        stred,
+                        rozsah,
+                    });
+                    ui.data_mut(|data| data.insert_temp(id_tahu, tah.unwrap()));
+                    ui.data_mut(|data| data.insert_temp(id_vyberu, (o.id, i)));
+                    o.request_focus();
+                    self.pohled.oblast = None;
+                } else {
+                    ui.data_mut(|data| data.remove::<(egui::Id, usize)>(id_vyberu));
+                }
+            }
+            if let Some(b) = o.hover_pos()
+                && zasah(b).is_some()
+            {
+                o.clone()
+                    .on_hover_cursor(CursorIcon::ResizeVertical)
+                    .on_hover_text(jadro::t!(
+                        "Tažením upravíte jas, dvojklikem bod smažete.",
+                        "Drag to adjust brightness, double-click to delete a point."
+                    ));
+            }
+            if o.double_clicked()
+                && let Some(i) = o.interact_pointer_pos().and_then(bod)
+            {
+                self.uprav(|p| {
+                    p.deflicker.dlouhodoba.remove(&i);
+                });
+                ui.data_mut(|data| data.remove::<(egui::Id, usize)>(id_vyberu));
+                self.synchronizuj();
+                upravuje = true;
+            }
+            if let Some(t) = tah {
+                upravuje = true;
+                if (o.dragged_by(egui::PointerButton::Primary)
+                    || o.drag_stopped_by(egui::PointerButton::Primary))
+                    && let Some(b) = o
+                        .interact_pointer_pos()
+                        .or_else(|| ui.input(|i| i.pointer.latest_pos()))
+                {
+                    ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+                    let ev = dole + (yd - b.y) / (yd - yh) * rozsah;
+                    let posun = (ev - t.zaklad).clamp(-3., 3.);
+                    if d.dlouhodoba.get(&t.snimek) != Some(&posun) {
+                        self.uprav(|p| {
+                            p.deflicker.dlouhodoba.insert(t.snimek, posun);
+                        });
+                        self.synchronizuj();
+                        ui.ctx().request_repaint();
+                    }
+                }
+                if !ui.input(|i| i.pointer.primary_down()) {
+                    ui.data_mut(|data| data.remove::<TahBoduJasu>(id_tahu));
+                }
+            }
+        }
+        let aktualni_cil = upravuje.then(|| self.stroj.krivky());
+        if let Some(aktualni) = &aktualni_cil
+            && !aktualni.cil.is_empty()
+        {
+            rady[2].1 = &aktualni.cil;
+        }
+
         let krok = krok_ev(rozsah * if yd - yh < 60. { 1.6 } else { 1. });
         let q = ui.painter();
         let mut c = (dole / krok).ceil() * krok;
@@ -871,11 +1031,33 @@ impl Aplikace {
             for c in krivka(v, m, n, y) {
                 if c.len() == 1 {
                     p.circle_filled(c[0], 2., *b);
-                } else if i == 2 {
+                } else if i == 2 && !blikani {
                     p.extend(Shape::dashed_line(&c, Stroke::new(1.25, *b), 5., 4.));
                 } else {
-                    let w = if i == 0 { 1.25 } else { 1.75 };
+                    let w = if i == 2 && blikani {
+                        2.75
+                    } else if i == 0 {
+                        1.25
+                    } else {
+                        1.75
+                    };
                     p.add(Shape::line(c, Stroke::new(w, *b)));
+                }
+            }
+        }
+        if blikani && let Some(projekt) = self.projekt() {
+            for (&i, &posun) in &projekt.deflicker.dlouhodoba {
+                let ev = tah
+                    .filter(|t| t.snimek == i)
+                    .map(|t| t.zaklad + posun)
+                    .or_else(|| k.cil.get(i).copied())
+                    .filter(|ev| ev.is_finite());
+                if let Some(ev) = ev
+                    && m.rozsah(n).contains(&i)
+                {
+                    let b = pos2(m.stred(i), y(ev));
+                    p.circle_filled(b, 4.5, POLE);
+                    p.circle_stroke(b, 4.5, Stroke::new(1.75, MODRA_SVETLA));
                 }
             }
         }
@@ -906,7 +1088,7 @@ impl Aplikace {
             );
             let yy = r.top() + 11.;
             let c = [pos2(t.left() - 20., yy), pos2(t.left() - 6., yy)];
-            if i == 2 {
+            if i == 2 && !blikani {
                 p.extend(Shape::dashed_line(&c, Stroke::new(1.5, *b), 4., 3.));
             } else {
                 p.line_segment(c, Stroke::new(2., *b));
@@ -943,6 +1125,7 @@ impl Aplikace {
                 TEXT,
             );
         }
+        upravuje
     }
 
     fn klice_ui(&mut self, ui: &mut Ui, r: Rect, m: &Meritko, n: usize) {

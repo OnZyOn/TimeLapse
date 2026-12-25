@@ -91,34 +91,41 @@ impl Krok {
     }
 }
 /// Prostor mezi ovládáním okna a pěti tlačítky vpravo.
-pub fn rozmisteni_kroku(ui:&Ui,r:Rect,viditelne:&[Krok])->Vec<Rect>{
-if viditelne.is_empty(){return Vec::new();}
-            let sirky: Vec<f32> = viditelne
-                .iter()
-                .map(|k| {
-                    (sirka(ui,k.nazev(),tucne(13.)).max(sirka(ui,k.nazev(),zaklad()))
-                        + if matches!(k, Krok::Deflicker | Krok::Export) {
-                            42.
-                        } else {
-                            22.
-                        })
-                    .ceil()
+pub fn rozmisteni_kroku(ui: &Ui, r: Rect, viditelne: &[Krok]) -> Vec<Rect> {
+    if viditelne.is_empty() {
+        return Vec::new();
+    }
+    let sirky: Vec<f32> = viditelne
+        .iter()
+        .map(|k| {
+            (sirka(ui, k.nazev(), tucne(13.)).max(sirka(ui, k.nazev(), zaklad()))
+                + if matches!(k, Krok::Deflicker | Krok::Export) {
+                    42.
+                } else {
+                    22.
                 })
-                .collect();
-            let sirka = sirky.iter().sum::<f32>();
-            let konec = r.right() - 180.;
-            let zacatek = r.left() + SEMAFOR;
-            let prostor = konec - zacatek;
-            let mezer = (sirky.len() - 1).max(1) as f32;
-            let mezera = ((prostor - sirka - 112.) / mezer).floor().clamp(0., 20.);
-            let celkem = sirka + mezer * mezera;
-            let mut x = (r.center().x - celkem / 2.)
-                .round()
-                .max(zacatek + if prostor - celkem >= 112. { 112. } else { 0. })
-                .min(konec - celkem);
-sirky.into_iter().map(|w|{
- let c=Rect::from_min_size(pos2(x,r.center().y-15.),vec2(w,30.));x+=w+mezera;c
-}).collect()
+            .ceil()
+        })
+        .collect();
+    let sirka = sirky.iter().sum::<f32>();
+    let konec = r.right() - 180.;
+    let zacatek = r.left() + SEMAFOR;
+    let prostor = konec - zacatek;
+    let mezer = (sirky.len() - 1).max(1) as f32;
+    let mezera = ((prostor - sirka - 112.) / mezer).floor().clamp(0., 20.);
+    let celkem = sirka + mezer * mezera;
+    let mut x = (r.center().x - celkem / 2.)
+        .round()
+        .max(zacatek + if prostor - celkem >= 112. { 112. } else { 0. })
+        .min(konec - celkem);
+    sirky
+        .into_iter()
+        .map(|w| {
+            let c = Rect::from_min_size(pos2(x, r.center().y - 15.), vec2(w, 30.));
+            x += w + mezera;
+            c
+        })
+        .collect()
 }
 fn zmena_dopoctu(a: &Projekt, b: &Projekt) -> bool {
     a.snimky.len() != b.snimky.len()
@@ -492,7 +499,7 @@ impl Aplikace {
             self.over_krok();
         }
     }
-    fn uzavri_tah(&mut self) {
+    pub(crate) fn uzavri_tah(&mut self) {
         if self.ctx.input(|i| i.pointer.any_down()) {
             return;
         }
@@ -578,6 +585,10 @@ impl Aplikace {
     }
     /// Výběr snímků kontrolujeme zvlášť, aby další vynechání nezneplatnilo výsledek.
     pub fn otisk(p: &Projekt) -> u64 {
+        Self::otisk_verze(p, false)
+    }
+
+    fn otisk_verze(p: &Projekt, stary: bool) -> u64 {
         let mut h = std::hash::DefaultHasher::new();
         let mut d = p.deflicker.clone();
         d.zapnuto = true;
@@ -596,11 +607,17 @@ impl Aplikace {
                 .unwrap_or_default()
                 .hash(&mut h);
         }
-        if let Some(s) = &p.stabilizace
+        if stary
+            && let Some(s) = &p.stabilizace
             && s.zapnuto
             && s.mereni.is_some()
         {
             serde_json::to_string(s).unwrap_or_default().hash(&mut h);
+        }
+        if !stary && !p.rozlozeni.is_empty() {
+            serde_json::to_string(&p.rozlozeni)
+                .unwrap_or_default()
+                .hash(&mut h);
         }
         for s in &p.snimky {
             s.reference.hash(&mut h);
@@ -632,6 +649,11 @@ impl Aplikace {
     }
 
     pub fn otevri_projekt(&mut self, mut p: Projekt, cesta: Option<PathBuf>, mut bok: Bok) {
+        if p.rozlozeni.is_empty() && bok.otisk == Some(Self::otisk_verze(&p, true)) {
+            bok.otisk = Some(Self::otisk(&p));
+        }
+        self.asist.obnov_rozpocet();
+        self.krivky = Default::default();
         // Starší projekty bez klíčů mají shodný obraz i po doplnění výchozí fotky.
         if p.klice.is_empty() {
             let platil = bok.otisk == Some(Self::otisk(&p));
@@ -727,6 +749,7 @@ impl Aplikace {
         if !self.over_ulozeni(&Dalsi::Zavrit) {
             return;
         }
+        self.asist.obnov_rozpocet();
         self.stroj.zavri();
         self.ukonci_mereni_pohybu();
         self.plan_dronu = PlanDronu::default();
@@ -1147,6 +1170,17 @@ impl Aplikace {
             && self.uloha(Uloha::Export).is_none()
     }
 
+    pub(crate) fn zmer_pohyb_profilu(&mut self) {
+        self.obnov_mereni = false;
+        if self.projekt().is_some_and(Projekt::chybi_mereni_pohybu) {
+            if self.lze_zmerit_pohyb() {
+                self.zmer_pohyb();
+            } else {
+                self.obnov_mereni = true;
+            }
+        }
+    }
+
     /// První měření pozná, jestli dron visel, nebo letěl. Další nechá volbu uživatele.
     pub(crate) fn zmer_pohyb(&mut self) {
         if !self.lze_zmerit_pohyb() {
@@ -1202,6 +1236,15 @@ impl Aplikace {
                 return;
             };
             s = nastaveni;
+        }
+        if s.profil == Some(jadro::ProfilZaberu::Dron) {
+            let mut p = p.clone();
+            p.stabilizace = Some(s.clone());
+            s.rezim = if p.dron_leti() {
+                jadro::RezimStabilizace::Plynule
+            } else {
+                jadro::RezimStabilizace::Zamknout
+            };
         }
         let (rezim, sila, zapnuto) = (s.rezim, s.sila, s.zapnuto);
         self.uzavri_tah();
@@ -1846,7 +1889,9 @@ impl Aplikace {
         self.pohled.hraje = None;
         self.pohled.nastroj = Default::default();
         if k == Krok::Orez && self.pohled.orez.is_none() {
-            self.osa.plocha=None; self.osa.radek_klicu=None;self.pohled.pred = false;
+            self.osa.plocha = None;
+            self.osa.radek_klicu = None;
+            self.pohled.pred = false;
             self.pohled.orez = Some(crate::nahled::Orez {
                 snimek: self.pohled.snimek,
                 pomer: crate::nahled::Pomer::Volny,
@@ -1997,13 +2042,16 @@ impl Aplikace {
         if zkratka(N, Key::End) {
             self.jdi(usize::MAX);
         }
-        if !ctx.input(|i|i.modifiers.command) && zkratka(N, Key::C) {
+        if !ctx.input(|i| i.modifiers.command) && zkratka(N, Key::C) {
             self.prepni_orez();
         }
         if zkratka(N, Key::K) {
             self.prepni_klic();
         }
-        if (zkratka(N, Key::Delete) || zkratka(N, Key::Backspace)) && !self.smaz_v_nastroji() {
+        if (zkratka(N, Key::Delete) || zkratka(N, Key::Backspace))
+            && !self.smaz_bod_jasu()
+            && !self.smaz_v_nastroji()
+        {
             self.smaz_vybrane();
         }
         if zkratka(N, Key::Backslash) || zkratka(N, Key::B) {
@@ -2042,12 +2090,23 @@ impl Aplikace {
         let mut kroky = Rect::NOTHING;
         if self.otevreny.is_some() {
             let viditelne = self.viditelne_kroky();
-let mut pred=None;
-for (k,c) in viditelne.iter().zip(rozmisteni_kroku(ui,r,&viditelne)){
- if let Some(x)=pred && c.left()-x>=20. {ikony::kresli(ui.painter(),pos2((c.left()+x)*0.5,y),Ikona::Vpravo,TEXT3);}
- self.krok(ui,*k,c);kroky=kroky.union(c);pred=Some(c.right());
-}
-}
+            let mut pred = None;
+            for (k, c) in viditelne.iter().zip(rozmisteni_kroku(ui, r, &viditelne)) {
+                if let Some(x) = pred
+                    && c.left() - x >= 20.
+                {
+                    ikony::kresli(
+                        ui.painter(),
+                        pos2((c.left() + x) * 0.5, y),
+                        Ikona::Vpravo,
+                        TEXT3,
+                    );
+                }
+                self.krok(ui, *k, c);
+                kroky = kroky.union(c);
+                pred = Some(c.right());
+            }
+        }
         // Název projektu vlevo.
         let vlevo = r.left() + SEMAFOR;
         let konec = if kroky.is_positive() {
@@ -2716,10 +2775,15 @@ impl eframe::App for Aplikace {
                         .show(ui, |ui| self.pas_zachytnych(ui));
                 }
                 _ => {
-                    Panel::bottom("osa")
-                        .default_size(h)
-                        .size_range(200.0..=(plocha.height() * 0.6).max(220.))
-                        .resizable(true)
+                    let blikani = self.pohled.krok == Krok::Deflicker;
+                    Panel::bottom(if blikani { "osa_blikani" } else { "osa" })
+                        .default_size(if blikani { plocha.height() * 0.59 } else { h })
+                        .size_range(if blikani {
+                            plocha.height() * 0.59..=plocha.height() * 0.59
+                        } else {
+                            200.0..=(plocha.height() * 0.6).max(220.)
+                        })
+                        .resizable(!blikani)
                         .show_separator_line(false)
                         .frame(ramec(PANEL))
                         .show(ui, |ui| {

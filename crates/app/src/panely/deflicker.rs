@@ -8,6 +8,35 @@ use eframe::egui::{
 };
 use stroj::Uloha;
 
+fn citlivost(perioda: f32) -> f32 {
+    (100. * (f64::from(perioda) / 5.).ln() / 60_f64.ln()) as f32
+}
+
+fn perioda(citlivost: f32) -> f32 {
+    (5. * 60_f64.powf(f64::from(citlivost) / 100.)) as f32
+}
+
+fn vyzva_oblasti() -> &'static str {
+    jadro::t!(
+        "Tažením myši v obraze vyznačte místo, podle kterého se jas měří.",
+        "Drag in the image to mark the area used to measure brightness."
+    )
+}
+
+fn stav_nebe(stav: Option<stroj::StavNebe>) -> &'static str {
+    match stav {
+        Some(stroj::StavNebe::Nalezena(_)) => jadro::t!(
+            "Měří se obloha, v náhledu je zvýrazněná.",
+            "Brightness is measured in the sky, highlighted in the preview."
+        ),
+        Some(stroj::StavNebe::Nenalezena) => jadro::t!(
+            "Oblohu se nepodařilo najít, měří se celá fotka.",
+            "No sky found. Brightness is measured across the whole photo."
+        ),
+        _ => jadro::t!("Hledá se obloha…", "Looking for the sky…"),
+    }
+}
+
 /// Řádek seznamu s popisem vlevo a tlačítkem smazání vpravo. Vrací (klepnutí, smazání).
 fn polozka_seznamu(
     ui: &mut Ui,
@@ -115,7 +144,85 @@ impl Aplikace {
         true
     }
 
+    fn zdroj_a_citlivost(&mut self, ui: &mut Ui) {
+        let Some(o) = &self.otevreny else { return };
+        let mut d = o.p.deflicker.clone();
+        let pred = d.clone();
+        let id = self.id_oblasti().unwrap();
+        let mut vybrana = self.vybrana_oblast();
+        nadpis(ui, jadro::t!("Zdroj jasu", "Brightness source"));
+        let zvoleno = ui
+            .horizontal(|ui| {
+                let cela = ui
+                    .selectable_label(!vybrana && !d.nebe, jadro::t!("Celá fotka", "Whole photo"));
+                let oblast = ui.selectable_label(
+                    vybrana && !d.nebe,
+                    jadro::t!("Vybraná oblast", "Selected area"),
+                );
+                if cela.clicked() {
+                    Some(false)
+                } else if oblast.clicked() {
+                    Some(true)
+                } else {
+                    None
+                }
+            })
+            .inner;
+        if let Some(oblast) = zvoleno {
+            if oblast && !vybrana {
+                d.oblasti = ui
+                    .data(|data| data.get_temp(id.with("zalohovane")))
+                    .unwrap_or_default();
+            } else if !oblast && vybrana {
+                ui.data_mut(|data| {
+                    data.insert_temp(id.with("zalohovane"), std::mem::take(&mut d.oblasti))
+                });
+                self.pohled.oblast = None;
+            }
+            vybrana = oblast;
+            d.nebe = false;
+            ui.data_mut(|data| data.insert_temp(id, vybrana));
+        }
+        ui.checkbox(&mut d.nebe, jadro::t!("Nebe", "Sky"));
+        if d.nebe {
+            odstavec(ui, stav_nebe(self.stroj.stav_nebe()));
+        } else if vybrana {
+            odstavec(ui, vyzva_oblasti());
+        }
+        if vybrana && !d.nebe {
+            self.seznam_oblasti(ui, &mut d.oblasti);
+        }
+        ui.add_space(8.);
+        let mut procenta = citlivost(d.perioda);
+        if posuvnik_id(
+            ui,
+            "citlivost",
+            jadro::t!("Citlivost", "Sensitivity"),
+            &mut procenta,
+            Rozsah {
+                vychozi: citlivost(30.),
+                jednotka: "\u{a0}%",
+                ..Rozsah::KLADNY
+            },
+            None,
+        ) {
+            d.perioda = perioda(procenta);
+        }
+        odstavec(
+            ui,
+            jadro::t!(
+                "Vyšší citlivost víc vyhladí změny světla.",
+                "Higher sensitivity smooths out more changes in light."
+            ),
+        );
+        if d != pred {
+            self.uprav(|p| p.deflicker = d);
+        }
+        ui.add_space(12.);
+    }
+
     pub(super) fn panel_deflicker(&mut self, ui: &mut Ui) {
+        self.zdroj_a_citlivost(ui);
         let plati = self.deflicker_plati();
         let w = ui.available_width();
         if !self.prubeh_ui(
@@ -169,10 +276,50 @@ impl Aplikace {
                 self.deflickeruj();
             }
         }
+        if let Some(o) = &self.otevreny
+            && plati.is_some()
+            && let (Some(a), Some(b)) = (o.bok.rms_pred, o.bok.rms_po)
+        {
+            ui.add_space(8.);
+            vysledek(ui, a, b);
+        }
         ui.add_space(12.);
         sekce(ui, jadro::t!("Upřesnit", "Advanced"), false, false, |ui| {
             self.upresnit_blikani(ui, plati)
         });
+    }
+
+    fn seznam_oblasti(&mut self, ui: &mut Ui, oblasti: &mut Vec<[f32; 4]>) {
+        let mut smazat = None;
+        for (k, a) in oblasti.iter().enumerate() {
+            let plocha = (a[2] - a[0]) * (a[3] - a[1]) * 100.;
+            let s = jadro::tf!(
+                "Oblast {} · {}\u{a0}% snímku",
+                "Area {} · {}% of frame",
+                k + 1,
+                cislo(plocha as f64, 0)
+            );
+            let vybrana = self.pohled.oblast == Some(k);
+            let (klep, smaz) = polozka_seznamu(
+                ui,
+                ("oblast", k),
+                Ikona::Oblast,
+                if vybrana { MODRA_SVETLA } else { TEXT2 },
+                &s,
+                Some(jadro::t!("Smazat oblast", "Delete area")),
+                vybrana,
+            );
+            if klep {
+                self.pohled.oblast = Some(k);
+            }
+            if smaz {
+                smazat = Some(k);
+            }
+        }
+        if let Some(k) = smazat {
+            oblasti.remove(k);
+            self.pohled.oblast = None;
+        }
     }
 
     fn upresnit_blikani(&mut self, ui: &mut Ui, plati: Option<bool>) {
@@ -184,8 +331,7 @@ impl Aplikace {
         let krivky = self.krivky.clone();
         if plati.is_some() {
             ui.add_space(12.);
-            if let (Some(a), Some(b)) = (bok.rms_pred, bok.rms_po) {
-                vysledek(ui, a, b);
+            if bok.rms_po.is_some() {
                 ui.add_space(8.);
                 udaj(
                     ui,
@@ -229,38 +375,8 @@ impl Aplikace {
         ui.add_space(12.);
 
         let zaklad_ = jadro::NastaveniDeflickeru::default();
-        let zm = (d.perioda, d.sila, d.limit) != (zaklad_.perioda, zaklad_.sila, zaklad_.limit);
+        let zm = (d.sila, d.limit) != (zaklad_.sila, zaklad_.limit);
         if sekce(ui, jadro::t!("Vyhlazení", "Smoothing"), true, zm, |ui| {
-            posuvnik_id(
-                ui,
-                "Hladkost",
-                jadro::t!("Hladkost", "Smoothness"),
-                &mut d.perioda,
-                Rozsah {
-                    od: 5.,
-                    do_: 300.,
-                    vychozi: 30.,
-                    krok: 1.,
-                    znamenko: false,
-                    jednotka: jadro::t!("\u{a0}sn.", "\u{a0}f"),
-                    logaritmicky: true,
-                    ..Rozsah::STO
-                },
-                None,
-            );
-            odstavec(
-                ui,
-                jadro::tf!(
-                    "Změny jasu kratší než asi {} se vyhladí, pomalejší zůstanou. Vyšší hodnota znamená klidnější obraz.",
-                    "Smooths brightness changes shorter than about {}. Higher values smooth more.",
-                    pocet(
-                        d.perioda as usize,
-                        ["snímek", "snímky", "snímků"],
-                        ["frame", "frames"]
-                    )
-                ),
-            );
-            ui.add_space(6.);
             let mut sila = d.sila * 100.;
             if posuvnik_id(
                 ui,
@@ -294,58 +410,7 @@ impl Aplikace {
                 None,
             );
         }) {
-            (d.perioda, d.sila, d.limit) = (zaklad_.perioda, zaklad_.sila, zaklad_.limit);
-        }
-
-        if sekce(
-            ui,
-            jadro::t!("Měřené oblasti", "Metering areas"),
-            true,
-            !d.oblasti.is_empty(),
-            |ui| {
-                if d.oblasti.is_empty() {
-                    odstavec(
-                        ui,
-                        jadro::t!(
-                            "Měří se celý snímek. Pro přesnější výsledek tažením přes náhled vyznačte klidnou část, třeba oblohu.",
-                            "Measures the whole frame. For better results, drag in the preview to select a steady area, such as the sky."
-                        ),
-                    );
-                }
-                let mut smazat = None;
-                for (k, a) in d.oblasti.iter().enumerate() {
-                    let plocha = (a[2] - a[0]) * (a[3] - a[1]) * 100.;
-                    let s = jadro::tf!(
-                        "Oblast {} · {}\u{a0}% snímku",
-                        "Area {} · {}% of frame",
-                        k + 1,
-                        cislo(plocha as f64, 0)
-                    );
-                    let vybrana = self.pohled.oblast == Some(k);
-                    let (klep, smaz) = polozka_seznamu(
-                        ui,
-                        ("oblast", k),
-                        Ikona::Oblast,
-                        if vybrana { MODRA_SVETLA } else { TEXT2 },
-                        &s,
-                        Some(jadro::t!("Smazat oblast", "Delete area")),
-                        vybrana,
-                    );
-                    if klep {
-                        self.pohled.oblast = Some(k);
-                    }
-                    if smaz {
-                        smazat = Some(k);
-                    }
-                }
-                if let Some(k) = smazat {
-                    d.oblasti.remove(k);
-                    self.pohled.oblast = None;
-                }
-            },
-        ) {
-            d.oblasti.clear();
-            self.pohled.oblast = None;
+            (d.sila, d.limit) = (zaklad_.sila, zaklad_.limit);
         }
 
         if sekce(
@@ -376,7 +441,7 @@ impl Aplikace {
                         "Brightness at this point in the video"
                     ),
                 );
-                let mut e = bod_krivky(&d.dlouhodoba, i);
+                let mut e = Self::posun_jasu(&d.dlouhodoba, i);
                 if ui
                     .add_enabled_ui(d.skoky, |ui| {
                         posuvnik_id(
@@ -752,18 +817,47 @@ fn slouc(v: &mut Vec<[usize; 2]>) {
     }
     *v = o;
 }
-/// Hodnota dlouhodobé křivky na snímku: přímka mezi body, za krajními body krajní hodnota.
-fn bod_krivky(b: &std::collections::BTreeMap<usize, f32>, i: usize) -> f32 {
-    match (b.range(..=i).next_back(), b.range(i..).next()) {
-        (Some((a, x)), Some((c, y))) if c > a => x + (y - x) * (i - a) as f32 / (c - a) as f32,
-        (Some((_, x)), _) | (_, Some((_, x))) => *x,
-        _ => 0.,
+impl Aplikace {
+    /// Hodnota dlouhodobé křivky na snímku: přímka mezi body, za krajními body krajní hodnota.
+    pub(crate) fn posun_jasu(b: &std::collections::BTreeMap<usize, f32>, i: usize) -> f32 {
+        match (b.range(..=i).next_back(), b.range(i..).next()) {
+            (Some((a, x)), Some((c, y))) if c > a => x + (y - x) * (i - a) as f32 / (c - a) as f32,
+            (Some((_, x)), _) | (_, Some((_, x))) => *x,
+            _ => 0.,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn texty_stavu_oblohy() {
+        let maska = stroj::MaskaNebe {
+            sirka: 1,
+            vyska: 1,
+            vahy: vec![1.],
+        };
+        let hleda = stav_nebe(Some(stroj::StavNebe::HledaSe));
+        let nalezena = stav_nebe(Some(stroj::StavNebe::Nalezena(maska.into())));
+        let nenalezena = stav_nebe(Some(stroj::StavNebe::Nenalezena));
+        assert_eq!(stav_nebe(None), hleda);
+        assert_ne!(hleda, nalezena);
+        assert_ne!(nalezena, nenalezena);
+        assert_ne!(hleda, nenalezena);
+    }
+
+    #[test]
+    fn citlivost_tam_a_zpet() {
+        assert_eq!((citlivost(5.), citlivost(300.)), (0., 100.));
+        assert_eq!((perioda(0.), perioda(100.)), (5., 300.));
+        assert_eq!(perioda(citlivost(30.)), 30.);
+        for p in 5..=300 {
+            let p = p as f32;
+            assert!((perioda(citlivost(p)) - p).abs() < 0.0001);
+        }
+    }
+
     #[test]
     fn useky_a_body() {
         let mut v = vec![[10, 20], [0, 3], [15, 30], [4, 6]];
@@ -775,7 +869,11 @@ mod tests {
         assert_eq!(s, [2]);
         let b = [(10, 0.), (20, 1.)].into();
         assert_eq!(
-            (bod_krivky(&b, 0), bod_krivky(&b, 15), bod_krivky(&b, 99)),
+            (
+                Aplikace::posun_jasu(&b, 0),
+                Aplikace::posun_jasu(&b, 15),
+                Aplikace::posun_jasu(&b, 99)
+            ),
             (0., 0.5, 1.)
         );
     }

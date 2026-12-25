@@ -944,7 +944,8 @@ impl Aplikace {
             ),
         );
         ui.add_space(20.);
-        nadpis(ui, t!("Asistent", "Assistant"));self.vyber_sluzby(ui);
+        nadpis(ui, t!("Asistent", "Assistant"));
+        self.vyber_sluzby(ui);
         if self.nastaveni.sluzba == Sluzba::Lokalni {
             odstavec(
                 ui,

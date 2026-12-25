@@ -24,7 +24,7 @@ struct PraceLokalni {
     postup: Option<Arc<AtomicU32>>,
 }
 
-struct KontextDotazu {
+pub(super) struct KontextDotazu {
     projekt: std::path::PathBuf,
     skupiny: Vec<Vec<std::path::PathBuf>>,
     oznacene: Vec<usize>,
@@ -40,6 +40,7 @@ struct CekajiciDotaz {
 
 #[derive(Default)]
 pub struct Asist {
+    pub(super) rozpocet: super::rozpocet::Rozpocet,
     pub zadani: String,
     pub claude: Option<Stav>,
     pub chatgpt: Option<Stav>,
@@ -54,10 +55,14 @@ pub struct Asist {
     pub chyba: Option<String>,
 }
 impl Asist {
+    pub(crate) fn obnov_rozpocet(&mut self) {
+        self.rozpocet = Default::default();
+    }
     pub fn bezi(&self) -> bool {
-        self.dotaz.is_some()
+        self.dotaz.is_some() || self.rozpocet.bezi()
     }
     pub fn zastav(&self) {
+        self.rozpocet.zastav();
         if let Some(p) = &self.lokalni_prace {
             p.prace.zastav();
         }
@@ -166,7 +171,7 @@ impl Aplikace {
     pub fn zrus_prihlaseni(&mut self) {
         self.asist.prihlaseni = None;
     }
-    fn kontext_dotazu(&self, oznacene: Vec<usize>) -> Option<KontextDotazu> {
+    pub(super) fn kontext_dotazu(&self, oznacene: Vec<usize>) -> Option<KontextDotazu> {
         let o = self.otevreny.as_ref()?;
         Some(KontextDotazu {
             projekt: o.rozpracovana.clone(),
@@ -181,7 +186,7 @@ impl Aplikace {
         })
     }
 
-    fn plati_kontext(&self, k: &KontextDotazu) -> bool {
+    pub(super) fn plati_kontext(&self, k: &KontextDotazu) -> bool {
         self.otevreny.as_ref().is_some_and(|o| {
             let snimky = &o.p.snimky;
             k.projekt == o.rozpracovana
@@ -198,6 +203,7 @@ impl Aplikace {
     }
 
     pub(crate) fn zrus_dotaz(&mut self) {
+        self.asist.rozpocet.zrus();
         if self.asist.dotaz.take().is_some() {
             self.hlaska(jadro::t!(
                 "Dotaz byl zrušen kvůli změně projektu nebo služby.",
@@ -217,6 +223,7 @@ impl Aplikace {
     }
 
     pub fn asistent_logika(&mut self) {
+        self.rozpocet_logika();
         if let Some(v) = self.asist.kontrola.as_ref().and_then(Prace::hotovo) {
             self.asist.kontrola = None;
             if let Some([a, b, l]) = v {
@@ -534,7 +541,7 @@ impl Aplikace {
         }
     }
 
-    pub(crate) fn vyber_sluzby(&mut self,ui:&mut Ui){
+    pub(crate) fn vyber_sluzby(&mut self, ui: &mut Ui) {
         let w = ui.available_width();
         let mut sluzba = self.nastaveni.sluzba;
         if prepinac_s_id(
@@ -568,11 +575,12 @@ impl Aplikace {
             }
         }
         ui.add_space(10.);
-        }
-pub(super) fn panel_asistent(&mut self,ui:&mut Ui){
- let w=ui.available_width();self.vyber_sluzby(ui);
- let sluzba=self.nastaveni.sluzba;
- self.ucet(ui,sluzba);
+    }
+    pub(super) fn panel_asistent(&mut self, ui: &mut Ui) {
+        let w = ui.available_width();
+        self.vyber_sluzby(ui);
+        let sluzba = self.nastaveni.sluzba;
+        self.ucet(ui, sluzba);
         if let Some(n) = self.asist.navrh.clone() {
             delitko(ui);
             self.karta_navrhu(ui, &n);
