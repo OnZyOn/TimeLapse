@@ -796,7 +796,15 @@ impl Aplikace {
                 .map(|v| nazev_souboru(&v.0))
                 .collect();
             let dal = if i.vadne.len() > 3 {
-                tf!(" a dalších {}", " and {} more", i.vadne.len() - 3)
+                tf!(
+                    " a {}",
+                    " and {}",
+                    pocet(
+                        i.vadne.len() - 3,
+                        ["další", "další", "dalších"],
+                        ["more", "more"]
+                    )
+                )
             } else {
                 String::new()
             };

@@ -257,7 +257,14 @@ impl Aplikace {
         }
         if mezery.len() > 3 {
             let n = mezery.len() - 3;
-            odstavec(ui, &jadro::tf!("a další {n}", "and {n} more"));
+            odstavec(
+                ui,
+                &jadro::tf!(
+                    "a {}",
+                    "and {}",
+                    pocet(n, ["další", "další", "dalších"], ["more", "more"])
+                ),
+            );
         }
         let mut doplnit = false;
         let mut ignorovat = false;
