@@ -566,6 +566,13 @@ impl Aplikace {
                         (None, None) => String::new(),
                     };
                     o.on_hover_text(popis);
+                } else if k == 1
+                    && let Some(b) = o.hover_pos()
+                    && self
+                        .projekt()
+                        .is_some_and(|p| p.snimky.get(m.snimek(b.x, n)).is_some_and(|s| s.vynechan))
+                {
+                    o.on_hover_text(jadro::t!("Nebude v exportu", "Not in the export"));
                 }
             }
         }
@@ -1427,13 +1434,34 @@ impl Aplikace {
             }
             k += krok;
         }
-        // Vynechané a vadné snímky. Při oddálení splývají do úseků, proto stačí obdélníky.
+        // Vynechané snímky červeně. Sousední se kreslí jako jeden úsek, aby byl vidět
+        // i při oddálení.
         if let Some(q) = self.projekt() {
-            for i in rozsah.clone().filter(|&i| q.snimky[i].vynechan) {
-                let c = Rect::from_x_y_ranges(m.x(i as f64)..=m.x(i as f64 + 1.), r.y_range());
-                p.rect_filled(c, 0., Color32::from_rgba_unmultiplied(20, 20, 19, 190));
-                if c.width() > 24. {
-                    ikony::kresli(&p, c.center(), Ikona::Preskocit, TEXT2);
+            let zavoj = Color32::from_rgba_unmultiplied(CHYBA.r(), CHYBA.g(), CHYBA.b(), 110);
+            let mut i = rozsah.start;
+            while i < rozsah.end {
+                if !q.snimky[i].vynechan {
+                    i += 1;
+                    continue;
+                }
+                let od = i;
+                while i < rozsah.end && q.snimky[i].vynechan {
+                    i += 1;
+                }
+                let (a, b) = (m.x(od as f64), m.x(i as f64));
+                let c = Rect::from_x_y_ranges(a..=b.max(a + 2.), r.y_range());
+                p.rect_filled(c, 0., zavoj);
+                p.rect_filled(
+                    Rect::from_x_y_ranges(c.x_range(), r.bottom() - 3.0..=r.bottom()),
+                    0.,
+                    CHYBA,
+                );
+                if m.ppf() > 24. {
+                    for k in od..i {
+                        let stred = pos2(m.stred(k), r.center().y);
+                        p.circle_filled(stred, 11., POLE);
+                        ikony::kresli(&p, stred, Ikona::Preskocit, CHYBA);
+                    }
                 }
             }
         }

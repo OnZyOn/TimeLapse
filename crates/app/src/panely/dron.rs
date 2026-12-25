@@ -62,6 +62,12 @@ impl Aplikace {
             Vec::new()
         };
         let mut doplnit = false;
+        let (velke, vystrizene) = if dron && zmereno {
+            (p.velke_otocky(), p.vystrizene_otocky())
+        } else {
+            Default::default()
+        };
+        let mut vynechat = None;
         if let Some(m) = s.mereni.as_ref().filter(|_| zmereno) {
             ui.add_space(8.);
             sekce(ui, t!("Upřesnit", "Advanced"), false, false, |ui| {
@@ -253,6 +259,57 @@ impl Aplikace {
                     }
                 }
             }
+            if !velke.is_empty() {
+                let mista = pocet(
+                    velke.len(),
+                    ["místě", "místech", "místech"],
+                    ["spot", "spots"],
+                );
+                let snimky = pocet(
+                    velke.iter().map(ExactSizeIterator::len).sum(),
+                    ["snímek", "snímky", "snímků"],
+                    ["frame", "frames"],
+                );
+                let (tl, text) = if velke.len() == 1 {
+                    (
+                        t!("Vystřihnout otočku", "Cut out the turn"),
+                        tf!(
+                            "Dron se na {mista} prudce otočí jinam. Tato část ({snimky}) by ve videu rušila.",
+                            "The drone turns sharply away in {mista}. This part ({snimky}) would disrupt the video."
+                        ),
+                    )
+                } else {
+                    (
+                        t!("Vystřihnout otočky", "Cut out the turns"),
+                        tf!(
+                            "Dron se na {mista} prudce otočí jinam. Tyto části ({snimky}) by ve videu rušily.",
+                            "The drone turns sharply away in {mista}. These parts ({snimky}) would disrupt the video."
+                        ),
+                    )
+                };
+                odstavec(ui, text);
+                if Tl::nove(tl).sirka(w).ukaz(ui).clicked() {
+                    vynechat = Some((velke.clone(), true));
+                }
+            }
+            if !vystrizene.is_empty() {
+                let n: usize = vystrizene.iter().map(ExactSizeIterator::len).sum();
+                let snimky = pocet(n, ["snímek", "snímky", "snímků"], ["frame", "frames"]);
+                odstavec(
+                    ui,
+                    tf!(
+                        "Z videa jsou vystřižené prudké otočky: {snimky}.",
+                        "Sharp turns are cut out of the video: {snimky}."
+                    ),
+                );
+                if Tl::nove(t!("Vrátit do videa", "Restore to video"))
+                    .sirka(w)
+                    .ukaz(ui)
+                    .clicked()
+                {
+                    vynechat = Some((vystrizene.clone(), false));
+                }
+            }
             if !otocky.is_empty() {
                 let mista = pocet(
                     otocky.len(),
@@ -324,6 +381,13 @@ impl Aplikace {
         }
         if let Some(i) = dalsi_misto {
             self.jdi(i);
+        }
+        if let Some((rozsahy, v)) = vynechat {
+            self.uprav(|p| {
+                for r in rozsahy {
+                    p.snimky[r].iter_mut().for_each(|s| s.vynechan = v);
+                }
+            });
         }
         if doplnit {
             self.dopocitej_otocky(&otocky);

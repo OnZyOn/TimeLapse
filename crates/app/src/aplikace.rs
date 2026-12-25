@@ -237,6 +237,67 @@ fn otocky_zustanou_jen_kdyz_obraz_zklidni() {
     }
 }
 #[test]
+fn full_auto_sam_vystrihne_prudkou_otocku() {
+    let slozka = tempfile::tempdir().unwrap();
+    let prostredi = Prostredi {
+        data: slozka.path().join("data"),
+        mezipamet: slozka.path().join("mezipamet"),
+        offline: true,
+    };
+    let mut h = egui_kittest::Harness::builder()
+        .wgpu()
+        .build_eframe(|cc| Aplikace::nova(cc, prostredi, Default::default()));
+    let a = h.state_mut();
+    let meta = Metadata {
+        sirka: 4000,
+        vyska: 3000,
+        fotoaparat: "DJI".into(),
+        ..Default::default()
+    };
+    let fotky = (0..60)
+        .map(|i| Fotka {
+            cesta: slozka.path().join(format!("{i:02}.jpg")),
+            meta: meta.clone(),
+        })
+        .collect();
+    a.otevri_projekt(
+        Projekt::novy("Otočka", jadro::seskup(fotky, 1).0),
+        None,
+        Bok::default(),
+    );
+    a.panel.auto = crate::panely::auto::FullAuto::test_ceka_na_pohyb();
+    a.zmer_pohyb();
+    let poza = |x: f64| Poza {
+        x,
+        ..Default::default()
+    };
+    let draha: Vec<_> = (0..60)
+        .map(|i| 0.01 * f64::from(i) + 0.6 * f64::from((i - 29).clamp(0, 4)))
+        .collect();
+    a.zmereny_pohyb = Some(MereniPohybu {
+        pozy: draha.iter().map(|&x| poza(x)).collect(),
+        kroky: std::iter::once(None)
+            .chain(draha.windows(2).map(|w| Some(poza(w[1] - w[0]))))
+            .collect(),
+        ..Default::default()
+    });
+    a.uloz_zmereny_pohyb();
+    let p = a.projekt().unwrap();
+    let vynechane: Vec<_> = (0..60).filter(|&i| p.snimky[i].vynechan).collect();
+    assert_eq!(vynechane, [30, 31, 32]);
+    assert!(p.velke_otocky().is_empty());
+    assert_eq!(a.panel.auto.faze(), Some(Faze::Porovnani));
+    assert!(a.panel.auto.bezi());
+    assert!(
+        a.hlasky
+            .iter()
+            .any(|h| h.text.starts_with("Vystřihl jsem 3"))
+    );
+    a.zpet(false);
+    let p = a.projekt().unwrap();
+    assert!(p.stabilizace.is_none() && p.snimky.iter().all(|s| !s.vynechan));
+}
+#[test]
 fn vitr_se_premeri_jednou_a_vrati_jednim_krokem() {
     for auto in [false, true] {
         let slozka = tempfile::tempdir().unwrap();
@@ -1501,12 +1562,39 @@ impl Aplikace {
                 jadro::RezimStabilizace::Zamknout
             };
         }
+        // FullAuto prudké otočky rovnou vystřihne a dráhu vybere podle zbytku videa.
+        let mut vystrizeno = Vec::new();
+        if auto && s.profil == Some(jadro::ProfilZaberu::Dron) {
+            let mut p = p.clone();
+            p.stabilizace = Some(s.clone());
+            vystrizeno = p.velke_otocky();
+            if p.vystrihni_velke_otocky() > 0 {
+                p.nastav_stabilizaci();
+                if let Some(mut nove) = p.stabilizace.take() {
+                    nove.zapnuto = true;
+                    nove.rezim = s.rezim;
+                    p.stabilizace = Some(nove.clone());
+                    nove.rezim = if p.dron_leti() {
+                        jadro::RezimStabilizace::Plynule
+                    } else {
+                        jadro::RezimStabilizace::Zamknout
+                    };
+                    s = nove;
+                }
+            }
+        }
         let (rezim, sila, zapnuto) = (s.rezim, s.sila, s.zapnuto);
         self.uzavri_tah();
         let export = std::mem::take(&mut self.panel.export);
         let otocky = self.otocky.take();
+        let vynechane: usize = vystrizeno.iter().map(ExactSizeIterator::len).sum();
         self.zapis_auto(Faze::Pohyb, |a| {
-            a.uprav(|p| p.stabilizace = Some(s));
+            a.uprav(|p| {
+                p.stabilizace = Some(s);
+                for r in vystrizeno {
+                    p.snimky[r].iter_mut().for_each(|s| s.vynechan = true);
+                }
+            });
             let automaticke = std::mem::take(&mut a.automaticke_mereni);
             let obnov = std::mem::take(&mut a.obnov_mereni);
             if let Some(o) = &mut a.otevreny
@@ -1531,6 +1619,19 @@ impl Aplikace {
             zapnuto,
             self.kontrola_dronu(),
         ));
+        if vynechane > 0 {
+            let snimky = crate::vzhled::pocet(
+                vynechane,
+                ["snímek", "snímky", "snímků"],
+                ["frame", "frames"],
+            );
+            let zprava = jadro::tf!(
+                "Vystřihl jsem {snimky}, kde se dron prudce otočil. Vrátíte je v panelu Dron.",
+                "I cut out {snimky} where the drone turned sharply. You can restore them in the Drone panel."
+            );
+            self.panel.auto.doplni_vysvetleni(&zprava);
+            self.hlaska(zprava);
+        }
     }
 
     /// Vloží do prudkých otoček snímky a změří pohyb znovu.

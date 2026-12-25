@@ -549,3 +549,46 @@ fn dron_dopocita_prudkou_otocku_a_zmeri_znovu() {
     h.state_mut().zpet(false);
     assert_eq!(p(&h).snimky.len(), 15);
 }
+
+#[test]
+fn dron_vystrihne_otocku_a_vrati_ji() {
+    let _c = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = s_projektem(d.path(), vec2(1512., 2250.), 1., 60);
+    h.state_mut()
+        .nastav_krok(timelapse::aplikace::Krok::Vyrovnani);
+    h.run_steps(3);
+    h.state_mut().uprav(|p| {
+        zmereno(p, 0, 1.25);
+        let s = p.stabilizace.as_mut().unwrap();
+        s.nastav_profil(ProfilZaberu::Dron);
+        let m = s.mereni.as_mut().unwrap();
+        for (i, q) in (0..).zip(&mut m.pozy) {
+            *q = Poza::ze_slozek([
+                0.01 * f64::from(i) + 0.6 * f64::from((i - 29).clamp(0, 4)),
+                0.,
+                0.,
+                0.,
+            ]);
+        }
+        m.kroky = kroky_z_posunu(&m.pozy);
+    });
+    h.run_steps(3);
+    let vynechane = |h: &H| p(h).snimky.iter().filter(|s| s.vynechan).count();
+    h.get_by_label(
+        "Dron se na 1\u{a0}místě prudce otočí jinam. Tato část (3\u{a0}snímky) by ve videu rušila.",
+    );
+    klepni(&mut h, "Vystřihnout otočku");
+    assert_eq!(vynechane(&h), 3);
+    assert!(p(&h).pohyb_zmeren());
+    assert!(h.query_by_label("Vystřihnout otočku").is_none());
+    h.state_mut().zpet(false);
+    h.run_steps(2);
+    assert_eq!(vynechane(&h), 0);
+    klepni(&mut h, "Vystřihnout otočku");
+    h.state_mut().jdi(31);
+    h.run_steps(3);
+    klepni(&mut h, "Vrátit do videa");
+    assert_eq!(vynechane(&h), 0);
+    h.get_by_label("Vystřihnout otočku");
+}
