@@ -34,7 +34,7 @@ pub struct Par {
     pub sirka: f64,
     pub pixel: f64,
 }
-fn shody(a: &Rysy, b: &Rysy) -> Vec<Shoda> {
+pub(crate) fn shody(a: &Rysy, b: &Rysy) -> Vec<Shoda> {
     let mut zpet = vec![(257, 0); b.body.len()];
     let mut volby = Vec::new();
     for (i, u) in a.body.iter().enumerate() {
@@ -94,6 +94,9 @@ fn dvojice(u: Shoda, v: Shoda) -> Option<Poza> {
 }
 impl Par {
     fn novy(s: &[Option<Rysy>], i: usize, j: usize, k: f64) -> Option<Self> {
+        Self::vytvor(s, i, j, k, false)
+    }
+    fn vytvor(s: &[Option<Rysy>], i: usize, j: usize, k: f64, slaby: bool) -> Option<Self> {
         let a = s[i].as_ref()?;
         let b = s[j].as_ref()?;
         if a.body.len().min(b.body.len()) < MIN_BODU {
@@ -111,7 +114,18 @@ impl Par {
             pixel: sirka / w,
         };
         let body: Vec<_> = par.body.iter().map(|b| b.oprav(k)).collect();
-        par.poza = par.odhad(&body)?;
+        par.poza = if slaby {
+            if body.len() < 14 {
+                return None;
+            }
+            let p = model(&body, par.mez());
+            if !ridka(&body, &p.matice(0.), par.mez().powi(2)) {
+                return None;
+            }
+            p
+        } else {
+            par.odhad(&body)?
+        };
         let m = par.poza.matice(0.);
         let mez = par.mez().powi(2);
         let zbytek: Vec<_> = body.into_iter().filter(|b| b.chyba(&m) > mez).collect();
@@ -163,6 +177,12 @@ fn model(body: &[Shoda], mez: f64) -> Poza {
 }
 
 pub fn podpora(body: &[Shoda], m: &Matice, mez: f64) -> bool {
+    dost(body, m, mez, MIN_BODU, MIN_BUNEK, 4)
+}
+pub fn ridka(body: &[Shoda], m: &Matice, mez: f64) -> bool {
+    dost(body, m, mez, 14, 10, 4)
+}
+fn dost(body: &[Shoda], m: &Matice, mez: f64, bodu: usize, bunek: usize, podil: usize) -> bool {
     let n = body.len();
     let mut obsazeno = [false; 192];
     let mut pocet = 0;
@@ -172,7 +192,61 @@ pub fn podpora(body: &[Shoda], m: &Matice, mez: f64) -> bool {
             pocet += 1
         }
     }
-    pocet >= MIN_BODU && 4 * pocet >= n && obsazeno.iter().filter(|&&b| b).count() >= MIN_BUNEK
+    pocet >= bodu && podil * pocet >= n && obsazeno.iter().filter(|&&b| b).count() >= bunek
+}
+
+// Slabší shody přijmeme jen v uzavřeném trojúhelníku.
+pub fn dopln(
+    s: &[Option<Rysy>],
+    pary: &mut Vec<Par>,
+    meze: &[usize],
+    rady: &[std::ops::Range<usize>],
+    k: f64,
+    over: &impl Fn() -> Vysledek<()>,
+) -> Vysledek<HashSet<(usize, usize)>> {
+    let mut znamy = vec![false; s.len()];
+    for p in pary.iter() {
+        znamy[p.i] = true;
+        znamy[p.j] = true;
+    }
+    let najdi = |i, j| {
+        pary.binary_search_by_key(&(i, j), |p| (p.i, p.j))
+            .ok()
+            .map(|r| &pary[r])
+    };
+    let mut nove = Vec::new();
+    for m in meze.windows(2) {
+        for i in m[0] + 2..m[1] {
+            if rady[i - 2..=i].iter().any(|r| r.is_empty()) || znamy[i - 2..=i].iter().all(|&b| b) {
+                continue;
+            }
+            over()?;
+            let mut kandidati = Vec::new();
+            let mut hrana = |i, j| {
+                if let Some(p) = najdi(i, j) {
+                    return Some(p.poza.matice(0.));
+                }
+                let p = Par::vytvor(s, i, j, k, true)?;
+                let mat = p.poza.matice(0.);
+                kandidati.push(p);
+                Some(mat)
+            };
+            let Some(a) = hrana(i, i - 1) else { continue };
+            let Some(b) = hrana(i - 1, i - 2) else {
+                continue;
+            };
+            let Some(c) = hrana(i, i - 2) else { continue };
+            let Some(p) = kandidati.first() else { continue };
+            if odchylka(&krat(&b, &a), &c, p.sirka) < 1.5 * p.pixel {
+                nove.extend(kandidati);
+            }
+        }
+    }
+    let slabe = nove.iter().map(|p| (p.i, p.j)).collect();
+    pary.extend(nove);
+    pary.sort_by_key(|p| (p.i, p.j));
+    pary.dedup_by_key(|p| (p.i, p.j));
+    Ok(slabe)
 }
 
 // Nejbližší snímky drží návaznost, kotvy omezují hromadění chyby.

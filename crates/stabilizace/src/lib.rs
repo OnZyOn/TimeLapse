@@ -85,12 +85,28 @@ pub fn zmer(
     over()?;
     let mut pary: Vec<_> = rady.into_iter().flatten().collect();
     parovani::premosti(snimky, &mut pary, &rady_indexu, k, &over)?;
+    let slabe = if z.vitr {
+        Default::default()
+    } else {
+        parovani::dopln(snimky, &mut pary, &meze, &rady_indexu, k, &over)?
+    };
     let chyba = || {
         jadro::Chyba::from(jadro::t!(
             "Fotografie mají příliš málo společných detailů. Zkuste jiný výběr.",
             "The photos share too little detail. Try a different selection."
         ))
     };
+    let mut zmeny = vec![None; n];
+    if !z.vitr {
+        let mut minuly: Option<&parovani::Par> = None;
+        for p in pary.iter().filter(|p| p.i == p.j + 1) {
+            over()?;
+            if let Some(a) = minuly.filter(|a| a.i == p.j) {
+                zmeny[p.i] = vypocet::zrychleni(a, p);
+            }
+            minuly = Some(p);
+        }
+    }
     let mut vitr = Vec::new();
     let mut mistni = Vec::new();
     for m in meze.windows(2) {
@@ -129,7 +145,8 @@ pub fn zmer(
         vypocet::kalibrace(&pary, z, &over)?
     };
     postup(n + 2, celkem);
-    let (mut pozy, mut kroky) = vypocet::vyres(
+    let (mut pozy, mut kroky) = vypocet::vyres_s_doplnenim(
+        &slabe,
         &mut pary,
         &mut mistni,
         &mut meze,
@@ -137,6 +154,13 @@ pub fn zmer(
         koeficient(zkresleni),
         &over,
     )?;
+    if g == 0. && zkresleni == 0. && !z.vitr {
+        for m in meze.windows(2) {
+            let r = m[0]..m[1];
+            over()?;
+            vypocet::vyrovnej(&mut pozy[r.clone()], &kroky[r.clone()], &zmeny[r]);
+        }
+    }
     for (r, (p, k)) in vitr {
         kroky[r.clone()].copy_from_slice(&k);
         pozy[r].copy_from_slice(&p);

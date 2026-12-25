@@ -338,7 +338,20 @@ fn pcg(
     }
     Ok(x)
 }
+#[cfg(test)]
 pub fn vyres(
+    pary: &mut Vec<Par>,
+    mistni: &mut [Par],
+    meze: &mut Vec<usize>,
+    g: f64,
+    k: f64,
+    over: &(impl Fn() -> Vysledek<()> + Sync),
+) -> Vysledek<(Vec<Poza>, Vec<Option<Poza>>)> {
+    vyres_s_doplnenim(&Default::default(), pary, mistni, meze, g, k, over)
+}
+
+pub fn vyres_s_doplnenim(
+    slabe: &std::collections::HashSet<(usize, usize)>,
     pary: &mut Vec<Par>,
     mistni: &mut [Par],
     meze: &mut Vec<usize>,
@@ -357,7 +370,9 @@ pub fn vyres(
             p.poza = dolad(p.poza, g, &p.body, 1.5 * p.pixel);
             let mat = p.poza.matice(g);
             let mez = p.mez().powi(2);
-            if !crate::parovani::podpora(&p.body, &mat, mez) {
+            if !(crate::parovani::podpora(&p.body, &mat, mez)
+                || (slabe.contains(&(p.i, p.j)) && crate::parovani::ridka(&p.body, &mat, mez)))
+            {
                 p.body.clear();
                 return Ok(());
             }
@@ -643,6 +658,91 @@ pub(super) fn medoid(p: Poza, a: Matice, b: Matice, g: f64, w: f64) -> Poza {
         p
     } else {
         rozloz(if da < db { a } else { b }, g)
+    }
+}
+
+// Stejný bod ve třech snímcích oddělí změnu rychlosti od paralaxy.
+pub(super) fn zrychleni(a: &Par, b: &Par) -> Option<Poza> {
+    let body: Vec<_> = a
+        .body
+        .iter()
+        .filter_map(|u| {
+            let v = b.body.iter().find(|v| v.b == u.a)?;
+            Some(Shoda {
+                b: from_fn(|j| 3. * u.a[j] - u.b[j] - v.a[j]),
+                ..*u
+            })
+        })
+        .collect();
+    if body.len() < 24 {
+        return None;
+    }
+    let p = dolad(Poza::default(), 0., &body, a.pixel * 1.5);
+    let m = p.matice(0.);
+    let pocet = body
+        .iter()
+        .filter(|u| u.chyba(&m) < a.mez().powi(2))
+        .count();
+    (pocet >= 18 && 2 * pocet >= body.len()).then_some(p)
+}
+
+// Vyrovnání rychlostí s vazbou na změřené zrychlení.
+pub(super) fn vyrovnej(pozy: &mut [Poza], kroky: &[Option<Poza>], zmeny: &[Option<Poza>]) {
+    let n = pozy.len();
+    if n < 8 || pozy.iter().any(|p| p.odhad) || zmeny[2..].iter().flatten().count() <= n / 2 {
+        return;
+    }
+    // Při shodě s místními kroky mají přednost globální kotvy.
+    let mut chyby: Vec<_> = (1..n)
+        .filter_map(|i| {
+            let krok = kroky[i]?;
+            Some(odchylka(
+                &relativni(pozy, i, i - 1, 0.),
+                &krok.matice(0.),
+                1.6,
+            ))
+        })
+        .collect();
+    let stred = chyby.len() / 2;
+    if chyby.len() <= n / 2 || *chyby.select_nth_unstable_by(stred, f64::total_cmp).1 <= 0.0004 {
+        return;
+    }
+    // Třídiagonální soustava pro čtyři složky kroku.
+    let mut v = vec![[0.; 4]; n];
+    let mut d = vec![1.; n];
+    let mut h = vec![0.; n];
+    for i in 1..n {
+        v[i] = rozloz(relativni(pozy, i, i - 1, 0.), 0.).slozky();
+        if i >= 2
+            && let Some(p) = zmeny[i]
+        {
+            let w = 36.;
+            h[i] = w;
+            d[i - 1] += w;
+            d[i] += w;
+            for (j, x) in p.slozky().into_iter().enumerate() {
+                v[i - 1][j] -= w * x;
+                v[i][j] += w * x;
+            }
+        }
+    }
+    for i in 2..n {
+        let t = h[i] / d[i - 1];
+        d[i] -= t * h[i];
+        for j in 0..4 {
+            v[i][j] += t * v[i - 1][j];
+        }
+    }
+    for i in (1..n).rev() {
+        for j in 0..4 {
+            if i + 1 < n {
+                v[i][j] += h[i + 1] * v[i + 1][j];
+            }
+            v[i][j] /= d[i];
+        }
+    }
+    for i in 1..n {
+        pozy[i] = navaz(pozy[i - 1], Poza::ze_slozek(v[i]), 0.);
     }
 }
 

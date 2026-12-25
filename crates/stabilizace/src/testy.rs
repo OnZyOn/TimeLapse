@@ -1308,3 +1308,308 @@ fn vitr_na_skutecnych_fotkach() {
         }
     }
 }
+
+fn nacti_ppm(cesta: &std::path::Path) -> Obraz {
+    let d = std::fs::read(cesta).unwrap();
+    let mut casti = d.splitn(4, |&b| b == b'\n').skip(1);
+    let rozmer = std::str::from_utf8(casti.next().unwrap()).unwrap();
+    let (sirka, vyska) = rozmer.split_once(' ').unwrap();
+    let [sirka, vyska]: [u32; 2] = [sirka, vyska].map(|x| x.parse().unwrap());
+    let data = casti.nth(1).unwrap();
+    Obraz::z_funkce(sirka, vyska, |x, y| {
+        let i = (y * sirka + x) as usize * 3;
+        std::array::from_fn(|c| (f32::from(data[i + c]) / 255.).powf(2.2))
+    })
+}
+
+/// Zrychlení skutečných bodů obrazu před vyrovnáním a po něm, nezávisle na modelu
+/// kamery. Vrací pro každou trojici snímků medián v bodech videa širokého 1920.
+fn zrychleni_bodu(rysy: &[Rysy], plan: &Plan, d: usize) -> Vec<(usize, f64, f64)> {
+    (d..rysy.len() - d)
+        .into_par_iter()
+        .filter_map(|j| {
+            let [w, h] = rysy[j].rozmer.map(|x| x as f64);
+            let r = w.hypot(h) / 2. * 1920. / w;
+            let zpet = parovani::shody(&rysy[j], &rysy[j - d]);
+            let dal = parovani::shody(&rysy[j], &rysy[j + d]);
+            let (mut pred, mut po) = (Vec::new(), Vec::new());
+            for u in &zpet {
+                let Some(v) = dal.iter().find(|v| v.a == u.a) else {
+                    continue;
+                };
+                let zrychleni = |a: [f64; 2], q: [f64; 2], b: [f64; 2]| {
+                    r * (a[0] - 2. * q[0] + b[0]).hypot(a[1] - 2. * q[1] + b[1])
+                };
+                pred.push(zrychleni(u.b, u.a, v.b));
+                let z = |i: usize, b| plan.zobrazeni[i].z_fotky(b);
+                po.push(zrychleni(z(j - d, u.b), z(j, u.a), z(j + d, v.b)));
+            }
+            if pred.len() < 20 {
+                return None;
+            }
+            let median = |v: &mut Vec<f64>| {
+                let n = v.len() / 2;
+                *v.select_nth_unstable_by(n, f64::total_cmp).1
+            };
+            Some((j, median(&mut pred), median(&mut po)))
+        })
+        .collect()
+}
+
+fn uloz_rysy(cesta: &std::path::Path, rysy: &[Rysy]) {
+    let mut d = Vec::new();
+    let mut pis = |v: u64| d.extend(v.to_le_bytes());
+    pis(rysy.len() as u64);
+    for r in rysy {
+        pis(r.rozmer[0] as u64);
+        pis(r.rozmer[1] as u64);
+        pis(r.body.len() as u64);
+        for b in &r.body {
+            pis(b.p[0].to_bits());
+            pis(b.p[1].to_bits());
+            pis(b.bunka as u64);
+            b.kod.iter().for_each(|&k| pis(k));
+        }
+    }
+    std::fs::write(cesta, d).unwrap();
+}
+
+fn nacti_rysy(cesta: &std::path::Path) -> Vec<Rysy> {
+    let d = std::fs::read(cesta).unwrap();
+    let mut cisla = d.as_chunks::<8>().0.iter().map(|&b| u64::from_le_bytes(b));
+    let mut cti = || cisla.next().unwrap();
+    (0..cti())
+        .map(|_| {
+            let rozmer = [cti() as usize, cti() as usize];
+            let body = (0..cti())
+                .map(|_| rysy::Bod {
+                    p: [f64::from_bits(cti()), f64::from_bits(cti())],
+                    bunka: cti() as usize,
+                    kod: [cti(), cti(), cti(), cti()],
+                })
+                .collect();
+            Rysy { rozmer, body }
+        })
+        .collect()
+}
+
+/// Uloží jen nalezené body, bez obrazu. Měření pak opakuje i bez fotek.
+#[test]
+#[ignore = "Vyžaduje DRON_PPM se složkami snímků a DRON_DATA pro výsledek"]
+fn dron_priprav_body() {
+    let ven = std::path::PathBuf::from(std::env::var("DRON_DATA").unwrap());
+    std::fs::create_dir_all(&ven).unwrap();
+    for slozka in std::fs::read_dir(std::env::var("DRON_PPM").unwrap()).unwrap() {
+        let slozka = slozka.unwrap().path();
+        let mut soubory: Vec<_> = std::fs::read_dir(&slozka)
+            .unwrap()
+            .map(|s| s.unwrap().path())
+            .collect();
+        soubory.sort();
+        soubory.truncate(100);
+        let body: Vec<_> = soubory.par_iter().map(|f| rysy(&nacti_ppm(f))).collect();
+        let nazev = slozka.file_name().unwrap().to_string_lossy().into_owned();
+        uloz_rysy(&ven.join(format!("{nazev}.body")), &body);
+    }
+}
+
+/// Jak přesně na sebe podle póz sednou snímky vzdálené `d`, v bodech šířky 1920.
+fn zarovnani(rysy: &[Rysy], m: &MereniPohybu, d: usize) -> f64 {
+    let k = koeficient(m.zkresleni);
+    let mut chyby: Vec<_> = (d..rysy.len())
+        .into_par_iter()
+        .filter(|&i| !m.strihy.iter().any(|&s| s > i - d && s <= i))
+        .filter_map(|i| {
+            let [w, h] = rysy[i].rozmer.map(|x| x as f64);
+            let r = w.hypot(h) / 2. * 1920. / w;
+            let [a, b] = [i, i - d].map(|i| m.pozy[i].matice(m.perspektiva));
+            let mat = krat(&inverze(&b), &a);
+            let mut v: Vec<_> = parovani::shody(&rysy[i], &rysy[i - d])
+                .into_iter()
+                .map(|s| s.oprav(k).chyba(&mat).sqrt() * r)
+                .collect();
+            let n = v.len() / 2;
+            (v.len() >= 20).then(|| *v.select_nth_unstable_by(n, f64::total_cmp).1)
+        })
+        .collect();
+    chyby.sort_unstable_by(f64::total_cmp);
+    chyby.get(chyby.len() / 2).copied().unwrap_or(0.)
+}
+
+#[test]
+#[ignore = "Vyžaduje DRON_DATA s body z dron_priprav_body"]
+fn dron_na_skutecnych_zaberech() {
+    let cesta = std::env::var("DRON_DATA").unwrap();
+    let jen = std::env::var("DRON_JEN").unwrap_or_default();
+    let mut slozky: Vec<_> = std::fs::read_dir(cesta)
+        .unwrap()
+        .map(|s| s.unwrap().path())
+        .filter(|s| s.to_string_lossy().contains(&jen))
+        .collect();
+    slozky.sort();
+    let mut souhrn = Vec::new();
+    let mut vady: Vec<[f64; 2]> = Vec::new();
+    for slozka in slozky {
+        let body = nacti_rysy(&slozka);
+        let [w, h] = body[0].rozmer.map(|x| x as u32);
+        let fotka = jadro::Fotka {
+            cesta: "dron.jpg".into(),
+            meta: jadro::Metadata {
+                sirka: w * 4,
+                vyska: h * 4,
+                ..Default::default()
+            },
+        };
+        let mut p = jadro::Projekt::novy("Dron", jadro::seskup(vec![fotka; body.len()], 1).0);
+        let snimky: Vec<_> = body.iter().cloned().map(Some).collect();
+        let nazev = slozka.file_stem().unwrap().to_string_lossy().into_owned();
+        let t = Instant::now();
+        let m = match zmer(&snimky, Z, || Ok(()), |_, _| {}) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("{nazev:14} NEZMĚŘENO {e}");
+                continue;
+            }
+        };
+        let cas = t.elapsed();
+        let odhad = m.pozy.iter().filter(|p| p.odhad).count();
+        let bez_kroku = m.kroky.iter().skip(1).filter(|k| k.is_none()).count();
+        let (g, zk, strihu) = (m.perspektiva, m.zkresleni, m.strihy.len());
+        let zarovnani_obou = [3, 10].map(|d| zarovnani(&body, &m, d));
+        let mut s = Stabilizace {
+            zkresleni: m.zkresleni,
+            mereni: Some(m),
+            ..Default::default()
+        };
+        s.nastav_profil(ProfilZaberu::Dron);
+        p.stabilizace = Some(s);
+        let k = p.nastav_stabilizaci();
+        let s = p.stabilizace.as_ref().unwrap();
+        let rezim = match (s.zapnuto, s.rezim) {
+            (false, _) => "vypnuto",
+            (_, RezimStabilizace::Plynule) => "let",
+            _ => "visí",
+        };
+        let plynulost = s.plynulost;
+        // I vypnuté vyrovnání změříme, ať je vidět, co by udělalo.
+        p.stabilizace.as_mut().unwrap().zapnuto = true;
+        let Some(plan) = p.plan_stabilizace() else {
+            eprintln!(
+                "{nazev:14} bez plánu ({rezim}) odhad={odhad} střihů={strihu} g={g:.2} zk={zk:.0}"
+            );
+            continue;
+        };
+        let bodu = zrychleni_bodu(&body, &plan, 1);
+        let obdvou = zrychleni_bodu(&body, &plan, 2);
+        let kvantil = |z: &[(usize, f64, f64)], f: fn(&(usize, f64, f64)) -> f64, q: f64| {
+            let mut v: Vec<_> = z.iter().map(f).collect();
+            v.sort_unstable_by(f64::total_cmp);
+            v.get(((v.len() as f64 - 1.) * q) as usize)
+                .copied()
+                .unwrap_or(0.)
+        };
+        let [a, b, c, d] = [
+            kvantil(&bodu, |b| b.1, 0.5),
+            kvantil(&bodu, |b| b.2, 0.5),
+            kvantil(&bodu, |b| b.1, 0.9),
+            kvantil(&bodu, |b| b.2, 0.9),
+        ];
+        let [e, f] = [
+            kvantil(&obdvou, |b| b.1, 0.9),
+            kvantil(&obdvou, |b| b.2, 0.9),
+        ];
+        let [z3, z10] = zarovnani_obou;
+        souhrn.push([
+            (b + 0.3) / (a + 0.3),
+            (d + 0.3) / (c + 0.3),
+            (f + 0.3) / (e + 0.3),
+            z3 + 0.3,
+            z10 + 0.3,
+        ]);
+        let mut horsi: Vec<_> = bodu.iter().filter(|b| b.2 > (1.3 * b.1).max(3.)).collect();
+        horsi.sort_by(|a, b| b.2.total_cmp(&a.2));
+        let okraju = plan.okraje.iter().filter(|o| **o != [0.; 4]).count();
+        let okraj = plan.okraje.iter().flatten().copied().fold(0., f32::max);
+        // Kolik procent strany nelze vzít ze sousedů a o kolik se obraz natočí.
+        let nekryto = (0..plan.okraje.len())
+            .map(|i| {
+                let o = plan.okraje[i].iter().copied().fold(0., f32::max);
+                100. * o * (1. - plan.pokryti(i))
+            })
+            .fold(0., f32::max);
+        let natoceni = plan
+            .zobrazeni
+            .iter()
+            .map(|z| z.matice[1][0].atan2(z.matice[0][0]).to_degrees().abs())
+            .fold(0., f64::max);
+        vady.push([f64::from(nekryto), natoceni]);
+        let k = k.unwrap_or_default();
+        eprintln!(
+            "{nazev:14} {rezim:7} pl={plynulost:<3} g={g:.2} zk={zk:<4.0} odhad={odhad:<2} bezkroku={bez_kroku:<2} střihů={strihu} síla={:3.0} zoom={:.3} okraje={okraju}/{:.0}% | kontrola {:5.1}→{:4.1} míst={} | body ½ {a:4.1}→{b:4.1} 90% {c:5.1}→{d:4.1} ob2 {e:5.1}→{f:4.1} sed {z3:.1}/{z10:.1} nekryto {nekryto:.1}% natočí {natoceni:.1}° horších={} {:?} {cas:.1?}",
+            plan.sila,
+            plan.priblizeni,
+            okraj * 100.,
+            k.pred,
+            k.po,
+            k.mista.len(),
+            horsi.len(),
+            horsi
+                .iter()
+                .take(3)
+                .map(|b| (b.0, b.1.round(), b.2.round()))
+                .collect::<Vec<_>>(),
+        );
+    }
+    let n = souhrn.len() as f64;
+    let prumer: [f64; 5] =
+        std::array::from_fn(|c| (souhrn.iter().map(|v| v[c].ln()).sum::<f64>() / n).exp());
+    eprintln!(
+        "CELKEM {n} neklid ½ {:.3} 90% {:.3} ob dva {:.3} | zarovnání 3: {:.2} 10: {:.2} | nekryto Ø {:.2}% přes 2 %: {} | natočí Ø {:.2}° přes 3°: {}",
+        prumer[0],
+        prumer[1],
+        prumer[2],
+        prumer[3] - 0.3,
+        prumer[4] - 0.3,
+        vady.iter().map(|v| v[0]).sum::<f64>() / n,
+        vady.iter().filter(|v| v[0] > 2.).count(),
+        vady.iter().map(|v| v[1]).sum::<f64>() / n,
+        vady.iter().filter(|v| v[1] > 3.).count()
+    );
+}
+
+#[test]
+fn dve_hloubky_se_stejnym_zrychlenim() {
+    let mut a = vazba(1, 0, 0.);
+    let mut b = vazba(2, 1, 0.);
+    for (i, (u, v)) in a.body.iter_mut().zip(&mut b.body).enumerate() {
+        let rychlost = if i % 2 == 0 { -5. } else { 23. };
+        u.b[0] += rychlost * PX;
+        v.a[0] -= (rychlost + 2.) * PX;
+    }
+    let p = vypocet::zrychleni(&a, &b).unwrap();
+    assert!((p.x / PX - 2.).abs() < 1e-5);
+}
+
+#[test]
+fn ridke_body_potrebuji_treti_snimek() {
+    let rada: Vec<_> = (0..3)
+        .map(|i| {
+            Some(Rysy {
+                rozmer: [1024, 768],
+                body: (0..32)
+                    .map(|j| rysy::Bod {
+                        p: [
+                            (j % 8) as f64 * 0.1 - 0.4 - i as f64 * PX,
+                            (j / 8) as f64 * 0.2 - 0.3,
+                        ],
+                        bunka: j / 2,
+                        kod: [j as u64; 4],
+                    })
+                    .collect(),
+            })
+        })
+        .collect();
+    assert!(zmer(&rada[..2], Z, || Ok(()), |_, _| {}).is_err());
+    let m = zmer(&rada, Z, || Ok(()), |_, _| {}).unwrap();
+    assert!((m.pozy[2].x / PX - 2.).abs() < 1e-5);
+}
