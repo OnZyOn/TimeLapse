@@ -14,7 +14,7 @@ Potřebujete Mac s čipem Apple Silicon a macOS 26 nebo novějším. Z vydání 
 
 Pokud macOS při prvním spuštění zastaví aplikaci bez notarizace, otevřete **Nastavení systému → Soukromí a zabezpečení → Přesto otevřít** a potvrďte otevření. Tlačítko se objeví po prvním pokusu o spuštění. Aplikaci stahujte z vydání projektu, kterému důvěřujete.
 
-Pro 64bitové Windows najdete mezi soubory vydání TimeLapse 1.3.0 na GitHubu instalátor `TimeLapse-1.3.0-Windows-instalace.exe` a ZIP `TimeLapse-1.3.0-Windows.zip`. Sestavení není podepsané, takže SmartScreen může zobrazit varování. ProRes ve Windows není dostupný. Windows používají jiný dekodér RAW než macOS, takže se tóny mohou mírně lišit. Verze 1.2.0 a 1.2.1 se ve Windows samy aktualizovat neumějí. Verzi 1.3.0 nainstalujte instalátorem.
+Pro 64bitové Windows najdete mezi soubory vydání TimeLapse 1.3.1 na GitHubu instalátor `TimeLapse-1.3.1-Windows-instalace.exe` a ZIP `TimeLapse-1.3.1-Windows.zip`. Sestavení není podepsané, takže SmartScreen může zobrazit varování. ProRes ve Windows není dostupný. Windows používají jiný dekodér RAW než macOS, takže se tóny mohou mírně lišit. Verze 1.2.0 a 1.2.1 se ve Windows samy aktualizovat neumějí. Verzi 1.3.1 nainstalujte instalátorem.
 
 Od verze 1.1.0 je aplikace v češtině a angličtině. V **Nastavení → Jazyk** ponechte **Podle macOS** (ve Windows **Podle Windows**) nebo vyberte **Čeština** či **English**.
 
