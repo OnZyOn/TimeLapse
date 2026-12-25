@@ -1,6 +1,7 @@
 use crate::stabilizace::{inverze, krat, zobraz};
-use crate::{Dopocet, ProfilZaberu, Projekt};
+use crate::{Dopocet, MereniPohybu, Metadata, ProfilZaberu, Projekt};
 use std::collections::{BTreeMap, HashSet};
+use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sousede {
@@ -225,38 +226,59 @@ impl Projekt {
         self.zrus_mereni();
     }
 
+    fn mereni_dronu(&self) -> Option<&MereniPohybu> {
+        self.stabilizace
+            .as_ref()
+            .filter(|s| s.profil_zaberu() == ProfilZaberu::Dron)
+            .and_then(|s| s.mereni.as_ref())
+            .filter(|m| m.pozy.len() == self.snimky.len())
+    }
+
+    /// Kroky mezi sousedními snímky a mez, od které je krok rychlý. Krok `k` vede
+    /// ze snímku `k` na `k + 1`. S `vratit` se počítá, jako by žádný snímek vynechaný
+    /// nebyl.
+    fn kroky_otocek(&self, m: &MereniPohybu, vratit: bool) -> Option<(Vec<Krok>, f64)> {
+        let strih = |i: usize| m.strihy.contains(&i) || self.deflicker.strihy.contains(&i);
+        let mimo = |i: usize| {
+            let s = &self.snimky[i];
+            s.dopocet.is_some() || s.vynechan && !vratit
+        };
+        let kroky: Vec<_> = (1..m.pozy.len())
+            .map(|i| {
+                if strih(i) || mimo(i - 1) || mimo(i) {
+                    return Krok::Preruseni;
+                }
+                if m.pozy[i - 1].odhad || m.pozy[i].odhad {
+                    return Krok::Nezmereny;
+                }
+                let v = posun_stredu(m, i - 1, i, &self.snimky[i].hlavni().meta);
+                if v[0].hypot(v[1]).is_finite() {
+                    Krok::Zmereny(v)
+                } else {
+                    Krok::Nezmereny
+                }
+            })
+            .collect();
+        let mut bezne: Vec<_> = kroky.iter().filter_map(|k| k.delka()).collect();
+        if bezne.len() < 8 {
+            return None;
+        }
+        let mez = (2.5 * median(&mut bezne)).max(0.06);
+        Some((kroky, mez))
+    }
+
     /// Místa, kde se dron otočí mnohem rychleji než ve zbytku záběru, a kolik
     /// snímků tam vložit, aby se pohyb rozložil. Vyrovnání samo skok přes velký kus
     /// obrazu skrýt neumí. Už doplněná místa se nenabízejí znovu.
     pub fn rychle_otocky(&self) -> Vec<(usize, usize)> {
-        let Some(m) = (self.stabilizace.as_ref())
-            .filter(|s| s.profil_zaberu() == ProfilZaberu::Dron)
-            .and_then(|s| s.mereni.as_ref())
-            .filter(|m| m.pozy.len() == self.snimky.len())
+        let Some((posuny, mez)) = self
+            .mereni_dronu()
+            .and_then(|m| self.kroky_otocek(m, false))
         else {
             return Vec::new();
         };
-        let strih = |i: usize| m.strihy.contains(&i) || self.deflicker.strihy.contains(&i);
-        // Posun středu obrazu v podílu jeho šířky.
-        let kroky: Vec<_> = (1..m.pozy.len())
-            .map(|i| {
-                let (a, b) = (&m.pozy[i - 1], &m.pozy[i]);
-                if strih(i) || a.odhad || b.odhad || !self.skutecny(i - 1) || !self.skutecny(i) {
-                    return None;
-                }
-                let g = m.perspektiva;
-                let [x, y] = zobraz(&krat(&inverze(&a.matice(g)), &b.matice(g)), [0.; 2]);
-                let meta = &self.snimky[i].hlavni().meta;
-                let [w, h] = [meta.sirka, meta.vyska].map(|v| f64::from(v.max(1)));
-                let d = x.hypot(y) * w.hypot(h) / (2. * w);
-                d.is_finite().then_some(d)
-            })
-            .collect();
-        let mut bezne: Vec<_> = kroky.iter().flatten().copied().collect();
-        if bezne.len() < 8 {
-            return Vec::new();
-        }
-        let mez = (2.5 * median(&mut bezne)).max(0.06);
+        let velke = self.velke_otocky();
+        let kroky: Vec<_> = posuny.iter().map(|k| k.delka()).collect();
         let rychle: Vec<_> = (0..kroky.len())
             .filter(|&i| kroky[i].is_none_or(|d| d > mez))
             .collect();
@@ -269,6 +291,9 @@ impl Projekt {
                 // Mírnou otočku zvládne vyrovnání samo.
                 let cela = (usek.iter()).all(|&i| kroky[i].is_some_and(|d| d <= SPOLECNE));
                 cela && usek.iter().any(|&i| kroky[i] > Some(2. * mez))
+                    // Otočka přes celý obraz se raději vystřihne.
+                    && !(celkovy_posun(&posuny[usek[0]..=usek[usek.len() - 1]]) >= CELY_OBRAZ
+                        && velke.iter().any(|r| r.contains(&(usek[0] + 1))))
             })
             .flatten()
             .filter_map(|&za| {
@@ -276,6 +301,97 @@ impl Projekt {
                 Some((za, n.saturating_sub(1).clamp(1, 5)))
             })
             .collect()
+    }
+
+    /// Části, kde se dron prudce otočí jinam a které je lepší z videa vystřihnout.
+    /// Klidné snímky na obou stranách zůstávají.
+    pub fn velke_otocky(&self) -> Vec<Range<usize>> {
+        self.hledej_velke_otocky(false)
+    }
+
+    /// Velké otočky, které jsou z videa už vystřižené a jde je vrátit.
+    pub fn vystrizene_otocky(&self) -> Vec<Range<usize>> {
+        let mut otocky = self.hledej_velke_otocky(true);
+        otocky.retain(|r| self.snimky[r.clone()].iter().all(|s| s.vynechan));
+        otocky
+    }
+
+    /// Vynechá velké otočky a vrátí počet nově vynechaných snímků.
+    pub fn vystrihni_velke_otocky(&mut self) -> usize {
+        let mut n = 0;
+        for r in self.velke_otocky() {
+            for s in &mut self.snimky[r] {
+                n += usize::from(!s.vynechan);
+                s.vynechan = true;
+            }
+        }
+        n
+    }
+
+    fn hledej_velke_otocky(&self, vratit: bool) -> Vec<Range<usize>> {
+        let Some(m) = self.mereni_dronu() else {
+            return Vec::new();
+        };
+        let Some((kroky, mez)) = self.kroky_otocek(m, vratit) else {
+            return Vec::new();
+        };
+        let preruseni = |od: usize, do_: usize| kroky[od..do_].contains(&Krok::Preruseni);
+        let rychle: Vec<_> = (0..kroky.len())
+            .filter(|&i| match kroky[i] {
+                Krok::Zmereny(_) => kroky[i].delka() > Some(mez),
+                Krok::Nezmereny => true,
+                Krok::Preruseni => false,
+            })
+            .collect();
+        let otocky = rychle
+            .chunk_by(|&a, &b| b - a <= 5 && !preruseni(a, b))
+            .filter(|usek| {
+                let zmereny = || usek.iter().filter_map(|&i| kroky[i].delka());
+                zmereny().any(|d| d > SPOLECNE)
+                    // Samotný nezměřený úsek (mlha, voda) otočka není.
+                    || (zmereny().next().is_some()
+                        && usek.iter().any(|&i| kroky[i] == Krok::Nezmereny))
+                    || celkovy_posun(&kroky[usek[0]..=usek[usek.len() - 1]]) >= CELY_OBRAZ
+            })
+            // Snímky mezi posledním klidným před otočkou a prvním klidným po ní.
+            .map(|usek| usek[0] + 1..usek[usek.len() - 1] + 1);
+
+        let n = self.snimky.len();
+        let pouzite = |r: Range<usize>| {
+            self.snimky[r]
+                .iter()
+                .filter(|s| vratit || !s.vynechan)
+                .count()
+        };
+        let strih = |i: usize| m.strihy.contains(&i) || self.deflicker.strihy.contains(&i);
+        // Krátký zbytek mezi dvěma otočkami nebo u kraje videa za ukázání nestojí.
+        let mut spojene: Vec<Range<usize>> = Vec::new();
+        for r in otocky {
+            match spojene.last_mut() {
+                Some(p) if pouzite(p.end..r.start) < NEJKRATSI && !(p.end..=r.start).any(strih) => {
+                    p.end = r.end;
+                }
+                _ => spojene.push(r),
+            }
+        }
+        if let Some(r) = spojene.first_mut()
+            && pouzite(0..r.start) < NEJKRATSI
+        {
+            r.start = 0;
+        }
+        if let Some(r) = spojene.last_mut()
+            && pouzite(r.end..n) < NEJKRATSI
+        {
+            r.end = n;
+        }
+        spojene.retain(|r| !r.is_empty());
+        let celkem = pouzite(0..n);
+        let zbyde = celkem - spojene.iter().map(|r| pouzite(r.clone())).sum::<usize>();
+        // Raději nic nenabízet než zničit video.
+        if 2 * zbyde < celkem || zbyde < NEJKRATSI {
+            spojene.clear();
+        }
+        spojene
     }
 
     pub fn mezery(&self) -> Vec<Mezera> {
@@ -343,7 +459,50 @@ impl Projekt {
     }
 }
 /// Největší posun v podílu šířky, přes který jde snímek věrohodně dopočítat.
-const SPOLECNE: f64 = 0.4;
+pub(crate) const SPOLECNE: f64 = 0.4;
+/// Otočka, po které se obraz celý vymění.
+const CELY_OBRAZ: f64 = 1.;
+/// Kratší část videa mezi vystřiženými otočkami ani u kraje nezůstane.
+const NEJKRATSI: usize = 25;
+
+/// Pohyb mezi dvěma sousedními snímky.
+#[derive(Clone, Copy, PartialEq)]
+enum Krok {
+    /// Posun středu obrazu v podílech jeho šířky.
+    Zmereny([f64; 2]),
+    Nezmereny,
+    /// Střih, vynechaný nebo vytvořený snímek.
+    Preruseni,
+}
+impl Krok {
+    fn delka(self) -> Option<f64> {
+        match self {
+            Krok::Zmereny([x, y]) => Some(x.hypot(y)),
+            _ => None,
+        }
+    }
+}
+
+/// Posun středu obrazu ze snímku `a` na `b` v podílech šířky.
+pub(crate) fn posun_stredu(m: &MereniPohybu, a: usize, b: usize, meta: &Metadata) -> [f64; 2] {
+    let g = m.perspektiva;
+    let [x, y] = zobraz(
+        &krat(&inverze(&m.pozy[a].matice(g)), &m.pozy[b].matice(g)),
+        [0.; 2],
+    );
+    let [w, h] = [meta.sirka, meta.vyska].map(|v| f64::from(v.max(1)));
+    let pomer = w.hypot(h) / (2. * w);
+    [x * pomer, y * pomer]
+}
+
+/// Jak daleko se obraz celkem posunul. Chvění sem a tam se vyruší.
+fn celkovy_posun(kroky: &[Krok]) -> f64 {
+    let [x, y] = kroky.iter().fold([0.; 2], |[x, y], k| match *k {
+        Krok::Zmereny([a, b]) => [x + a, y + b],
+        _ => [x, y],
+    });
+    f64::hypot(x, y)
+}
 
 fn median(v: &mut [f64]) -> f64 {
     v.sort_unstable_by(f64::total_cmp);
@@ -446,6 +605,112 @@ mod testy {
         });
         assert!(p.rychle_otocky().is_empty());
     }
+    /// Dronový let po 1 % šířky. `kroky` přepíšou posun na daný snímek.
+    fn let_dronu(n: usize, kroky: &[(usize, f64)]) -> Projekt {
+        let mut p = rada(n);
+        for s in &mut p.snimky {
+            (s.fotky[0].meta.sirka, s.fotky[0].meta.vyska) = (1920, 1080);
+        }
+        let sirka = 2. * 1920. / 1920f64.hypot(1080.);
+        let mut x = 0.;
+        let pozy = (0..n)
+            .map(|i| {
+                let krok = kroky.iter().find(|k| k.0 == i).map_or(0.01, |k| k.1);
+                x += sirka * krok;
+                Poza {
+                    x,
+                    ..Default::default()
+                }
+            })
+            .collect();
+        let mut s = Stabilizace {
+            mereni: Some(MereniPohybu {
+                pozy,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        s.nastav_profil(ProfilZaberu::Dron);
+        p.stabilizace = Some(s);
+        p
+    }
+    fn mereni(p: &mut Projekt) -> &mut MereniPohybu {
+        p.stabilizace.as_mut().unwrap().mereni.as_mut().unwrap()
+    }
+
+    #[test]
+    fn velke_otocky_vystrihnou_jen_otocku() {
+        // Otočka přes několik snímků uprostřed.
+        let mut p = let_dronu(100, &[(50, 0.3), (51, 0.5), (52, 0.3)]);
+        let otocka = 50..52;
+        assert_eq!(p.velke_otocky(), [otocka]);
+        assert!(p.vystrizene_otocky().is_empty());
+        assert!(p.rychle_otocky().is_empty());
+        assert_eq!(p.vystrihni_velke_otocky(), 2);
+        assert!(p.velke_otocky().is_empty() && p.rychle_otocky().is_empty());
+        assert_eq!(p.vystrizene_otocky(), vec![50..52]);
+        // U začátku a u konce se vezme i krátký zbytek.
+        assert_eq!(
+            let_dronu(100, &[(10, 0.5), (11, 0.5)]).velke_otocky(),
+            vec![0..11]
+        );
+        assert_eq!(
+            let_dronu(100, &[(90, 0.5), (91, 0.5)]).velke_otocky(),
+            vec![90..100]
+        );
+        // Jediný velký skok nemá co vystřihnout, jen krátký zbytek u kraje.
+        assert!(let_dronu(100, &[(50, 0.6)]).velke_otocky().is_empty());
+        assert_eq!(let_dronu(100, &[(10, 0.6)]).velke_otocky(), vec![0..10]);
+        assert_eq!(let_dronu(100, &[(90, 0.6)]).velke_otocky(), vec![90..100]);
+        // Krátký zbytek mezi dvěma otočkami, přes střih se ale nespojují.
+        let mut p = let_dronu(100, &[(40, 0.6), (55, 0.6)]);
+        assert_eq!(p.velke_otocky(), vec![40..55]);
+        p.deflicker.strihy = vec![48];
+        assert!(p.velke_otocky().is_empty());
+    }
+
+    #[test]
+    fn velke_otocky_nezmerene_a_postupne() {
+        let mut p = let_dronu(100, &[(50, 0.2)]);
+        assert!(p.velke_otocky().is_empty());
+        mereni(&mut p).pozy[53].odhad = true;
+        assert_eq!(p.velke_otocky(), vec![50..54]);
+        // Samotná mlha nebo voda otočka není.
+        let mut p = let_dronu(100, &[]);
+        for q in &mut mereni(&mut p).pozy[40..60] {
+            q.odhad = true;
+        }
+        assert!(p.velke_otocky().is_empty());
+        // Mírné kroky, které dohromady posunou obraz o celou šířku.
+        let kroky: Vec<_> = (50..57).map(|i| (i, 0.16)).collect();
+        let p = let_dronu(100, &kroky);
+        assert_eq!(p.velke_otocky(), vec![50..56]);
+        assert!(p.rychle_otocky().is_empty(), "vystřižení má přednost");
+        // Stejně rychlé chvění sem a tam otočka není.
+        let kroky: Vec<_> = (50..57)
+            .map(|i| (i, if i % 2 == 0 { 0.16 } else { -0.16 }))
+            .collect();
+        assert!(let_dronu(100, &kroky).velke_otocky().is_empty());
+    }
+
+    #[test]
+    fn velke_otocky_neznici_video() {
+        let kroky: Vec<_> = (30..91).map(|i| (i, 0.3)).collect();
+        assert!(let_dronu(120, &kroky[..5]).velke_otocky().len() == 1);
+        // Zbylo by méně než polovina.
+        let mut dlouha = kroky.clone();
+        dlouha.extend((91..100).map(|i| (i, 0.3)));
+        assert!(let_dronu(120, &dlouha).velke_otocky().is_empty());
+        // Zbylo by méně než 25 snímků.
+        assert!(let_dronu(30, &[(10, 0.6)]).velke_otocky().is_empty());
+        let mut p = let_dronu(100, &[(50, 0.5), (51, 0.5)]);
+        p.stabilizace
+            .as_mut()
+            .unwrap()
+            .nastav_profil(ProfilZaberu::Kolejnice);
+        assert!(p.velke_otocky().is_empty());
+    }
+
     #[test]
     fn rozlozeni_se_posune_s_pozdejsimi_useky() {
         let mut p = rada(12);

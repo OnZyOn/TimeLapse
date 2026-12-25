@@ -3,6 +3,7 @@
 //! Souřadnice: počátek ve středu fotografie, jednotka je polovina úhlopříčky, y dolů.
 //! Póza převádí bod snímku (po odstranění zkreslení) do společné soustavy sekvence.
 //! Ukládá se naměřená dráha. Vyhlazení, síla i přiblížení se z ní dopočítají ihned.
+use crate::dopocet::{SPOLECNE, posun_stredu};
 use crate::{Geometrie, Projekt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -1031,6 +1032,37 @@ impl Projekt {
         self.stabilizace.as_ref().is_some_and(|s| s.zapnuto) && !self.pohyb_zmeren()
     }
 
+    /// Střihy sekvence a místa, kde po vynechané části míří kamera jinam. Dráha se
+    /// přes ně nevyhlazuje a okraje se přes ně neberou.
+    fn strihy_vyrovnani(&self, m: &MereniPohybu) -> Vec<usize> {
+        let mut strihy = self.deflicker.strihy.clone();
+        let pouzite: Vec<_> = (0..self.snimky.len().min(m.pozy.len()))
+            .filter(|&i| !self.snimky[i].vynechan)
+            .collect();
+        for par in pouzite.windows(2) {
+            let [a, b] = [par[0], par[1]];
+            if b == a + 1 {
+                continue;
+            }
+            // Přemostění nečitelných snímků změřilo pohyb přímo.
+            let premosteno = !m.pozy[a].odhad
+                && !m.pozy[b].odhad
+                && m.pozy[a + 1..b].iter().all(|p| p.odhad)
+                && m.kroky.get(b).is_some_and(Option::is_some);
+            let strih = (a + 1..=b).any(|i| m.strihy.contains(&i) || strihy.contains(&i));
+            // Nezměřené jsou jen vynechané snímky, o nezměřených krajních rozhodne posun.
+            let nezmereno = !premosteno && m.pozy[a + 1..b].iter().any(|p| p.odhad);
+            let skok = !self.snimky[b].fotky.is_empty() && {
+                let [x, y] = posun_stredu(m, a, b, &self.snimky[b].hlavni().meta);
+                x.hypot(y) > SPOLECNE
+            };
+            if strih || nezmereno || skok {
+                strihy.push(b);
+            }
+        }
+        strihy
+    }
+
     pub fn plan_stabilizace(&self) -> Option<Plan> {
         let s = self.stabilizace.as_ref()?;
         let n = self.snimky.len();
@@ -1051,7 +1083,8 @@ impl Projekt {
                 (rozmer, !s.vynechan)
             })
             .collect();
-        let mut plan = s.plan_snimku(&snimky, &self.geometrie, &self.deflicker.strihy)?;
+        let strihy = self.strihy_vyrovnani(s.mereni.as_ref()?);
+        let mut plan = s.plan_snimku(&snimky, &self.geometrie, &strihy)?;
         for (z, snimek) in plan.zdroje.iter_mut().zip(&self.snimky) {
             if snimek.dopocet.is_none() && !snimek.fotky.is_empty() {
                 z.ev = snimek.hlavni().meta.ev().filter(|v| v.is_finite());
@@ -1066,12 +1099,13 @@ impl Projekt {
         if [m.pozy.len(), m.kroky.len(), plan.zobrazeni.len()] != [n; 3] {
             return None;
         }
+        let strihy = self.strihy_vyrovnani(m);
         // Trojice po sobě jdoucích snímků a pohyb prostředního do obou sousedů.
         let mut rada: Vec<(usize, Option<Matice>)> = Vec::new();
         let mut krok = None;
         let mut po_strihu = false;
         for i in 0..n {
-            if m.strihy.contains(&i) || self.deflicker.strihy.contains(&i) {
+            if m.strihy.contains(&i) || strihy.contains(&i) {
                 po_strihu = true;
             }
             if m.pozy[i].odhad {
@@ -1657,6 +1691,51 @@ mod testy {
             assert!(plan.priblizeni < 1.002 && plan.sila == 100., "{rezim:?}");
             blizko(plan.zobrazeni[30].na_fotku([0., 0.]), [-0.4, 0.], 1e-8);
         }
+    }
+
+    #[test]
+    fn vystrizena_otocka_rozdeli_drahu() {
+        // Let, otočka o dvě šířky obrazu a zase let.
+        let pozy: Vec<_> = (0..60)
+            .map(|i| {
+                let t = f64::from(i);
+                let otocka = 0.4 * (t - 24.).clamp(0., 8.);
+                Poza::ze_slozek([0.01 * t + otocka + 0.005 * (t * 2.1).sin(), 0., 0., 0.])
+            })
+            .collect();
+        let mut p = projekt(stab(pozy.clone(), 0.), &[[4000, 3000]; 60]);
+        let s = p.stabilizace.as_mut().unwrap();
+        s.rezim = RezimStabilizace::Plynule;
+        s.dokresleni = true;
+        for snimek in &mut p.snimky[25..32] {
+            snimek.vynechan = true;
+        }
+        let plan = p.plan_stabilizace().unwrap();
+        let mut se_strihem = p.clone();
+        se_strihem.deflicker.strihy = vec![32];
+        assert_eq!(plan, se_strihem.plan_stabilizace().unwrap());
+        assert!(plan.sousede(32, 60).iter().all(|s| s.0 >= 32));
+        assert!(plan.sousede(24, 60).iter().all(|s| s.0 < 25));
+        assert!(
+            p.kontrola_stabilizace(&plan)
+                .is_none_or(|k| k.mista.is_empty())
+        );
+
+        // Obyčejné vynechání s malým posunem dráhu nedělí.
+        let let_: Vec<_> = (0..60).map(|i| pozy[i.min(24)]).collect();
+        let mut q = projekt(stab(let_, 0.), &[[4000, 3000]; 60]);
+        q.snimky[10].vynechan = true;
+        assert_eq!(q.strihy_vyrovnani(mereni_z(&q)), [0usize; 0]);
+        // Nezměřený vynechaný úsek ano, přemostěný jedním krokem ne.
+        let m = q.stabilizace.as_mut().unwrap().mereni.as_mut().unwrap();
+        m.pozy[10].odhad = true;
+        assert_eq!(q.strihy_vyrovnani(mereni_z(&q)), [11]);
+        let m = q.stabilizace.as_mut().unwrap().mereni.as_mut().unwrap();
+        m.kroky = vec![Some(Poza::default()); 60];
+        assert_eq!(q.strihy_vyrovnani(mereni_z(&q)), [0usize; 0]);
+    }
+    fn mereni_z(p: &Projekt) -> &MereniPohybu {
+        p.stabilizace.as_ref().unwrap().mereni.as_ref().unwrap()
     }
 
     #[test]

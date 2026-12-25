@@ -83,6 +83,12 @@ impl FullAuto {
             ..Default::default()
         }
     }
+    pub(crate) fn doplni_vysvetleni(&mut self, veta: &str) {
+        if !self.vysvetleni.is_empty() {
+            self.vysvetleni.push_str("\n\n");
+        }
+        self.vysvetleni.push_str(veta);
+    }
     pub fn faze(&self) -> Option<Faze> {
         self.aktualni
     }
