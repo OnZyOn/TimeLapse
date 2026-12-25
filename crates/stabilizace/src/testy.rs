@@ -1633,3 +1633,94 @@ fn chyba_zrychleni_nerozjede_drahu() {
         assert!(p.x.abs() < 0.008, "{}", p.x);
     }
 }
+
+/// Dlouhé stání: všechny snímky sdílejí tytéž body s nepřesností polohy.
+fn dlouhe_stani(n: usize, bodu: usize) -> (Vec<Option<Rysy>>, Vec<Poza>) {
+    let nahoda = |a: usize, b: usize| sum(a as i32, b as i32) - 0.5;
+    let pravda: Vec<_> = (0..n)
+        .map(|i| {
+            let t = i as f64;
+            Poza::ze_slozek([
+                0.02 * (t / 300.).sin() + 0.004 * (t * 1.7).sin(),
+                0.015 * (t / 410.).cos() + 0.003 * (t * 2.3).cos(),
+                0.002 * (t / 500.).sin(),
+                0.,
+            ])
+        })
+        .collect();
+    let kody: Vec<[u64; 4]> = (0..bodu)
+        .map(|b| [0, 1, 2, 3].map(|c| (nahoda(b, c + 7) * 1e18).to_bits() ^ nahoda(c, b).to_bits()))
+        .collect();
+    let snimky = pravda
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let zpet = inverze(&p.matice(0.));
+            let body = (0..bodu)
+                .map(|b| {
+                    let mrizka = [(b % 16) as f64 + 0.5, (b / 16 % 12) as f64 + 0.5];
+                    let q = [
+                        (mrizka[0] / 16. - 0.5) * 1.55 + 0.08 * nahoda(b, 1),
+                        (mrizka[1] / 12. - 0.5) * 1.15 + 0.08 * nahoda(b, 2),
+                    ];
+                    let [x, y] = zobraz(&zpet, q);
+                    rysy::Bod {
+                        p: [
+                            x + 0.6 * PX * nahoda(i, 3 * b + 5),
+                            y + 0.6 * PX * nahoda(i, 3 * b + 6),
+                        ],
+                        bunka: b % 192,
+                        kod: kody[b],
+                    }
+                })
+                .collect();
+            Some(Rysy {
+                rozmer: [1024, 768],
+                body,
+            })
+        })
+        .collect();
+    (snimky, pravda)
+}
+
+#[test]
+#[ignore = "Měří paměť, počet snímků je v DELKA"]
+fn pamet_dlouhe_sekvence() {
+    let n = std::env::var("DELKA").unwrap().parse().unwrap();
+    let (s, pravda) = dlouhe_stani(n, 960);
+    let t = std::time::Instant::now();
+    let m = zmer(&s, Z, || Ok(()), |_, _| {}).unwrap();
+    let prvni = inverze(&pravda[0].matice(0.));
+    let mut chyby: Vec<_> = m
+        .pozy
+        .iter()
+        .zip(&pravda)
+        .map(|(p, q)| {
+            let rozdil = krat(
+                &inverze(&krat(&prvni, &q.matice(0.))),
+                &p.matice(m.perspektiva),
+            );
+            let [x, y] = zobraz(&rozdil, [0.5, 0.4]);
+            (x - 0.5).hypot(y - 0.4) / PX
+        })
+        .collect();
+    chyby.sort_by(f64::total_cmp);
+    println!(
+        "{n}: {:.1} s, chyba v bodech ½ {:.4}, nejvíc {:.4}, zkreslení {}",
+        t.elapsed().as_secs_f32(),
+        chyby[n / 2],
+        chyby[n - 1],
+        m.zkresleni
+    );
+}
+
+#[test]
+fn kotvy_dlouhe_sekvence_ridnou() {
+    let (s, _) = dlouhe_stani(1801, 200);
+    let indexy: Vec<_> = (0..s.len()).collect();
+    // Čtyři nejbližší hrany a k nim kotvy: všechny do 600 snímků, dál každá druhá a čtvrtá.
+    for (i, hran) in [(600, 4 + 39), (1800, 4 + 39 + 20 + 10)] {
+        let pary = parovani::spoj(&s, &indexy[..=i], 0., &|| Ok(())).unwrap();
+        assert_eq!(pary.len(), hran);
+    }
+}

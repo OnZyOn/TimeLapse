@@ -279,6 +279,12 @@ pub fn spoj(
     }
     if d.is_multiple_of(15) {
         for j in (0..kotva).step_by(15).rev() {
+            // Do 600 snímků spojí kotvu se všemi dřívějšími, dál stačí každá druhá,
+            // čtvrtá a tak dále. Jinak by paměť rostla s druhou mocninou délky.
+            let vzdalenost = (d - j) / 15;
+            if !vzdalenost.is_multiple_of(vzdalenost.div_ceil(40).next_power_of_two()) {
+                continue;
+            }
             over()?;
             if let Some(p) = Par::novy(snimky, i, indexy[j], k) {
                 rada.push(p)
