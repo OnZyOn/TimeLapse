@@ -145,16 +145,16 @@ mod klice {
         };
         if klice.len() > 50 {
             return Err(serde::de::Error::custom(jadro::t!(
-                "Příliš mnoho klíčů.",
-                "Too many keyframes."
+                "Příliš mnoho vzorových fotek.",
+                "Too many reference photos."
             )));
         }
         let pocet = klice.len();
         let klice: BTreeMap<_, _> = klice.into_iter().map(|k| (k.snimek, k.upravy)).collect();
         if klice.len() != pocet {
             return Err(serde::de::Error::custom(jadro::t!(
-                "Opakovaný klíč.",
-                "Duplicate keyframe."
+                "Opakovaná vzorová fotka.",
+                "Duplicate reference photo."
             )));
         }
         Ok(Some(klice))

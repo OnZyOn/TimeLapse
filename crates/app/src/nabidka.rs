@@ -27,6 +27,8 @@ pub enum Prikaz {
     Snimek,
     Zavrit,
     Zkratky,
+    KopirovatUpravy,
+    VlozitUpravy,
 }
 impl Prikaz {
     fn popis(self) -> (&'static str, &'static str, bool) {
@@ -57,6 +59,8 @@ impl Prikaz {
                 false,
             ),
             Self::Zavrit => (jadro::t!("Zavřít projekt", "Close Project"), "w", false),
+            Self::KopirovatUpravy => (jadro::t!("Kopírovat úpravy", "Copy edits"), "", false),
+            Self::VlozitUpravy => (jadro::t!("Vložit úpravy", "Paste edits"), "", false),
             Self::Zkratky => (
                 jadro::t!("Klávesové zkratky", "Keyboard Shortcuts"),
                 "",
@@ -64,7 +68,7 @@ impl Prikaz {
             ),
         }
     }
-    const VSE: [Self; 11] = [
+    const VSE: [Self; 13] = [
         Self::OAplikaci,
         Self::Aktualizace,
         Self::Nastaveni,
@@ -76,6 +80,8 @@ impl Prikaz {
         Self::Snimek,
         Self::Zavrit,
         Self::Zkratky,
+        Self::KopirovatUpravy,
+        Self::VlozitUpravy,
     ];
 }
 #[cfg(unix)]
@@ -227,6 +233,10 @@ pub fn vytvor(ctx: &eframe::egui::Context) {
     cara(&s);
     polozka(&s, Prikaz::Zavrit);
 
+    let u = nabidka(jadro::t!("Úpravy", "Edit"));
+    polozka(&u, Prikaz::KopirovatUpravy);
+    polozka(&u, Prikaz::VlozitUpravy);
+
     let o = nabidka(jadro::t!("Okno", "Window"));
     systemova(
         &o,
@@ -259,6 +269,8 @@ impl Aplikace {
             }
             Prikaz::Nastaveni => self.dialog = Some(Dialog::Nastaveni),
             Prikaz::Ukoncit => self.prejdi(Dalsi::UkonceniAplikace),
+            Prikaz::KopirovatUpravy if ma => self.kopiruj_upravy(),
+            Prikaz::VlozitUpravy if ma => self.vloz_upravy(None),
             Prikaz::Novy => self.vyber_fotografie(),
             Prikaz::Otevrit => self.vyber_projekt(),
             Prikaz::Ulozit if ma => {

@@ -35,6 +35,31 @@ pub struct Panel {
 const PATA: f32 = 60.;
 
 impl Aplikace {
+    fn chybi_deflicker(&self) -> bool {
+        self.projekt()
+            .is_some_and(|p| p.deflicker.zapnuto && p.snimky.len() > 1)
+            && self.deflicker_plati() != Some(true)
+    }
+
+    pub(super) fn dalsi_krok(&mut self, ui: &mut Ui) {
+        let (popis, krok) = if self.chybi_deflicker() {
+            (
+                jadro::t!("Dál: odstranit blikání", "Next: remove flicker"),
+                Krok::Deflicker,
+            )
+        } else {
+            (jadro::t!("Dál: export", "Next: export"), Krok::Export)
+        };
+        if Tl::hlavni(popis)
+            .sirka(ui.available_width())
+            .vyska(36.)
+            .ukaz(ui)
+            .clicked()
+        {
+            self.nastav_krok(krok);
+        }
+    }
+
     pub fn pravy_panel(&mut self, ui: &mut Ui) {
         let r = ui.max_rect();
         let mut hlava = ui.new_child(egui::UiBuilder::new().id_salt("zalozky").max_rect(
@@ -61,11 +86,27 @@ impl Aplikace {
         ui.painter()
             .hline(r.x_range(), r.top() + 39.5, Stroke::new(1., LINKA));
         let pata = !self.pohled.asistent && matches!(self.pohled.krok, Krok::Export | Krok::Upravy);
-        let konec = r.bottom() - if pata { PATA } else { 0. };
+        let dve_rady = (self.pohled.krok == Krok::Upravy && self.pohled.orez.is_none())
+            || (self.pohled.krok == Krok::Export && self.nabidnout_blikani());
+        let konec = r.bottom()
+            - if !pata {
+                0.
+            } else if self.pohled.krok == Krok::Upravy
+                && self.pohled.orez.is_none()
+                && self.projekt().is_some_and(|p| p.klice.len() >= 2)
+            {
+                PATA + 92.
+            } else if dve_rady {
+                PATA + 48.
+            } else {
+                PATA
+            };
         let telo = Rect::from_min_max(pos2(r.left() + 1., r.top() + 40.), pos2(r.right(), konec));
         let mut u = ui.new_child(egui::UiBuilder::new().id_salt("telo").max_rect(telo));
         let klic = if self.pohled.asistent {
             9
+        } else if self.pohled.krok == Krok::Export && self.panel.export.ceka_na_blikani() {
+            10 // Průběh se zrušením ukážeme i při posunu nastavení dolů.
         } else {
             self.pohled.krok as u8
         };
@@ -101,10 +142,14 @@ impl Aplikace {
                 egui::UiBuilder::new()
                     .id_salt("pata")
                     .max_rect(c.shrink2(egui::vec2(OKRAJ, 12.)))
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    .layout(if self.pohled.krok == Krok::Export {
+                        egui::Layout::top_down(egui::Align::Min)
+                    } else {
+                        egui::Layout::left_to_right(egui::Align::Center)
+                    }),
             );
             match self.pohled.krok {
-                Krok::Export => self.pata_exportu(&mut u),
+                Krok::Export => self.pata_exportu(&mut u, dve_rady),
                 _ => self.pata_uprav(&mut u),
             }
         }

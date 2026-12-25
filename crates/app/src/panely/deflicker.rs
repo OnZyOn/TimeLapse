@@ -106,6 +106,9 @@ impl Aplikace {
             if u == Uloha::Stabilizace {
                 self.zrus_mereni_pohybu();
             } else {
+                if u == Uloha::Deflicker {
+                    self.panel.export.zrus_cekani();
+                }
                 self.stroj.zrus(u);
             }
         }
@@ -120,27 +123,42 @@ impl Aplikace {
             Uloha::Deflicker,
             jadro::t!("Zrušit odstranění blikání", "Cancel flicker removal"),
         ) {
-            if plati == Some(false) {
-                zprava(
-                    ui,
-                    Ikona::Varovani,
-                    VAROVANI,
-                    jadro::t!(
-                        "Úpravy se změnily, spusťte znovu. Dosavadní výsledek nemusí sedět.",
-                        "Edits have changed. Remove flicker again to update the result."
-                    ),
-                );
-                ui.add_space(8.);
-            }
-            let popis = if plati == Some(true) {
-                jadro::t!("Odstranit blikání znovu", "Remove flicker again")
-            } else {
-                jadro::t!("Odstranit blikání", "Remove flicker")
-            };
-            let t = if plati == Some(true) {
-                Tl::nove(popis)
-            } else {
-                Tl::hlavni(popis)
+            let t = match plati {
+                Some(true) => {
+                    let videt = self
+                        .otevreny
+                        .as_ref()
+                        .and_then(|o| o.bok.rms_po)
+                        .is_some_and(|ev| ev >= 0.01);
+                    zprava(
+                        ui,
+                        Ikona::Hotovo,
+                        HOTOVO,
+                        if videt {
+                            jadro::t!(
+                                "Blikání se zmenšilo. Vyznačte v obraze klidnou část, třeba oblohu, a spočítejte ho znovu.",
+                                "Flicker was reduced. Mark a steady area in the image, such as the sky, and recalculate."
+                            )
+                        } else {
+                            jadro::t!("Blikání odstraněno", "Flicker removed")
+                        },
+                    );
+                    ui.add_space(8.);
+                    self.dalsi_krok(ui);
+                    ui.add_space(8.);
+                    Tl::nove(jadro::t!("Spočítat znovu", "Recalculate"))
+                }
+                Some(false) => {
+                    zprava(
+                        ui,
+                        Ikona::Varovani,
+                        VAROVANI,
+                        jadro::t!("Úpravy se změnily", "Edits have changed"),
+                    );
+                    ui.add_space(8.);
+                    Tl::hlavni(jadro::t!("Odstranit blikání znovu", "Remove flicker again"))
+                }
+                None => Tl::hlavni(jadro::t!("Odstranit blikání", "Remove flicker")),
             };
             if t.ikona(Ikona::Skok)
                 .vyska(36.)
@@ -151,17 +169,14 @@ impl Aplikace {
             {
                 self.deflickeruj();
             }
-            if plati.is_none() {
-                ui.add_space(8.);
-                odstavec(
-                    ui,
-                    jadro::t!(
-                        "Změří jas po všech úpravách, vyrovná skoky expozice a vyhladí blikání. Fotografie se nemění a krok jde vrátit.",
-                        "Measures brightness after edits, evens out exposure jumps, and smooths flicker. You can undo this without altering the photos."
-                    ),
-                );
-            }
         }
+        ui.add_space(12.);
+        sekce(ui, jadro::t!("Upřesnit", "Advanced"), false, false, |ui| {
+            self.upresnit_blikani(ui, plati)
+        });
+    }
+
+    fn upresnit_blikani(&mut self, ui: &mut Ui, plati: Option<bool>) {
         let Some(o) = &self.otevreny else { return };
         let mut d = o.p.deflicker.clone();
         let pred = d.clone();
@@ -215,13 +230,7 @@ impl Aplikace {
         ui.add_space(12.);
 
         let zaklad_ = jadro::NastaveniDeflickeru::default();
-        let zm = (d.perioda, d.sila, d.limit, d.pruchody)
-            != (
-                zaklad_.perioda,
-                zaklad_.sila,
-                zaklad_.limit,
-                zaklad_.pruchody,
-            );
+        let zm = (d.perioda, d.sila, d.limit) != (zaklad_.perioda, zaklad_.sila, zaklad_.limit);
         if sekce(ui, jadro::t!("Vyhlazení", "Smoothing"), true, zm, |ui| {
             posuvnik_id(
                 ui,
@@ -285,30 +294,8 @@ impl Aplikace {
                 },
                 None,
             );
-            let mut pr = d.pruchody as f32;
-            if posuvnik_id(
-                ui,
-                "Max. průchodů",
-                jadro::t!("Max. průchodů", "Max passes"),
-                &mut pr,
-                Rozsah {
-                    od: 1.,
-                    do_: 6.,
-                    vychozi: 6.,
-                    znamenko: false,
-                    ..Rozsah::STO
-                },
-                None,
-            ) {
-                d.pruchody = pr as u8;
-            }
         }) {
-            (d.perioda, d.sila, d.limit, d.pruchody) = (
-                zaklad_.perioda,
-                zaklad_.sila,
-                zaklad_.limit,
-                zaklad_.pruchody,
-            );
+            (d.perioda, d.sila, d.limit) = (zaklad_.perioda, zaklad_.sila, zaklad_.limit);
         }
 
         if sekce(
@@ -382,13 +369,21 @@ impl Aplikace {
                     jadro::t!("Vyhladit teplotu a odstín", "Smooth temperature and tint"),
                     &mut d.barva,
                 );
+                ui.add_space(8.);
+                nadpis(
+                    ui,
+                    jadro::t!(
+                        "Jas v tomto místě videa",
+                        "Brightness at this point in the video"
+                    ),
+                );
                 let mut e = bod_krivky(&d.dlouhodoba, i);
                 if ui
                     .add_enabled_ui(d.skoky, |ui| {
                         posuvnik_id(
                             ui,
                             "Jas zde",
-                            jadro::t!("Jas zde", "Brightness"),
+                            jadro::t!("Posun jasu", "Brightness"),
                             &mut e,
                             Rozsah {
                                 od: -3.,

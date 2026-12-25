@@ -1,6 +1,5 @@
 //! Krok Úpravy: histogram, posuvníky, křivka, barvy a geometrie.
 use crate::aplikace::Aplikace;
-use crate::dialogy::Dialog;
 use crate::ikony::{self, Ikona};
 use crate::nahled::{Pomer, otoc, s_pomerem};
 use crate::prvky::*;
@@ -271,6 +270,7 @@ impl Aplikace {
         ui.add_space(8.);
         self.karta_oznacenych(ui);
         ui.add_space(12.);
+        self.sekce_dronu(ui);
         let Some(p) = self.projekt() else { return };
         let mut u = p.upravy(self.pohled.snimek);
         let pred = u.clone();
@@ -669,7 +669,6 @@ impl Aplikace {
         }
         self.sekce_masek(ui, &mut u);
         self.sekce_skvrn(ui);
-        self.sekce_dronu(ui);
         let mut orez = false;
         let mut otaceni = None;
         if sekce_s_id(
@@ -751,82 +750,48 @@ impl Aplikace {
             }
             return;
         }
-        ui.spacing_mut().item_spacing.x = 4.;
-        if IkonaTl::nova(
-            Ikona::Kopirovat,
-            jadro::t!(
-                crate::platforma("Kopírovat úpravy (⌘C)", "Kopírovat úpravy (Ctrl+C)"),
-                crate::platforma("Copy edits (⌘C)", "Copy edits (Ctrl+C)")
-            ),
-        )
-        .velikost(36.)
-        .ukaz(ui)
-        .clicked()
-        {
-            self.kopiruj_upravy();
-        }
-        if IkonaTl::nova(
-            Ikona::Vlozit,
-            jadro::t!(
-                crate::platforma("Vložit úpravy (⌘V)", "Vložit úpravy (Ctrl+V)"),
-                crate::platforma("Paste edits (⌘V)", "Paste edits (Ctrl+V)")
-            ),
-        )
-        .velikost(36.)
-        .povoleno(self.schranka.is_some())
-        .ukaz(ui)
-        .clicked()
-        {
-            self.vloz_upravy(None);
-        }
-        let upraveno = self.projekt().is_some_and(|p| !p.klice.is_empty());
-        if IkonaTl::nova(
-            Ikona::Vynulovat,
-            jadro::t!(
-                "Vynulovat všechny úpravy na tomto snímku",
-                "Reset all edits on this frame"
-            ),
-        )
-        .velikost(36.)
-        .povoleno(upraveno)
-        .ukaz(ui)
-        .clicked()
-        {
-            self.nahrad_upravy(Upravy::default());
-        }
-        if IkonaTl::nova(
-            Ikona::VsechnyKlice,
-            jadro::t!("Použít na všechny klíče", "Apply to all keyframes"),
-        )
-        .velikost(36.)
-        .povoleno(self.projekt().is_some_and(|p| p.klice.len() >= 2))
-        .ukaz(ui)
-        .clicked()
-        {
-            self.pouzij_upravy_na_klice();
-        }
-        self.menu_vzhledu(ui);
-        let popis = jadro::t!("Navrhnout klíče…", "Suggest keyframes…");
-        let w = ui.available_width();
-        let tl = if w >= sirka(ui, popis, zaklad()) + 44. {
-            Tl::nove(popis)
-                .ikona(Ikona::KlicPlus)
-                .vyska(36.)
-                .sirka(w)
-                .ukaz(ui)
-        } else {
-            IkonaTl::nova(Ikona::KlicPlus, popis).velikost(36.).ukaz(ui)
-        };
-        if tl.clicked() {
-            self.dialog = Some(Dialog::Pruvodce { pocet: 5 });
-        }
+        ui.vertical(|ui| {
+            // Na vlastním řádku: vedle ostatních tlačítek se popisek nevejde.
+            if self.projekt().is_some_and(|p| p.klice.len() >= 2)
+                && Tl::nove(jadro::t!("Na všechny vzorové", "Apply to all references"))
+                    .vyska(36.)
+                    .sirka(ui.available_width())
+                    .ukaz(ui)
+                    .clicked()
+            {
+                self.pouzij_upravy_na_klice();
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.;
+                let upraveno = self.projekt().is_some_and(|p| !p.klice.is_empty());
+                let sirka = (ui.available_width() - 4.) / 2.;
+                if Tl::nove(jadro::t!("Vynulovat", "Reset"))
+                    .ikona(Ikona::Vynulovat)
+                    .vyska(36.)
+                    .sirka(sirka)
+                    .povoleno(upraveno)
+                    .ukaz(ui)
+                    .on_hover_text(jadro::t!(
+                        "Vynulovat všechny úpravy na tomto snímku",
+                        "Reset all edits on this frame"
+                    ))
+                    .clicked()
+                {
+                    self.nahrad_upravy(Upravy::default());
+                }
+                self.menu_vzhledu(ui, jadro::t!("Vzhledy", "Looks"), sirka);
+            });
+            self.dalsi_krok(ui);
+        });
     }
 
-    fn menu_vzhledu(&mut self, ui: &mut Ui) {
+    fn menu_vzhledu(&mut self, ui: &mut Ui, popis: &str, sirka: f32) {
         use StavVzhledu::*;
 
-        let tl = IkonaTl::nova(Ikona::Vzhledy, jadro::t!("Vzhledy", "Looks"))
-            .velikost(36.)
+        let tl = Tl::nove(popis)
+            .ikona(Ikona::Vzhledy)
+            .sirka(sirka)
+            .vyska(36.)
             .ukaz(ui);
         let id = tl.id.with("vzhledy");
         let mut stav = ui

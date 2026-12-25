@@ -255,14 +255,14 @@ impl Aplikace {
                     odstavec(
                         ui,
                         t!(
-                            "Mezi klíči se maska plynule pohybuje. Kde chybí, postupně zmizí.",
-                            "The mask moves smoothly between keyframes and fades out where missing."
+                            "Mezi vzorovými fotkami se maska plynule pohybuje. Kde chybí, postupně zmizí.",
+                            "The mask moves smoothly between reference photos and fades out where missing."
                         ),
                     );
                     ui.add_space(6.);
                     let chybi = |k: &Upravy| !k.masky.iter().any(|a| a.id == id);
                     let plno = p.klice.values().any(|k| chybi(k) && k.masky.len() >= MASEK);
-                    if Tl::nove(t!("Přidat do všech klíčů", "Add to all keyframes"))
+                    if Tl::nove(t!("Přidat do všech vzorových", "Add to all references"))
                         .sirka(ui.available_width())
                         .povoleno(!plno && p.klice.values().any(chybi))
                         .ukaz(ui)
@@ -278,8 +278,8 @@ impl Aplikace {
                         odstavec(
                             ui,
                             t!(
-                                "V některém klíči už není místo pro další masku.",
-                                "A keyframe has no room for another mask."
+                                "U některé vzorové fotky už není místo pro další masku.",
+                                "A reference photo has no room for another mask."
                             ),
                         );
                     }

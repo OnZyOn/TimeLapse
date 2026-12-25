@@ -42,6 +42,23 @@ impl Aplikace {
             self.uprav(|p| p.nazev = nazev);
         }
         ui.add_space(16.);
+        if !self.ma_serie() {
+            ui.horizontal(|ui| {
+                popisek(
+                    ui,
+                    jadro::t!("Fotili jste série HDR?", "Did you shoot HDR brackets?"),
+                    zaklad(),
+                    TEXT,
+                );
+                if Tl::nove(jadro::t!("Složit série…", "Merge brackets…"))
+                    .ukaz(ui)
+                    .clicked()
+                {
+                    self.nastav_krok(crate::aplikace::Krok::Hdr);
+                }
+            });
+            ui.add_space(16.);
+        }
         nadpis(ui, jadro::t!("Fotografie", "Photos"));
         udaj(ui, jadro::t!("Snímků", "Frames"), &cislo(n as f64, 0));
         if fotek != n {

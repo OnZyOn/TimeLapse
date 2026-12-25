@@ -162,6 +162,55 @@ pub fn otoc(p: &mut jadro::Projekt, vpravo: bool) {
     }
 }
 
+fn ztmav_okraje(q: &Painter, obraz: Rect, r: Rect) {
+    let tma = Color32::from_black_alpha(150);
+    for c in [
+        Rect::from_min_max(obraz.min, pos2(obraz.right(), r.top())),
+        Rect::from_min_max(pos2(obraz.left(), r.bottom()), obraz.max),
+        Rect::from_min_max(pos2(obraz.left(), r.top()), r.left_bottom()),
+        Rect::from_min_max(r.right_top(), pos2(obraz.right(), r.bottom())),
+    ] {
+        q.rect_filled(c, 0., tma);
+    }
+}
+
+/// Stejně jako stroj::export::geometrie řežeme po otočení. Náhled
+/// už obsahuje projektový ořez, ale nemá otočení přidané při exportu.
+fn vyrez_exportu(obraz: Rect, velikost: Vec2, e: &jadro::NastaveniExportu) -> Option<Rect> {
+    let (w, h) = e.cil.pevne_rozmery()?;
+    let otoceni = e.otoceni % 4;
+    let v = if otoceni % 2 == 1 {
+        velikost.yx()
+    } else {
+        velikost
+    };
+    let pomer = w as f32 / h as f32;
+    let (osa, podil) = if v.x > v.y * pomer {
+        (0, v.y * pomer / v.x)
+    } else {
+        (1, v.x / (v.y * pomer))
+    };
+    if !(0. ..1.).contains(&podil) {
+        return None;
+    }
+    let posun = if e.posun.is_finite() {
+        e.posun.clamp(0., 1.)
+    } else {
+        0.5
+    };
+    let mut o = [0., 0., 1., 1.];
+    o[osa] = (1. - podil) * posun;
+    o[osa + 2] = o[osa] + podil;
+    for _ in 0..otoceni {
+        let [l, t, r, b] = o;
+        o = [t, 1. - r, b, 1. - l];
+    }
+    Some(Rect::from_min_max(
+        obraz.lerp_inside(vec2(o[0], o[1])),
+        obraz.lerp_inside(vec2(o[2], o[3])),
+    ))
+}
+
 const UCHYTY: [(i8, i8); 8] = [
     (0, -1),
     (0, 1),
@@ -461,6 +510,13 @@ impl Aplikace {
 
         if orezava {
             self.orez_ui(ui, plocha, obraz, v);
+        } else if self.pohled.krok == Krok::Export
+            && let Some(projekt) = self.projekt()
+            && let Some(r) = vyrez_exportu(obraz, v, &projekt.export)
+        {
+            let q = p.with_clip_rect(plocha);
+            ztmav_okraje(&q, obraz, r);
+            q.rect_stroke(r, 0., Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
         } else if kresli_oblast {
             self.oblasti_ui(ui, &o, plocha, obraz);
         } else {
@@ -643,15 +699,7 @@ impl Aplikace {
         let f = |x: f32, y: f32| obraz.min + vec2(x, y) * obraz.size();
         let r = Rect::from_min_max(f(o[0], o[1]), f(o[2], o[3]));
         let q = ui.painter().with_clip_rect(plocha);
-        let tma = Color32::from_black_alpha(150);
-        for c in [
-            Rect::from_min_max(obraz.min, pos2(obraz.right(), r.top())),
-            Rect::from_min_max(pos2(obraz.left(), r.bottom()), obraz.max),
-            Rect::from_min_max(pos2(obraz.left(), r.top()), r.left_bottom()),
-            Rect::from_min_max(r.right_top(), pos2(obraz.right(), r.bottom())),
-        ] {
-            q.rect_filled(c, 0., tma);
-        }
+        ztmav_okraje(&q, obraz, r);
         let jemna = Stroke::new(1., Color32::from_white_alpha(70));
         for k in 1..3 {
             let t = k as f32 / 3.;
@@ -925,4 +973,29 @@ mod tests {
         blizko(p.deflicker.oblasti[0], q.deflicker.oblasti[0]);
         assert_eq!(p.geometrie.ctvrtky, 0);
     }
+}
+
+#[test]
+fn vyrez_respektuje_otoceni_a_posun_exportu() {
+    use jadro::{CilExportu, NastaveniExportu};
+    let mut e = NastaveniExportu {
+        cil: CilExportu::Ctverec,
+        posun: 0.25,
+        ..Default::default()
+    };
+    let obraz = Rect::from_min_size(pos2(10., 20.), vec2(80., 40.));
+    for (otoceni, x, y) in [(0, 20., 30.), (1, 20., 50.), (2, 40., 50.), (3, 40., 30.)] {
+        e.otoceni = otoceni;
+        let r = vyrez_exportu(obraz, vec2(8., 4.), &e).unwrap();
+        assert_eq!(r, Rect::from_min_size(pos2(x, 20.), Vec2::splat(40.)));
+        let na_vysku = Rect::from_min_size(obraz.min, obraz.size().yx());
+        let r = vyrez_exportu(na_vysku, vec2(4., 8.), &e).unwrap();
+        assert_eq!(r, Rect::from_min_size(pos2(10., y), Vec2::splat(40.)));
+    }
+    e.cil = CilExportu::Reels;
+    assert!(vyrez_exportu(obraz, vec2(16., 9.), &e).is_none());
+    e.otoceni = 0;
+    assert!(vyrez_exportu(obraz, vec2(16., 9.), &e).is_some());
+    e.cil = CilExportu::Vlastni;
+    assert!(vyrez_exportu(obraz, vec2(16., 9.), &e).is_none());
 }

@@ -140,6 +140,9 @@ fn curl(url: &str, verze: &str, cil: &Path, max: u64, sekund: &str) -> Command {
         "10",
         "--max-time",
         sekund,
+        // Krátký výpadek spojení nebo GitHubu.
+        "--retry",
+        "2",
         "--max-filesize",
         &max.to_string(),
         "--user-agent",
@@ -192,6 +195,16 @@ pub fn zkontroluj(repozitar: &str, stavajici: &str) -> Vysledek<Option<Nova>> {
         b"200" if vystup.status.success() && fs::metadata(t.path())?.len() <= 2_000_000 => {
             vydani(&fs::read(t.path())?, stavajici)
         }
+        [b'5', ..] => Err(jadro::t!(
+            "GitHub má teď výpadek. Zkuste to později.",
+            "GitHub is having an outage. Try again later."
+        )
+        .into()),
+        b"000" => Err(jadro::t!(
+            "GitHub neodpovídá. Zkontrolujte připojení k internetu.",
+            "GitHub isn’t responding. Check your internet connection."
+        )
+        .into()),
         _ => Err(jadro::t!("Vydání se nepodařilo načíst.", "Couldn’t load the release.").into()),
     }
 }
@@ -241,7 +254,8 @@ fn stahni(s: &Soubor, verze: &str, cil: &Path, p: &Prubeh, stop: &AtomicBool) ->
         }
         let odpoved = tempfile::NamedTempFile::new()?;
         let mut proces = curl(&url, verze, cil, s.velikost, "180")
-            .args(["--write-out", "%{http_code}\n%{redirect_url}"])
+            // Konec řádku by curl ve Windows zapsal jako \r\n.
+            .args(["--write-out", "%{http_code} %{redirect_url}"])
             .stdout(File::create(odpoved.path())?)
             .spawn()?;
         let stav = loop {
@@ -264,7 +278,7 @@ fn stahni(s: &Soubor, verze: &str, cil: &Path, p: &Prubeh, stop: &AtomicBool) ->
             thread::sleep(Duration::from_millis(100));
         };
         let odpoved = fs::read_to_string(odpoved.path())?;
-        match odpoved.split_once('\n') {
+        match odpoved.split_once(' ') {
             Some(("200", _)) if stav.success() => return Ok(()),
             Some(("301" | "302" | "303" | "307" | "308", dalsi)) if stav.success() => {
                 url = dalsi.to_owned()

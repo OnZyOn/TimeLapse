@@ -39,6 +39,7 @@ pub struct Osa {
     pub plocha: Option<Rect>,
     pub radek_klicu: Option<Rect>,
     stisk: egui::Modifiers,
+    zobrazeny_graf: bool,
 }
 impl Osa {
     pub fn vyber(&self) -> &BTreeSet<usize> {
@@ -195,6 +196,8 @@ enum AkceSnimku {
     Rozsah(Range<usize>, bool),
     Vyber(bool),
     Vzor(usize),
+    VzoryVyberu,
+    VybratVzory,
     Zrusit,
     ZrusitVzor(usize),
 }
@@ -264,9 +267,27 @@ fn nabidka_snimku(
         ui.close();
     }
     if p.klice.contains_key(&i)
-        && polozka(ui, jadro::t!("Odebrat vzorovou fotku", "Remove reference"))
+        && polozka(
+            ui,
+            jadro::t!("Zrušit vzorovou fotku", "Remove reference photo"),
+        )
     {
         akce = Some(AkceSnimku::ZrusitVzor(i));
+        ui.close();
+    }
+    if vyber.iter().any(|j| !p.klice.contains_key(j))
+        && polozka(ui, jadro::t!("Označit jako vzorové", "Mark as references"))
+    {
+        akce = Some(AkceSnimku::VzoryVyberu);
+        ui.close();
+    }
+    if n > 1
+        && polozka(
+            ui,
+            jadro::t!("Vybrat vzorové fotky…", "Select reference photos…"),
+        )
+    {
+        akce = Some(AkceSnimku::VybratVzory);
         ui.close();
     }
     if !vyber.is_empty() && polozka(ui, jadro::t!("Zrušit označení", "Unmark")) {
@@ -294,6 +315,12 @@ impl Aplikace {
                 }
             }
             AkceSnimku::Vzor(i) => self.oznac_vzorove(&[i]),
+            AkceSnimku::VzoryVyberu => self.oznac_vzorove(&self.oznacene()),
+            AkceSnimku::VybratVzory => {
+                self.dialog = Some(crate::dialogy::Dialog::Pruvodce {
+                    pocet: self.n().min(5),
+                });
+            }
             AkceSnimku::Zrusit => self.osa.zrus_vyber(),
             AkceSnimku::ZrusitVzor(i) => self.uprav(|p| {
                 p.klice.remove(&i);
@@ -319,18 +346,32 @@ impl Aplikace {
             return;
         }
         let horni = Rect::from_min_size(r.min, vec2(r.width(), RADEK_PREHRAVANI));
-        self.prehravani(ui, horni, n);
         let telo = Rect::from_min_max(pos2(r.left(), horni.bottom()), r.max);
-        if self.pohled.tabulka {
-            self.tabulka(ui, telo, n);
-            return;
-        }
         let vyska = telo.height() - 10.;
-        let pas = (vyska * 0.36).clamp(50., 96.);
+        // Nové měření nesmí přesunout řádky pod ukazatelem během tahu.
+        if !ui.input(|i| i.pointer.primary_down() && !i.pointer.primary_pressed()) {
+            let ma_body = |rada: &[f32]| rada.iter().take(n).any(|x| x.is_finite());
+            self.osa.zobrazeny_graf = ma_body(&self.krivky.puvodni)
+                || (self
+                    .projekt()
+                    .is_some_and(|p| p.deflicker.zapnuto && !p.korekce.is_empty())
+                    && (ma_body(&self.krivky.po) || ma_body(&self.krivky.cil)));
+        }
+        let graf = self.osa.zobrazeny_graf;
+        let pas = if graf {
+            (vyska * 0.36).clamp(50., 96.)
+        } else {
+            vyska - RADEK_KLICU
+        };
         let osa = Rect::from_min_max(
             pos2(r.left() + ZLAB, telo.top()),
             pos2(r.right() - OKRAJ, telo.bottom() - 10.),
         );
+        self.prehravani(ui, horni, n, osa.width(), pas);
+        if self.pohled.tabulka {
+            self.tabulka(ui, telo, n);
+            return;
+        }
         self.osa.plocha = Some(osa);
 
         // Zvětšení a posun osy.
@@ -362,13 +403,24 @@ impl Aplikace {
 
         let r_pas = Rect::from_min_max(pos2(osa.left(), osa.bottom() - pas), osa.max);
         let r_klice = Rect::from_min_max(
-            pos2(osa.left(), r_pas.top() - RADEK_KLICU),
+            pos2(
+                osa.left(),
+                if graf {
+                    r_pas.top() - RADEK_KLICU
+                } else {
+                    osa.top()
+                },
+            ),
             pos2(osa.right(), r_pas.top()),
         );
         let r_krivky = Rect::from_min_max(osa.min, pos2(osa.right(), r_klice.top()));
 
         // Klepnutí a tažení po křivce i po pásu posouvá současný snímek.
-        for (k, c) in [r_krivky, r_pas].into_iter().enumerate() {
+        for (k, c) in [r_krivky, r_pas]
+            .into_iter()
+            .enumerate()
+            .skip(usize::from(!graf))
+        {
             let o = ui.interact(
                 c,
                 ui.scope_id().with(("hledani", k)),
@@ -477,7 +529,7 @@ impl Aplikace {
         self.osa.over(&mut self.pohled, n);
     }
 
-    fn prehravani(&mut self, ui: &mut Ui, r: Rect, n: usize) {
+    fn prehravani(&mut self, ui: &mut Ui, r: Rect, n: usize, w: f32, pas: f32) {
         let mut u = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt("prehravani")
@@ -595,10 +647,6 @@ impl Aplikace {
         if !self.pohled.tabulka {
             v.add_space(10.);
             let cela = self.pohled.osa_n >= n as f64;
-            let (w, pas) = self
-                .osa
-                .plocha
-                .map_or((800., 60.), |r| (r.width(), r.height() * 0.36));
             let stred = ((self.pohled.snimek as f64 + 0.5 - self.pohled.osa_od)
                 / self.pohled.osa_n)
                 .clamp(0., 1.);
@@ -696,33 +744,6 @@ impl Aplikace {
         }
         let zlab = Rect::from_min_max(pos2(r.left() - ZLAB, r.top()), r.left_bottom());
         if dole > nahore {
-            let s = if self.uloha(stroj::Uloha::Nahledy).is_some() {
-                jadro::t!("Jas se měří…", "Measuring brightness…")
-            } else {
-                jadro::t!(
-                    "Křivka jasu se ukáže po změření snímků.",
-                    "The brightness curve appears after the frames are measured."
-                )
-            };
-            // Text se vyhne čáře přehrávání, ať ho neprotíná.
-            let hlava = m.x(self.pohled.snimek as f64).clamp(r.left(), r.right());
-            let w = p.layout_no_wrap(s.into(), male(), TEXT3).size().x / 2. + 24.;
-            let x = r.center().x;
-            let x = if (x - hlava).abs() >= w {
-                x
-            } else if hlava > x {
-                hlava - w
-            } else {
-                hlava + w
-            };
-            text(
-                &p,
-                pos2(x, r.center().y),
-                Align2::CENTER_CENTER,
-                s,
-                male(),
-                TEXT3,
-            );
             return;
         }
         let stred = (dole + nahore) / 2.;
@@ -857,7 +878,10 @@ impl Aplikace {
         let (pred, za) = (self.sousedni_klic(false), self.sousedni_klic(true));
         if IkonaTl::nova(
             Ikona::KlicPredchozi,
-            jadro::t!("Předchozí klíč (↑)", "Previous keyframe (↑)"),
+            jadro::t!(
+                "Předchozí vzorová fotka (↑)",
+                "Previous reference photo (↑)"
+            ),
         )
         .velikost(24.)
         .povoleno(pred.is_some())
@@ -870,17 +894,14 @@ impl Aplikace {
         let (ikona, popis) = if je {
             (
                 Ikona::KlicMinus,
-                jadro::t!(
-                    "Smazat klíč na tomto snímku (K)",
-                    "Delete keyframe on this frame (K)"
-                ),
+                jadro::t!("Zrušit vzorovou fotku (K)", "Remove reference photo (K)"),
             )
         } else {
             (
                 Ikona::KlicPlus,
                 jadro::t!(
-                    "Přidat klíč na tento snímek (K)",
-                    "Add keyframe to this frame (K)"
+                    "Udělat z této fotky vzorovou (K)",
+                    "Make this a reference photo (K)"
                 ),
             )
         };
@@ -893,7 +914,7 @@ impl Aplikace {
         }
         if IkonaTl::nova(
             Ikona::KlicDalsi,
-            jadro::t!("Další klíč (↓)", "Next keyframe (↓)"),
+            jadro::t!("Další vzorová fotka (↓)", "Next reference photo (↓)"),
         )
         .velikost(24.)
         .povoleno(za.is_some())
@@ -973,8 +994,8 @@ impl Aplikace {
                     true,
                     vybrany,
                     jadro::tf!(
-                        "Klíč {}, snímek {}",
-                        "Keyframe {}, frame {}",
+                        "Vzorová fotka {}, snímek {}",
+                        "Reference photo {}, frame {}",
                         poradi + 1,
                         k + 1
                     ),
@@ -986,7 +1007,10 @@ impl Aplikace {
                 for (s, a) in [
                     (jadro::t!("Kopírovat úpravy", "Copy edits"), 0),
                     (jadro::t!("Vložit úpravy", "Paste edits"), 1),
-                    (jadro::t!("Smazat klíč", "Delete keyframe"), 2),
+                    (
+                        jadro::t!("Zrušit vzorovou fotku", "Remove reference photo"),
+                        2,
+                    ),
                 ] {
                     if polozka(ui, s) {
                         akce = Some((k, a));
@@ -996,8 +1020,8 @@ impl Aplikace {
             });
             o.on_hover_cursor(CursorIcon::ResizeHorizontal)
                 .on_hover_text(jadro::tf!(
-                    "Klíč {} na snímku {}. Tažením ho přesunete.",
-                    "Keyframe {} on frame {}. Drag to move it.",
+                    "Vzorová fotka {} na snímku {}. Tažením ji přesunete.",
+                    "Reference photo {} on frame {}. Drag to move it.",
                     poradi + 1,
                     k + 1
                 ));
@@ -1275,7 +1299,7 @@ impl Aplikace {
                         barva = VAROVANI;
                     }
                     if p.klice.contains_key(&i) {
-                        stav.push(jadro::t!("Klíč", "Keyframe").into());
+                        stav.push(jadro::t!("Vzorová fotka", "Reference photo").into());
                     }
                     if s.je_hdr() {
                         stav.push(format!("HDR {}", s.fotky.len()));

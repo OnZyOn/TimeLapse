@@ -48,6 +48,26 @@ fn pas_vybere_jednotlive_fotky_i_rozsah_a_preda_je_ai() {
     assert!(h.state().vzorove_pro_ai().is_empty());
 }
 
+fn pas_nabidka(h: &mut H, i: usize) {
+    let r = h.state().osa.plocha.unwrap();
+    let pos = pos2(
+        r.left() + r.width() * (i as f32 + 0.5) / h.state().n() as f32,
+        r.bottom() - 12.,
+    );
+    h.event(Event::PointerMoved(pos));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+}
+
 /// Rychlý klik: modifikátor se uvolní dřív než tlačítko myši.
 #[test]
 fn vyber_prezije_modifikator_pusteny_pred_tlacitkem() {
@@ -95,6 +115,8 @@ fn oznaceni_zachova_vzhled_a_tah_upravi_jen_vybrane_klice() {
     h.state_mut().pouzij_vzhled(u.clone());
     pas(&mut h, 3, Modifiers::COMMAND);
     pas(&mut h, 8, Modifiers::COMMAND);
+    // Hromadné označení je v nabídce pásu fotek.
+    pas_nabidka(&mut h, 3);
     klepni(&mut h, "Označit jako vzorové");
     assert_eq!(p(&h).klice.len(), 3);
     for i in 0..10 {
@@ -138,7 +160,7 @@ fn vlozeni_na_jednu_oznacenou_vytvori_dalsi_klic() {
 }
 
 #[test]
-fn dopocet_zustane_v_upravach_a_zapnuti_lze_vratit_s_korekcemi() {
+fn odstraneni_blikani_zapne_volbu_a_lze_ho_vratit_i_s_korekcemi() {
     let _cip = cip();
     let d = tempfile::tempdir().unwrap();
     let mut h = s_projektem(d.path(), VELKE, 1., 5);
@@ -147,14 +169,22 @@ fn dopocet_zustane_v_upravach_a_zapnuti_lze_vratit_s_korekcemi() {
         p.klice.insert(0, Upravy::default());
     });
     h.run_steps(3);
-    klepni(&mut h, "Dopočítat zbytek");
+    // S jedinou vzorovou fotkou je karta malá a dopočet se nenabízí.
+    h.get_by_label("Měnit úpravy v průběhu videa…");
+    assert!(h.query_by_label("Dopočítat zbytek").is_none());
+    assert!(h.query_by_label("Upravit pomocí AI").is_none());
+    // Vypnuté odstranění blikání vede rovnou k exportu.
+    h.get_by_label("Dál: export");
+    h.state_mut().nastav_krok(Krok::Deflicker);
+    h.run_steps(3);
+    klepni(&mut h, "Odstranit blikání");
     for _ in 0..40 {
         if h.state().deflicker_plati() == Some(true) {
             break;
         }
         cekej(&mut h);
     }
-    assert_eq!(h.state().pohled.krok, Krok::Upravy);
+    assert_eq!(h.state().pohled.krok, Krok::Deflicker);
     assert_eq!(h.state().deflicker_plati(), Some(true));
     assert!(p(&h).deflicker.zapnuto);
     h.state_mut().zpet(false);
@@ -210,7 +240,7 @@ fn vlozeni_vzhled_i_reset_nahradi_cely_vyber() {
                 .state_mut()
                 .vloz_upravy(Some(&serde_json::to_string(&u).unwrap())),
             1 => h.state_mut().pouzij_vzhled(u.clone()),
-            _ => klepni(&mut h, "Vynulovat všechny úpravy na tomto snímku"),
+            _ => klepni(&mut h, "Vynulovat"),
         }
         let cil = if krok == 2 {
             Upravy::default()

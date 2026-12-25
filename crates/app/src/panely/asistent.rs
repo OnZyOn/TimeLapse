@@ -891,8 +891,8 @@ impl Aplikace {
             odstavec(
                 ui,
                 jadro::t!(
-                    "Ostatní klíčové snímky zůstanou beze změny.",
-                    "Other keyframes stay as they are."
+                    "Ostatní vzorové fotky zůstanou beze změny.",
+                    "Other reference photos stay as they are."
                 ),
             );
         }
@@ -930,8 +930,8 @@ impl Aplikace {
                         .into()
                     } else {
                         jadro::tf!(
-                            "Asistent doporučuje sloučit vždy {} do jednoho snímku. Klíče se přepočítají na nový počet snímků.",
-                            "The assistant recommends merging each set of {} into one frame. Keyframes will adjust to the new frame count.",
+                            "Asistent doporučuje sloučit vždy {} do jednoho snímku. Vzorové fotky se přepočítají na nový počet snímků.",
+                            "The assistant recommends merging each set of {} into one frame. Reference photos will adjust to the new frame count.",
                             pocet(
                                 d as usize,
                                 ["expozici", "expozice", "expozic"],
@@ -1119,7 +1119,7 @@ pub fn popis_zmen(p: &Projekt, n: &Navrh) -> Zmeny {
                 .collect();
             let dal = if q.klice.len() > 6 { "…" } else { "" };
             v.push((
-                jadro::t!("Klíče na snímcích", "Keyframes on frames").into(),
+                jadro::t!("Vzorové fotky na snímcích", "Reference photos on frames").into(),
                 format!("{}{dal}", k.join(", ")),
             ));
         }
@@ -1231,7 +1231,7 @@ pub fn popis_zmen(p: &Projekt, n: &Navrh) -> Zmeny {
         if n.jen_klice {
             if v.is_empty() && !p.klice.contains_key(&prvni) {
                 v.push((
-                    jadro::t!("Klíčový snímek", "Keyframe").into(),
+                    jadro::t!("Vzorová fotka", "Reference photo").into(),
                     jadro::t!("přidán", "added").into(),
                 ));
             }
@@ -1245,7 +1245,7 @@ pub fn popis_zmen(p: &Projekt, n: &Navrh) -> Zmeny {
         }
         if v.is_empty() {
             v.push((
-                jadro::t!("Klíče", "Keyframes").into(),
+                jadro::t!("Vzorové fotky", "Reference photos").into(),
                 jadro::t!("úpravy se vynulují", "edits will reset").into(),
             ));
         }
@@ -1383,7 +1383,7 @@ pub fn popis_zmen(p: &Projekt, n: &Navrh) -> Zmeny {
                 ));
             }
         }
-        o.push(("Deflicker".into(), v));
+        o.push((jadro::t!("Blikání", "Flicker").into(), v));
     }
     let (a, b) = (&p.export, &q.export);
     if a != b {

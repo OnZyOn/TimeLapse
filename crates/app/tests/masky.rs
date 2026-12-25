@@ -22,7 +22,7 @@ fn masky_mezi_klici_a_jeden_krok_zpet_za_tah() {
     h.state_mut()
         .uprav(|p| p.klice.entry(5).or_default().masky.push(jina));
     h.run_steps(2);
-    klepni(&mut h, "Přidat do všech klíčů");
+    klepni(&mut h, "Přidat do všech vzorových");
     assert_eq!(p(&h).klice[&5].masky, [jina]);
     assert_eq!(p(&h).klice[&8].masky, [m]);
     let r = h.state().nahled.obraz.unwrap();

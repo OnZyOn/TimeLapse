@@ -17,7 +17,7 @@ impl Aplikace {
         if sekce_se_stavem(
             ui,
             "Dron",
-            t!("Dron", "Drone"),
+            t!("Stabilizace", "Stabilization"),
             false,
             (aktivni, upraveno),
             |ui| {
@@ -311,7 +311,7 @@ impl Aplikace {
         let tl = if zmereno {
             Tl::nove(t!("Změřit znovu", "Measure again"))
         } else {
-            Tl::hlavni(t!("Vyrovnat záběr z dronu", "Stabilize drone footage"))
+            Tl::hlavni(t!("Vyrovnat roztřesený záběr", "Stabilize shaky footage"))
         };
         let spustit = tl
             .sirka(w)

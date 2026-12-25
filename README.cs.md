@@ -2,9 +2,9 @@
 
 [English](README.md)
 
-TimeLapse je aplikace pro macOS a Windows pro tvorbu časosběrů ze složky fotografií. Vyrovnává krátké výkyvy jasu a skoky expozice, umožňuje upravovat fotografie pomocí klíčových snímků a slučovat série různých expozic do HDR. Úpravy se ukládají do projektu `.timelapse`. Originální fotografie zůstávají beze změny.
+TimeLapse je aplikace pro macOS a Windows pro tvorbu časosběrů ze složky fotografií. Vyrovnává krátké výkyvy jasu a skoky expozice, umožňuje upravovat fotografie pomocí vzorových fotek a slučovat série různých expozic do HDR. Úpravy se ukládají do projektu `.timelapse`. Originální fotografie zůstávají beze změny.
 
-![Deflicker v aplikaci TimeLapse: původní a vyhlazená křivka jasu](docs/obrazky/deflicker.png)
+![Odstranění blikání v aplikaci TimeLapse: původní a vyhlazená křivka jasu](docs/obrazky/deflicker.png)
 
 ![Úpravy snímku s histogramem a časovou osou](docs/obrazky/upravy.png)
 
@@ -14,38 +14,38 @@ Potřebujete Mac s čipem Apple Silicon a macOS 26 nebo novějším. Z vydání 
 
 Pokud macOS při prvním spuštění zastaví aplikaci bez notarizace, otevřete **Nastavení systému → Soukromí a zabezpečení → Přesto otevřít** a potvrďte otevření. Tlačítko se objeví po prvním pokusu o spuštění. Aplikaci stahujte z vydání projektu, kterému důvěřujete.
 
-Pro 64bitové Windows najdete mezi soubory vydání TimeLapse 1.2.1 na GitHubu instalátor `TimeLapse-1.2.1-Windows-instalace.exe` a ZIP `TimeLapse-1.2.1-Windows.zip`. Sestavení není podepsané, takže SmartScreen může zobrazit varování. ProRes ve Windows není dostupný. Windows používají jiný dekodér RAW než macOS, takže se tóny mohou mírně lišit.
+Pro 64bitové Windows najdete mezi soubory vydání TimeLapse 1.2.2 na GitHubu instalátor `TimeLapse-1.2.2-Windows-instalace.exe` a ZIP `TimeLapse-1.2.2-Windows.zip`. Sestavení není podepsané, takže SmartScreen může zobrazit varování. ProRes ve Windows není dostupný. Windows používají jiný dekodér RAW než macOS, takže se tóny mohou mírně lišit. Verze 1.2.0 a 1.2.1 se ve Windows samy aktualizovat neumějí. Verzi 1.2.2 nainstalujte instalátorem.
 
 Od verze 1.1.0 je aplikace v češtině a angličtině. V **Nastavení → Jazyk** ponechte **Podle macOS** (ve Windows **Podle Windows**) nebo vyberte **Čeština** či **English**.
 
 ## První časosběr
 
-1. V kroku **Import** otevřete složku s fotografiemi. Zkontrolujte pořadí snímků a případné chyby při načítání.
+1. V kroku **Fotky** otevřete složku s fotografiemi. Zkontrolujte pořadí snímků a případné chyby při načítání.
 2. Uložte projekt. Uchovejte také složku s originály, na kterou projekt odkazuje.
-3. Pokud jste fotografovali v sériích různých expozic, zkontrolujte jejich seskupení v kroku **HDR**. U sekvence s jednou expozicí na snímek pokračujte úpravami.
-4. V kroku **Úpravy** nastavte vzhled a podle potřeby přidejte klíčové snímky. TimeLapse hodnoty mezi klíči plynule dopočítá.
-5. V kroku **Deflicker** změřte jas, zkontrolujte skoky expozice a porovnejte původní, cílovou a opravenou křivku. Výsledek přehrajte.
-6. V kroku **Export** vyberte rozlišení, snímkovou frekvenci a formát. Pro první kontrolu můžete použít Full HD a H.264. Podle možností Macu jsou k dispozici také HEVC, ProRes a sekvence JPG nebo TIFF.
+3. Pokud jste fotografovali v sériích různých expozic, zkontrolujte jejich seskupení v kroku **HDR**. Krok **HDR** se v liště zobrazí pro seskupené série expozic. V kroku **Fotky** ho můžete otevřít tlačítkem **Složit série…**.
+4. V kroku **Úpravy** nastavte vzhled a podle potřeby přidejte vzorové fotky. TimeLapse hodnoty mezi vzorovými fotkami plynule dopočítá.
+5. V kroku **Blikání** klikněte na **Odstranit blikání**. V části **Upřesnit** zkontrolujte skoky expozice a porovnejte původní, cílovou a opravenou křivku. Výsledek přehrajte.
+6. V kroku **Export** vyberte rozlišení, snímkovou frekvenci a formát. Pro první kontrolu můžete použít Full HD a H.264. Podle možností Macu jsou k dispozici také HEVC, ProRes a sekvence JPG nebo TIFF. Pokud je odstranění blikání zapnuté u sekvence s více než jedním snímkem a výsledek chybí nebo je zastaralý, tlačítko **Odstranit blikání a exportovat** nejprve odstraní blikání a pak spustí export.
 
 Od verze 1.1.0 můžete v místní nabídce snímku vybrat **Začátek zde** nebo **Konec zde**. V tabulce snímků klikněte na první snímek rozsahu, s klávesou Shift klikněte na poslední a v místní nabídce zvolte **Vynechat vybrané**.
 
-V kroku **Úpravy** přenesete aktuální úpravy na všechny klíčové snímky příkazem **Použít na všechny klíče**. V nabídce **Vzhledy** pomocí **Uložit aktuální…** uložíte nastavení vzhledu pro pozdější použití.
+Máte-li alespoň dvě vzorové fotky, v kroku **Úpravy** na ně přenesete aktuální úpravy tlačítkem **Na všechny vzorové**. V nabídce **Vzhledy** pomocí **Uložit aktuální…** uložíte nastavení vzhledu pro pozdější použití.
 
-Od verze 1.2.0 můžete upravovat sekvenci pomocí vzorových fotek podobně jako v LRTimelapse. V pásu nebo tabulce snímků vyberte jednu nebo více fotek kliknutím s klávesou Command. Rozsah vyberte kliknutím s klávesou Shift. Zvolte **Označit jako vzorové** a vzorové fotky upravte ručně nebo pomocí AI. Příkaz **Dopočítat zbytek** plynule propojí úpravy mezi vzory a vyrovná jas.
+Od verze 1.2.0 můžete upravovat sekvenci pomocí vzorových fotek podobně jako v LRTimelapse. V pásu nebo tabulce snímků vyberte jednu nebo více fotek kliknutím s klávesou Command. Rozsah vyberte kliknutím s klávesou Shift. Pravým tlačítkem otevřete nabídku, zvolte **Označit jako vzorové** a vzorové fotky upravte ručně nebo pomocí AI. Mezi vzorovými fotkami se úpravy plynule mění automaticky.
 
 Editor má křivky RGB a barevné kruhy pro stíny, střední tóny, světla a celý obraz. Nabízí také texturu, poloměr a maskování doostření, potlačení barevného šumu, filmové zrno a tvar vinětace. Pro automatické úpravy světla použijte **Automaticky** v části **Světlo**.
 
-Na jeden klíčový snímek můžete použít až šest přechodových nebo eliptických masek. Každou masku můžete omezit na rozsah jasu. Masky se mezi klíči posouvají. Odstranění skvrn na snímači platí pro celou sekvenci.
+Na jednu vzorovou fotku můžete použít až šest přechodových nebo eliptických masek. Každou masku můžete omezit na rozsah jasu. Masky se mezi vzorovými fotkami posouvají. Odstranění skvrn na snímači platí pro celou sekvenci.
 
-Záběry z dronu mají v úpravách vlastní část **Dron**. Klikněte na **Vyrovnat záběr z dronu**. Aplikace sama pozná, jestli kamera stála, nebo jela, a režim můžete přepnout. TimeLapse změří, jak se kamera mezi fotkami pohnula, a v celé sekvenci opraví natočení, posuny, měřítko, perspektivu i zkreslení objektivu. Aplikace výsledek zkontroluje, chybná měření sama opraví a ukáže, o kolik neklid obrazu klesl. Pokud je záběr už klidný a vyrovnání by ho zhoršilo, nechá ho vypnuté. Volba **Dokreslit okraje** zachová celý obraz bez přiblížení. Chybějící okraje aplikace doplní, kde to jde, ze sousedních snímků. Zbytek dokreslí vlastní malá síť, která se učí ze záběru na tomto počítači. Při dokreslování se nic nestahuje ani neodesílá. Stejně vyrovnáte i stativ, se kterým pohnul vítr, nebo jízdu po kolejnici: rovnoměrný pohyb zůstane, zmizí jen chvění. Předměty hodně blízko letícího dronu se mohou proti pozadí dál posouvat, protože jsou vidět z jiného místa.
+V kroku **Úpravy** otevřete část **Stabilizace** pod kartou **Vzorové fotky** a klikněte na **Vyrovnat roztřesený záběr**. Aplikace sama pozná, jestli kamera stála, nebo jela, a režim můžete přepnout. TimeLapse změří, jak se kamera mezi fotkami pohnula, a v celé sekvenci opraví natočení, posuny, měřítko, perspektivu i zkreslení objektivu. Aplikace výsledek zkontroluje, chybná měření sama opraví a ukáže, o kolik neklid obrazu klesl. Pokud je záběr už klidný a vyrovnání by ho zhoršilo, nechá ho vypnuté. Volba **Dokreslit okraje** zachová celý obraz bez přiblížení. Chybějící okraje aplikace doplní, kde to jde, ze sousedních snímků. Zbytek dokreslí vlastní malá síť, která se učí ze záběru na tomto počítači. Při dokreslování se nic nestahuje ani neodesílá. Stejně vyrovnáte i stativ, se kterým pohnul vítr, nebo jízdu po kolejnici: rovnoměrný pohyb zůstane, zmizí jen chvění. Předměty hodně blízko letícího dronu se mohou proti pozadí dál posouvat, protože jsou vidět z jiného místa.
 
-V kroku **Export** nabízí volba **Pro co to bude** možnosti **Vlastní**, **YouTube**, **YouTube Shorts**, **Instagram Reels**, **Instagram příspěvek 4:5** a **Instagram čtverec**. V nabídce **Otočení** vyberte **Bez otočení**, **Doprava o 90°**, **180°** nebo **Doleva o 90°**. U Shorts a předvoleb pro Instagram použijte posuvník **Poloha výřezu**.
+V kroku **Export** nabízí volba **Pro co to bude** možnosti **Vlastní**, **YouTube**, **YouTube Shorts**, **Instagram Reels**, **Instagram příspěvek 4:5** a **Instagram čtverec**. V nabídce **Otočení** vyberte **Bez otočení**, **Doprava o 90°**, **180°** nebo **Doleva o 90°**. U Shorts a předvoleb pro Instagram použijte posuvník **Poloha výřezu**. Náhled zvýrazní oblast, která zůstane, a ztmaví okraje, které se oříznou.
 
 V kroku **Export** zapněte **Jen úsek**, pokud chcete vyexportovat pouze ukázku v délce až pěti sekund od aktuálního snímku. Při dlouhém zpracování aplikace udržuje Mac vzhůru.
 
 ## Odstranění blikání
 
-Deflicker měří změny jasu mezi snímky. Nejprve samostatně vyrovná skoky expozice a potom vyhladí zbylé výkyvy na upraveném obraze. Dlouhodobý průběh světla, například při západu slunce, má zůstat patrný.
+Odstranění blikání měří změny jasu mezi snímky. Nejprve samostatně vyrovná skoky expozice a potom vyhladí zbylé výkyvy na upraveném obraze. Dlouhodobý průběh světla, například při západu slunce, má zůstat patrný.
 
 - **Měřené oblasti.** Zvolte část scény s čitelnou kresbou, kde se málo pohybují lidé, auta nebo mraky. Vyhněte se přepalům a téměř černým místům.
 - **Hladkost.** Začněte na 30 snímcích. Vyšší hodnota tlumí pomalejší kolísání, takže může potlačit i skutečnou změnu světla.
@@ -86,7 +86,7 @@ Projekty s novými funkcemi nelze otevřít ve verzi 1.1. Projekty využívajíc
 | ⇧⌘Z | Vpřed |
 | Mezerník | Přehrát nebo pozastavit |
 | ← / → | Předchozí nebo další snímek |
-| K | Přidat nebo smazat klíčový snímek |
+| K | Udělat z této fotky vzorovou nebo ji zrušit jako vzorovou |
 | ⌘1 až ⌘5 | Přejít na krok |
 | ⌘E | Export |
 | B | Přepnout zobrazení před úpravami a po nich |

@@ -2,9 +2,9 @@
 
 [Česky](README.cs.md)
 
-TimeLapse is an app for macOS and Windows for creating time-lapse videos from a folder of photos. It smooths short-term brightness fluctuations, corrects exposure jumps, lets you edit photos using keyframes, and merges bracketed exposures into HDR. Edits are saved in a `.timelapse` project. The original photos are left untouched.
+TimeLapse is an app for macOS and Windows for creating time-lapse videos from a folder of photos. It smooths short-term brightness fluctuations, corrects exposure jumps, lets you edit photos using reference photos, and merges bracketed exposures into HDR. Edits are saved in a `.timelapse` project. The original photos are left untouched.
 
-![Deflicker in TimeLapse showing the original and smoothed brightness curves](docs/obrazky/en/deflicker.png)
+![Flicker removal in TimeLapse showing the original and smoothed brightness curves](docs/obrazky/en/deflicker.png)
 
 ![Frame editing with a histogram and timeline](docs/obrazky/en/upravy.png)
 
@@ -14,38 +14,38 @@ You need a Mac with Apple silicon and macOS 26 or later. Download the macOS ZIP 
 
 If macOS blocks the app on first launch because it isn't notarized, go to **System Settings → Privacy & Security → Open Anyway** and confirm. The button appears after you first try to open the app. Download the app from a release of a project you trust.
 
-For 64-bit Windows, look under Assets in the TimeLapse 1.2.1 release on GitHub for the installer `TimeLapse-1.2.1-Windows-instalace.exe` and ZIP `TimeLapse-1.2.1-Windows.zip`. The build is unsigned, so SmartScreen may warn. ProRes is unavailable on Windows. Windows uses a different RAW decoder from macOS, so tones may differ slightly.
+For 64-bit Windows, look under Assets in the TimeLapse 1.2.2 release on GitHub for the installer `TimeLapse-1.2.2-Windows-instalace.exe` and ZIP `TimeLapse-1.2.2-Windows.zip`. The build is unsigned, so SmartScreen may warn. ProRes is unavailable on Windows. Windows uses a different RAW decoder from macOS, so tones may differ slightly. On Windows, versions 1.2.0 and 1.2.1 can’t update themselves. Install 1.2.2 with the installer.
 
 Starting with version 1.1.0, the app is available in Czech and English. In **Settings → Language**, keep **Same as macOS** (**Same as Windows** on Windows) or select **Čeština** or **English**.
 
 ## Your first time-lapse
 
-1. In **Import**, open a folder of photos. Check the frame order and look for any loading errors.
+1. In **Photos**, open a folder of photos. Check the frame order and look for any loading errors.
 2. Save the project. Keep the folder of original photos that the project references.
-3. If you shot bracketed exposures, check how they are grouped in **HDR**. If you shot one exposure per frame, move on to editing.
-4. In **Edit**, adjust the look and add keyframes as needed. TimeLapse smoothly interpolates the settings between keyframes.
-5. In **Deflicker**, measure brightness, check for exposure jumps, and compare the original, target, and corrected curves. Play back the result.
-6. In **Export**, choose the resolution, frame rate, and format. For a first check, you can use Full HD and H.264. Depending on your Mac's capabilities, HEVC, ProRes, and JPG or TIFF image sequences are also available.
+3. If you shot bracketed exposures, check how they are grouped in **HDR**. **HDR** appears in the step bar for grouped brackets. You can also open it with **Merge brackets…** in **Photos**.
+4. In **Edit**, adjust the look and add reference photos as needed. TimeLapse smoothly interpolates the settings between reference photos.
+5. In **Flicker**, click **Remove flicker**. Under **Advanced**, check for exposure jumps, and compare the original, target, and corrected curves. Play back the result.
+6. In **Export**, choose the resolution, frame rate, and format. For a first check, you can use Full HD and H.264. Depending on your Mac's capabilities, HEVC, ProRes, and JPG or TIFF image sequences are also available. If flicker removal is on for a sequence with more than one frame and the result is missing or stale, **Remove flicker and export** removes flicker before starting the export.
 
 Starting with version 1.1.0, you can choose **Start here** or **End here** from a frame's context menu. To skip a range in the frame table, click its first frame, Shift-click its last frame, and choose **Skip selected** from the context menu.
 
-In **Edit**, use **Apply to all keyframes** to apply the current adjustments to every keyframe. In **Looks**, use **Save current…** to save the current look for later use.
+With at least two reference photos, use **Apply to all references** in **Edit** to apply the current adjustments to each one. In **Looks**, use **Save current…** to save the current look for later use.
 
-Starting with version 1.2.0, you can edit a sequence using reference photos as in LRTimelapse. In the filmstrip or frame table, Command-click to select one or more photos. Shift-click to select a range. Choose **Mark as references**, then edit the reference photos by hand or with AI. Choose **Edit the rest** to blend edits between references and even out brightness.
+Starting with version 1.2.0, you can edit a sequence using reference photos as in LRTimelapse. In the filmstrip or frame table, Command-click to select one or more photos. Shift-click to select a range. Right-click and choose **Mark as references**, then edit the reference photos by hand or with AI. Edits blend smoothly between reference photos automatically.
 
 The editor has RGB curves and color grading wheels for shadows, midtones, highlights, and the whole image. It also has texture, sharpening radius and masking, color noise reduction, film grain, and vignette shape controls. Use **Auto** in **Light** for automatic light adjustments.
 
-Use up to six gradient or ellipse masks per keyframe. You can limit each mask to a brightness range. Masks move between keyframes. Sensor dust removal applies across the whole sequence.
+Use up to six gradient or ellipse masks per reference photo. You can limit each mask to a brightness range. Masks move between reference photos. Sensor dust removal applies across the whole sequence.
 
-Drone footage has its own **Drone** section in editing. Choose **Stabilize drone footage**. The app detects whether the camera was still or moving, and you can switch the mode yourself. TimeLapse measures how the camera moved between photos and corrects rotation, drift, scale, perspective, and lens distortion for the whole sequence. The app checks the result, repairs faulty measurements, and shows how much the shake dropped. If the shot is already steady and stabilization would make it worse, the app leaves stabilization off. **Fill in edges** keeps the whole picture without zooming in. The app fills missing edges from neighboring frames where it can. Its own small network learns from the shot on this computer and fills the rest. Nothing is downloaded or sent for edge filling. The same works for a tripod nudged by wind or a slider move: the steady motion stays and only the shake goes. Objects very close to a moving drone can still shift against the background, because they are seen from a different place.
+In **Edit**, open **Stabilization** below **Reference photos** and choose **Stabilize shaky footage**. The app detects whether the camera was still or moving, and you can switch the mode yourself. TimeLapse measures how the camera moved between photos and corrects rotation, drift, scale, perspective, and lens distortion for the whole sequence. The app checks the result, repairs faulty measurements, and shows how much the shake dropped. If the shot is already steady and stabilization would make it worse, the app leaves stabilization off. **Fill in edges** keeps the whole picture without zooming in. The app fills missing edges from neighboring frames where it can. Its own small network learns from the shot on this computer and fills the rest. Nothing is downloaded or sent for edge filling. The same works for a tripod nudged by wind or a slider move: the steady motion stays and only the shake goes. Objects very close to a moving drone can still shift against the background, because they are seen from a different place.
 
-In **Export**, **Where it’s going** offers **Custom**, **YouTube**, **YouTube Shorts**, **Instagram Reels**, **Instagram post 4:5**, and **Instagram square**. Under **Rotation**, choose **No rotation**, **90° clockwise**, **180°**, or **90° counterclockwise**. Use **Crop position** for Shorts and the Instagram presets.
+In **Export**, **Where it’s going** offers **Custom**, **YouTube**, **YouTube Shorts**, **Instagram Reels**, **Instagram post 4:5**, and **Instagram square**. Under **Rotation**, choose **No rotation**, **90° clockwise**, **180°**, or **90° counterclockwise**. Use **Crop position** for Shorts and the Instagram presets. The preview outlines the area that will be kept and darkens the area that will be cropped out.
 
 In **Export**, turn on **Segment only** to export just a sample of up to five seconds starting at the current frame. The app keeps your Mac awake during long processing tasks.
 
 ## Removing flicker
 
-Deflicker measures brightness changes between frames. It first corrects exposure jumps separately, then smooths the remaining fluctuations in the adjusted image. Gradual changes in light, such as a sunset, should remain visible.
+Flicker removal measures brightness changes between frames. It first corrects exposure jumps separately, then smooths the remaining fluctuations in the adjusted image. Gradual changes in light, such as a sunset, should remain visible.
 
 - **Metering areas.** Choose a part of the scene with visible detail and little movement from people, cars, or clouds. Avoid clipped highlights and near-black areas.
 - **Smoothness.** Start at 30 frames. Higher values smooth slower fluctuations and may also suppress real changes in light.
@@ -86,7 +86,7 @@ Projects that use the new features cannot be opened in 1.1. Projects that use on
 | ⇧⌘Z | Redo |
 | Space | Play or pause |
 | ← / → | Previous or next frame |
-| K | Add or delete a keyframe |
+| K | Make this a reference photo or remove it as a reference |
 | ⌘1 through ⌘5 | Go to a workflow step |
 | ⌘E | Export |
 | B | Toggle the before and after views |

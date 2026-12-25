@@ -1,26 +1,10 @@
-//! Výběr vzorových fotek a dopočet sekvence.
+//! Výběr vzorových fotek.
 use crate::aplikace::Aplikace;
 use crate::dialogy::Dialog;
 use crate::prvky::*;
-use crate::vzhled::*;
+use crate::vzhled::{PRVEK, RADIUS};
 use eframe::egui::{self, Ui};
 use jadro::{t, tf};
-use stroj::Uloha;
-
-fn poznamka_k_vzoru(k: usize, vzor: bool) -> Option<&'static str> {
-    match (k, vzor) {
-        (0, _) | (1, true) => Some(t!(
-            "Jediný vzor platí pro všechny fotky.",
-            "One reference applies to all photos."
-        )),
-        (1, false) => Some(t!(
-            "Úpravou vznikne druhá vzorová fotka, ostatní mezi nimi plynule přejdou.",
-            "Editing adds a second reference; photos between them will blend."
-        )),
-        _ => None,
-    }
-}
-
 impl Aplikace {
     pub fn oznacene(&self) -> Vec<usize> {
         self.osa.vyber().range(..self.n()).copied().collect()
@@ -69,163 +53,76 @@ impl Aplikace {
         let n = self.n();
         let k = p.klice.len();
         let vzor = p.klice.contains_key(&i);
-        let zapnuto = p.deflicker.zapnuto;
-        let vyber = self.oznacene();
         let w = ui.available_width();
-        nadpis(
-            ui,
-            t!("Vzorové fotky (klíče)", "Reference photos (keyframes)"),
-        );
-        if !vyber.is_empty() {
-            if vyber.contains(&i) {
-                let fotky = pocet(
-                    vyber.len(),
-                    ["označenou fotku", "označené fotky", "označených fotek"],
-                    ["selected photo", "selected photos"],
-                );
-                odstavec(ui, tf!("Upravujete {fotky}", "Editing {fotky}"));
-                if vyber.len() == 1
-                    && let Some(text) = poznamka_k_vzoru(k, vzor)
-                {
-                    odstavec(ui, text);
-                }
-            } else {
-                odstavec(
-                    ui,
-                    t!(
-                        "Aktuální fotka je mimo výběr. AI upraví výběr.",
-                        "Editing outside the selection. AI uses the selection."
-                    ),
-                );
-            }
-            if vyber.iter().any(|j| !p.klice.contains_key(j))
-                && Tl::nove(t!("Označit jako vzorové", "Mark as references"))
-                    .sirka(w)
-                    .ukaz(ui)
-                    .clicked()
-            {
-                self.oznac_vzorove(&vyber);
-            }
-        } else if k <= 1 {
+        nadpis(ui, t!("Vzorové fotky", "Reference photos"));
+        if k < 2 {
             odstavec(
                 ui,
                 t!(
-                    "Úpravy platí pro všechny fotky",
-                    "Edits apply to all photos"
+                    "Úpravy platí pro celou sekvenci.",
+                    "Edits apply to the whole sequence."
                 ),
             );
-            odstavec(
-                ui,
-                t!(
-                    crate::platforma(
-                        "Fotky označíte klepnutím s ⌘ v pásu nebo tabulce.",
-                        "Fotky označíte klepnutím s Ctrl v pásu nebo tabulce."
-                    ),
-                    crate::platforma(
-                        "⌘-click photos in the filmstrip or table to select them.",
-                        "Ctrl-click photos in the filmstrip or table to select them."
-                    )
-                ),
-            );
-            if Tl::nove(t!("Vybrat vzorové automaticky", "Pick automatically"))
-                .sirka(w)
-                .povoleno(n > 1)
-                .ukaz(ui)
-                .clicked()
+            if Tl::nove(t!(
+                "Měnit úpravy v průběhu videa…",
+                "Vary edits throughout the video…"
+            ))
+            .sirka(w)
+            .povoleno(n > 1)
+            .ukaz(ui)
+            .clicked()
             {
                 self.dialog = Some(Dialog::Pruvodce { pocet: n.min(5) });
             }
-        } else {
-            if vzor {
-                let j = p.klice.range(..=i).count();
-                odstavec(
-                    ui,
-                    tf!("Vzorová fotka {j} z {k}", "Reference photo {j} of {k}"),
-                );
-            } else {
-                odstavec(
-                    ui,
-                    t!(
-                        "Tahle fotka se dopočítává ze sousedních vzorových. Úpravou se stane vzorovou.",
-                        "Calculated from nearby references. Editing makes this photo a reference."
-                    ),
-                );
-            }
-            ui.horizontal(|ui| {
-                let sirka = (w - ui.spacing().item_spacing.x) / 2.;
-                for (vpred, popis) in [
-                    (false, t!("← Předchozí", "← Previous")),
-                    (true, t!("Další →", "Next →")),
-                ] {
-                    let cil = self.sousedni_klic(vpred);
-                    if Tl::nove(popis)
-                        .sirka(sirka)
-                        .povoleno(cil.is_some())
-                        .ukaz(ui)
-                        .clicked()
-                        && let Some(j) = cil
-                    {
-                        self.jdi(j);
-                    }
-                }
-            });
-        }
-        if self.prubeh_ui(ui, Uloha::Deflicker, t!("Zrušit", "Cancel")) {
             return;
         }
-        match self.deflicker_plati() {
-            Some(true) if zapnuto && k > 0 => {
-                let zbytek = n.saturating_sub(k);
-                let vzory = pocet(k, ["vzoru", "vzorů", "vzorů"], ["reference", "references"]);
-                odstavec(
-                    ui,
-                    tf!(
-                        "Upraveno {zbytek} z {n} fotek podle {vzory}. Jas je vyrovnaný.",
-                        "Edited {zbytek} of {n} photos using {vzory}. Brightness is even."
-                    ),
-                );
-            }
-            Some(false) => {
-                odstavec(
-                    ui,
-                    t!(
-                        "Úpravy se změnily. Spusťte dopočet znovu.",
-                        "Edits changed. Run again to update."
-                    ),
-                );
-            }
-            _ => {}
-        }
-        if !zapnuto && k > 1 {
+
+        odstavec(
+            ui,
+            t!(
+                "Mezi vzorovými fotkami se úpravy plynule mění.",
+                "Edits blend smoothly between reference photos."
+            ),
+        );
+        if vzor {
+            let j = p.klice.range(..=i).count();
+            odstavec(
+                ui,
+                tf!("Vzorová fotka {j} z {k}", "Reference photo {j} of {k}"),
+            );
+        } else {
             odstavec(
                 ui,
                 t!(
-                    "Dopočet zapne odstranění blikání.",
-                    "Processing will turn on flicker removal."
+                    "Tahle fotka se dopočítává ze sousedních vzorových. Úpravou se stane vzorovou.",
+                    "Calculated from nearby references. Editing makes this photo a reference."
                 ),
             );
         }
         ui.horizontal(|ui| {
             let sirka = (w - ui.spacing().item_spacing.x) / 2.;
-            if Tl::nove(t!("Upravit pomocí AI", "Edit with AI"))
-                .sirka(sirka)
-                .ukaz(ui)
-                .clicked()
-            {
-                self.pohled.asistent = true;
-            }
-            if Tl::hlavni(t!("Dopočítat zbytek", "Edit the rest"))
-                .sirka(sirka)
-                .povoleno(n > 1 && k > 0)
-                .ukaz(ui)
-                .on_hover_text(t!(
-                    "Úpravy mezi vzorovými fotkami plynule přejdou a jas se vyrovná.",
-                    "Edits blend smoothly between references and brightness is evened out."
-                ))
-                .clicked()
-            {
-                self.deflickeruj();
+            for (vpred, popis) in [
+                (false, t!("← Předchozí", "← Previous")),
+                (true, t!("Další →", "Next →")),
+            ] {
+                let cil = self.sousedni_klic(vpred);
+                if Tl::nove(popis)
+                    .sirka(sirka)
+                    .povoleno(cil.is_some())
+                    .ukaz(ui)
+                    .clicked()
+                    && let Some(j) = cil
+                {
+                    self.jdi(j);
+                }
             }
         });
+        if Tl::nove(t!("Upravit pomocí AI", "Edit with AI"))
+            .sirka(w)
+            .ukaz(ui)
+            .clicked()
+        {
+            self.pohled.asistent = true;
+        }
     }
 }

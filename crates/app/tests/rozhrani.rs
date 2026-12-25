@@ -20,7 +20,7 @@ fn snimky_obrazovek() {
 fn rozbalene_casti_panelu() {
     let _c = cip();
     let d = tempfile::tempdir().unwrap();
-    let mut h = s_projektem(d.path(), vec2(1100., 1500.), 2., 60);
+    let mut h = s_projektem(d.path(), vec2(1100., 1800.), 2., 60);
     for s in ["Křivka", "Jednotlivé barvy", "Detail", "Geometrie"] {
         klepni(&mut h, s);
     }
@@ -32,6 +32,7 @@ fn rozbalene_casti_panelu() {
     });
     h.state_mut().nastav_krok(Krok::Deflicker);
     h.run_steps(3);
+    klepni(&mut h, "Upřesnit");
     klepni(&mut h, "Úseky a střihy");
     klepni(&mut h, "Chránit od tohoto snímku");
     uloz(&mut h, "deflicker-rozbaleny");
@@ -40,12 +41,17 @@ fn rozbalene_casti_panelu() {
 #[test]
 fn sloupce_v_panelech_jsou_zarovnane() {
     let _c = cip();
-    let d = tempfile::tempdir().unwrap();
     for v in [MALE, VELKE] {
+        let d = tempfile::tempdir().unwrap();
         let mut h = s_projektem(d.path(), v, 2., 30);
         for k in [Krok::Import, Krok::Upravy, Krok::Deflicker, Krok::Export] {
             h.state_mut().nastav_krok(k);
             h.run_steps(3);
+            // Posuvníky blikání jsou ve sbalené části.
+            if k == Krok::Deflicker {
+                klepni(&mut h, "Upřesnit");
+                h.run_steps(20);
+            }
             h.ctx
                 .data_mut(|d| d.insert_temp(id_zaznamu(), Zaznam::default()));
             h.run_steps(1);

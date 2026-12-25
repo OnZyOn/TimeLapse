@@ -49,6 +49,7 @@ pub enum Dialog {
         delka: usize,
         jen_stred: bool,
         dron: bool,
+        ukaz_hdr: bool,
     },
     Nastaveni,
     Ucty,
@@ -71,6 +72,7 @@ impl Dialog {
         let delka = i.serie.as_ref().map_or(1, |s| s.delka);
         let dron = prevlada_dron(&i);
         Self::Import {
+            ukaz_hdr: i.serie.is_some(),
             import: Box::new(i),
             delka,
             jen_stred: false,
@@ -166,7 +168,8 @@ impl Aplikace {
                 delka,
                 jen_stred,
                 dron,
-            } => self.dialog_importu(ui, import, delka, jen_stred, dron),
+                ukaz_hdr,
+            } => self.dialog_importu(ui, import, delka, jen_stred, dron, ukaz_hdr),
             Dialog::Nastaveni => self.dialog_nastaveni(ui),
             Dialog::Ucty => self.dialog_uctu(ui),
             Dialog::Aktualizace => self.dialog_aktualizace(ui),
@@ -486,10 +489,10 @@ impl Aplikace {
                 let n = self.n();
                 titulek(
                     ui,
-                    t!("Navrhnout klíče", "Suggest keyframes"),
+                    t!("Vybrat vzorové fotky…", "Select reference photos…"),
                     Some(t!(
-                        "Podle změn jasu vybereme vzorové fotky (klíče) včetně první a poslední. Zachovají si současné úpravy.",
-                        "We’ll pick reference photos (keyframes) based on brightness changes, including the first and last photos. They keep their current edits."
+                        "Podle změn jasu vybereme vzorové fotky včetně první a poslední. Zachovají si současné úpravy.",
+                        "We’ll pick reference photos based on brightness changes, including the first and last photos. They keep their current edits."
                     )),
                 );
                 let maximum = n.clamp(2, 12);
@@ -499,7 +502,7 @@ impl Aplikace {
                     posuvnik_id(
                         ui,
                         "pruvodce-pocet",
-                        t!("Počet klíčů", "Number of keyframes"),
+                        t!("Počet vzorových fotek", "Number of reference photos"),
                         &mut v,
                         Rozsah {
                             od: 2.,
@@ -514,7 +517,7 @@ impl Aplikace {
                 }
                 let mut co = Co::Zustat;
                 tlacitka(ui, |ui| {
-                    if Tl::hlavni(t!("Vytvořit klíče", "Create keyframes"))
+                    if Tl::hlavni(t!("Vybrat vzorové fotky", "Select reference photos"))
                         .vyska(34.)
                         .povoleno(n > 1)
                         .ukaz(ui)
@@ -570,7 +573,11 @@ impl Aplikace {
         self.hlaska(tf!(
             "Sekvence má {}.",
             "The sequence has {}.",
-            pocet(k, ["klíč", "klíče", "klíčů"], ["keyframe", "keyframes"])
+            pocet(
+                k,
+                ["vzorovou fotku", "vzorové fotky", "vzorových fotek"],
+                ["reference photo", "reference photos"]
+            )
         ));
     }
     pub fn presmeruj(&mut self, slozka: &std::path::Path) {
@@ -622,6 +629,7 @@ impl Aplikace {
         delka: &mut usize,
         jen_stred: &mut bool,
         dron: &mut bool,
+        ukaz_hdr: &mut bool,
     ) -> Co {
         let n = i.fotky.len();
         titulek(
@@ -675,32 +683,38 @@ impl Aplikace {
             );
         }
         ui.add_space(16.);
-        ui.horizontal(|ui| {
-            popisek(ui, t!("Série HDR", "HDR brackets"), tucne(13.), TEXT);
-            if let Some(s) = &i.serie {
-                ui.add_space(4.);
-                odznak(
-                    ui,
-                    &tf!(
-                        "Rozpoznáno: {}",
-                        "Detected {}",
-                        pocet(
-                            s.delka,
-                            ["expozice", "expozice", "expozic"],
-                            ["exposure", "exposures"]
-                        )
-                    ),
-                    HOTOVO,
-                );
+        if !*ukaz_hdr {
+            *ukaz_hdr = Tl::nove(t!("Fotili jste série HDR?", "Did you shoot HDR brackets?"))
+                .ukaz(ui)
+                .clicked();
+        } else {
+            ui.horizontal(|ui| {
+                popisek(ui, t!("Série HDR", "HDR brackets"), tucne(13.), TEXT);
+                if let Some(s) = &i.serie {
+                    ui.add_space(4.);
+                    odznak(
+                        ui,
+                        &tf!(
+                            "Rozpoznáno: {}",
+                            "Detected {}",
+                            pocet(
+                                s.delka,
+                                ["expozice", "expozice", "expozic"],
+                                ["exposure", "exposures"]
+                            )
+                        ),
+                        HOTOVO,
+                    );
+                }
+            });
+            ui.add_space(4.);
+            crate::panely::volba_delky(ui, delka);
+            if *delka > 1 {
+                ui.add_space(8.);
+                crate::panely::volba_stredu(ui, jen_stred);
             }
-        });
-        ui.add_space(4.);
-        crate::panely::volba_delky(ui, delka);
-        if *delka > 1 {
             ui.add_space(8.);
-            crate::panely::volba_stredu(ui, jen_stred);
         }
-        ui.add_space(8.);
         let (snimku, zbyde) = jadro::pocty_importu(n, *delka, i.serie.as_ref());
         let s = match (&i.serie, *delka) {
             (Some(s), 1) => tf!(
@@ -813,12 +827,16 @@ impl Aplikace {
                 });
         }
         ui.add_space(8.);
-        zaskrtnuti(ui, dron, t!("Záběr z dronu", "Drone footage"));
+        zaskrtnuti(
+            ui,
+            dron,
+            t!("Vyrovnat roztřesený záběr", "Stabilize shaky footage"),
+        );
         odstavec(
             ui,
             t!(
-                "Po importu se změří pohyb kamery a záběr se vyrovná.",
-                "After import, camera motion is measured and the footage is stabilized."
+                "Pro dron, kolejnici i stativ ve větru",
+                "For drones, sliders and tripods in the wind"
             ),
         );
         let mut co = Co::Zustat;
@@ -1362,12 +1380,27 @@ fn dialog_zkratek(ui: &mut Ui) -> Co {
             crate::platforma("⇧← ⇧→", "Shift+← Shift+→"),
             t!("O 10 snímků", "Move 10 frames"),
         ),
-        ("↑ ↓", t!("Na sousední klíč", "Previous or next keyframe")),
+        (
+            "↑ ↓",
+            t!(
+                "Na sousední vzorovou fotku",
+                "Previous or next reference photo"
+            ),
+        ),
         ("Home End", t!("Na začátek, na konec", "Go to start or end")),
-        ("K", t!("Přidat nebo smazat klíč", "Add or delete keyframe")),
+        (
+            "K",
+            t!(
+                "Přidat nebo zrušit vzorovou fotku",
+                "Add or delete reference photo"
+            ),
+        ),
         (
             "Delete",
-            t!("Smazat oblast nebo klíč", "Delete area or keyframe"),
+            t!(
+                "Smazat oblast nebo zrušit vzorovou fotku",
+                "Delete area or reference photo"
+            ),
         ),
         (
             t!("\\ nebo B", "\\ or B"),

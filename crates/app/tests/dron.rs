@@ -98,7 +98,7 @@ fn dron_vynechany_odhad_a_preskupeni() {
     let _c = cip();
     let d = tempfile::tempdir().unwrap();
     let mut h = s_projektem(d.path(), vec2(1512., 2250.), 1., 6);
-    klepni(&mut h, "Dron");
+    klepni(&mut h, "Stabilizace");
     h.state_mut().uprav(|p| {
         zmereno(p, 2, 1.25);
         p.snimky[0].vynechan = true;
@@ -127,7 +127,7 @@ fn dron_vynechany_odhad_a_preskupeni() {
     assert!(s.mereni.is_none());
     assert_eq!(s.max_priblizeni, pred.as_ref().unwrap().max_priblizeni);
     h.get_by_label("Snímky se změnily, změřte pohyb znovu.");
-    h.get_by_label("Vyrovnat záběr z dronu");
+    h.get_by_label("Vyrovnat roztřesený záběr");
     assert!(h.query_by_label("Vyrovnání zapnuté").is_none());
     h.state_mut().zpet(false);
     assert_eq!(p(&h).stabilizace, pred);
@@ -138,7 +138,7 @@ fn dron_dokresleni_okraju_a_zpet() {
     let _c = cip();
     let d = tempfile::tempdir().unwrap();
     let mut h = s_projektem(d.path(), vec2(1512., 2250.), 1., 6);
-    klepni(&mut h, "Dron");
+    klepni(&mut h, "Stabilizace");
     assert!(h.query_by_label("Dokreslit okraje").is_none());
 
     h.state_mut().uprav(|p| zmereno(p, 0, 1.));
@@ -208,9 +208,9 @@ fn dron_sekce_rezim_varovani_a_reset() {
     let _c = cip();
     let d = tempfile::tempdir().unwrap();
     let mut h = s_projektem(d.path(), vec2(1512., 2250.), 1., 6);
-    assert!(h.query_by_label("Vyrovnat záběr z dronu").is_none());
-    klepni(&mut h, "Dron");
-    h.get_by_label("Vyrovnat záběr z dronu");
+    assert!(h.query_by_label("Vyrovnat roztřesený záběr").is_none());
+    klepni(&mut h, "Stabilizace");
+    h.get_by_label("Vyrovnat roztřesený záběr");
     // Před prvním měřením se režim nevolí, aplikace ho pozná sama.
     assert!(h.query_by_label("Pohyb kamery: Kamera jede").is_none());
 
@@ -225,7 +225,8 @@ fn dron_sekce_rezim_varovani_a_reset() {
     });
     h.run_steps(2);
     assert_eq!(h.state().deflicker_plati(), Some(false));
-    h.get_by_label("Úpravy se změnily. Spusťte dopočet znovu.");
+    // Zastaralé odstranění blikání hlásí záložka kroku.
+    h.get_by_label("Krok Blikání, úpravy se změnily");
     h.get_by_label("Změřit znovu");
     h.get_by_label("Vyrovnání zapnuté");
     h.get_by_label("Povolené přiblížení stačí jen na 0 % síly. Zvyšte ho, nebo sílu snižte.");
@@ -258,7 +259,7 @@ fn dron_sekce_rezim_varovani_a_reset() {
     h.run_steps(2);
     assert_eq!(p(&h).stabilizace, pred);
     assert!(h.query_by_label("Plynulost").is_none());
-    klepni(&mut h, "Vynulovat: Dron");
+    klepni(&mut h, "Vynulovat: Stabilizace");
     assert!(p(&h).stabilizace.is_none());
 }
 
@@ -281,7 +282,7 @@ fn dron_kontrola_ukazuje_neklid() {
         m.kroky = kroky_z_posunu(&m.pozy);
     });
     h.run_steps(2);
-    klepni(&mut h, "Dron");
+    klepni(&mut h, "Stabilizace");
     h.get_by_label("Neklid obrazu klesl z 2,4 na 0,4 bodu.");
 }
 
@@ -311,7 +312,7 @@ fn dron_kontrola_mista_a_vynechani_snimku() {
         m.kroky = kroky_z_posunu(&[Poza::default(); 15]);
     });
     h.run_steps(2);
-    klepni(&mut h, "Dron");
+    klepni(&mut h, "Stabilizace");
     h.get_by_label("S tímto nastavením je obraz neklidnější než původní záběr. Zkuste nižší sílu nebo vyšší plynulost.");
     h.get_by_label("Obraz ještě cukne na 2 místech.");
     for i in [3, 10, 3] {
@@ -382,8 +383,8 @@ fn dron_neuspesne_prvni_mereni_neprida_krok_zpet() {
     let nazev = p(&h).nazev.clone();
     h.state_mut().uprav(|p| p.nazev = "Změna".into());
     h.run_steps(2);
-    klepni(&mut h, "Dron");
-    klepni(&mut h, "Vyrovnat záběr z dronu");
+    klepni(&mut h, "Stabilizace");
+    klepni(&mut h, "Vyrovnat roztřesený záběr");
     assert!(p(&h).stabilizace.is_none());
     pockej_na_mereni(&mut h);
     assert!(h.state().hlasky.iter().any(|z| z.chyba));
@@ -409,8 +410,8 @@ fn zmereny_let(d: &std::path::Path, posun: [u32; 6]) -> H {
     h.state_mut()
         .otevri_projekt(projekt, None, timelapse::soubory::Bok::default());
     cekej(&mut h);
-    klepni(&mut h, "Dron");
-    klepni(&mut h, "Vyrovnat záběr z dronu");
+    klepni(&mut h, "Stabilizace");
+    klepni(&mut h, "Vyrovnat roztřesený záběr");
     pockej_na_mereni(&mut h);
     h
 }
@@ -451,7 +452,7 @@ fn dron_prvni_mereni_a_omezena_sila() {
         .unwrap();
     assert!(k.po < k.pred, "{k:?}");
     let cisla = format!("{:.1} na {:.1}", k.pred, k.po).replace('.', ",");
-    let zprava = format!("Záběr z dronu je vyrovnaný. Neklid obrazu klesl z {cisla} bodu.");
+    let zprava = format!("Roztřesený záběr je vyrovnaný. Neklid obrazu klesl z {cisla} bodu.");
     assert!(h.state().hlasky.iter().any(|z| z.text == zprava));
     h.state_mut().zpet(false);
     assert!(p(&h).stabilizace.is_none());

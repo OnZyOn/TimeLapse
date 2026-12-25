@@ -231,6 +231,11 @@ pub fn obrazovky() {
         h.state_mut().dialog = Some(Dialog::novy_import(import(d.path())));
         h.run_steps(3);
         uloz(&mut h, &format!("import-{s}"));
+        let mut bez_serii = import(d.path());
+        bez_serii.serie = None;
+        h.state_mut().dialog = Some(Dialog::novy_import(bez_serii));
+        h.run_steps(3);
+        uloz(&mut h, &format!("import-bez-serii-{s}"));
         h.state_mut().dialog = Some(Dialog::Nastaveni);
         cekej(&mut h);
         uloz(&mut h, &format!("nastaveni-{s}"));
@@ -278,6 +283,12 @@ pub fn obrazovky() {
         h.state_mut().jdi(24);
         cekej(&mut h);
         uloz(&mut h, &format!("upravy-{s}"));
+        let tri = p(&h).klice.clone();
+        h.state_mut().uprav(|p| p.klice.retain(|i, _| *i == 0));
+        cekej(&mut h);
+        uloz(&mut h, &format!("upravy-jeden-vzor-{s}"));
+        h.state_mut().uprav(|p| p.klice = tri);
+        cekej(&mut h);
         if s == "1512-2x" {
             let v = t!("Vzhledy", "Looks");
             klepni(&mut h, v);
@@ -336,9 +347,20 @@ pub fn obrazovky() {
         h.state_mut().pohled.oblast = Some(0);
         cekej(&mut h);
         uloz(&mut h, &format!("deflicker-{s}"));
+        klepni(&mut h, t!("Upřesnit", "Advanced"));
+        cekej(&mut h);
+        uloz(&mut h, &format!("blikani-upresnit-{s}"));
+        klepni(&mut h, t!("Upřesnit", "Advanced"));
         h.state_mut().nastav_krok(Krok::Export);
         cekej(&mut h);
         uloz(&mut h, &format!("export-{s}"));
+        // Čtvercový výstup z širokého snímku: náhled ukáže, co se ořízne.
+        h.state_mut().uprav(|p| p.export.cil = CilExportu::Ctverec);
+        cekej(&mut h);
+        uloz(&mut h, &format!("export-orez-{s}"));
+        h.state_mut().uprav(|p| p.korekce.clear());
+        cekej(&mut h);
+        uloz(&mut h, &format!("export-chybi-blikani-{s}"));
         h.state_mut().pohled.asistent = true;
         h.state_mut().asist.claude = Some(asistent::Stav::Prihlasen("ucet@example.com".into()));
         h.run_steps(3);
@@ -394,7 +416,7 @@ fn nove_casti() {
     cekej(&mut h);
     uloz(&mut h, "skvrny");
     klepni(&mut h, t!("Skvrny na snímači", "Sensor dust"));
-    klepni(&mut h, t!("Dron", "Drone"));
+    klepni(&mut h, t!("Stabilizace", "Stabilization"));
     cekej(&mut h);
     uloz(&mut h, "dron-pred");
     h.state_mut().uprav(|p| {

@@ -11,6 +11,13 @@ use std::path::Path;
 use std::path::PathBuf;
 use stroj::Uloha;
 
+// Při čekání se uživatel může přesunout na jiný snímek. Začátek ukázky zachováme.
+#[derive(Clone, Copy)]
+enum Ceka {
+    Blikani(usize),
+    Koder(usize),
+}
+
 #[derive(Default)]
 pub struct Stav {
     pub nazev: Option<String>,
@@ -18,10 +25,38 @@ pub struct Stav {
     hotovo: Option<PathBuf>,
     nahrady: Vec<usize>,
     jen_usek: bool,
-    /// Export čeká na zjištění schopností kodéru.
-    ceka: bool,
+    ceka: Option<Ceka>,
 }
 impl Stav {
+    pub(crate) fn zrus_cekani(&mut self) {
+        self.ceka = None;
+    }
+
+    pub(crate) fn ceka_na_blikani(&self) -> bool {
+        matches!(self.ceka, Some(Ceka::Blikani(_)))
+    }
+
+    /// Výsledek zapíšeme přes uprav(), které ruší čekání jako každá úprava.
+    /// Jen tento běh může po zápisu předat svůj požadavek kodéru.
+    pub(crate) fn vezmi_blikani(&mut self) -> Option<usize> {
+        match self.ceka.take() {
+            Some(Ceka::Blikani(od)) => Some(od),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn po_blikani(&mut self, od: Option<usize>, plati: Option<bool>) {
+        self.ceka = od.filter(|_| plati == Some(true)).map(Ceka::Koder);
+    }
+
+    fn vezmi_export(&mut self) -> Option<usize> {
+        let Some(Ceka::Koder(od)) = self.ceka else {
+            return None;
+        };
+        self.ceka = None;
+        Some(od)
+    }
+
     pub fn hotovo(&mut self, c: PathBuf, nahrady: Vec<usize>) {
         if self.cil.as_deref() == Some(&c) {
             self.hotovo = Some(c);
@@ -68,11 +103,7 @@ fn nastav_cil(e: &mut NastaveniExportu, cil: CilExportu) {
     }
 }
 
-fn volby_cile(
-    ui: &mut Ui,
-    e: &mut NastaveniExportu,
-    rozmery: impl Fn(&NastaveniExportu) -> Option<(u32, u32)>,
-) {
+fn volby_cile(ui: &mut Ui, e: &mut NastaveniExportu) {
     use CilExportu::*;
     let cile = [
         (Vlastni, jadro::t!("Vlastní", "Custom")),
@@ -112,7 +143,7 @@ fn volby_cile(
     ) {
         e.otoceni = k as u8;
     }
-    if let Some((w, h)) = e.cil.pevne_rozmery() {
+    if e.cil.pevne_rozmery().is_some() {
         let mut posun = e.posun.clamp(0., 1.) * 100.;
         if posuvnik_id(
             ui,
@@ -127,30 +158,6 @@ fn volby_cile(
             None,
         ) {
             e.posun = posun / 100.;
-        }
-        let puvodni = NastaveniExportu {
-            cil: Vlastni,
-            rozliseni: Rozliseni::Puvodni,
-            format: Format::Tiff16,
-            ..e.clone()
-        };
-        if let Some((a, b)) = rozmery(&puvodni) {
-            let vnejsi = vec2(a as f32, b as f32) * (42. / a.max(b) as f32);
-            let pomer = w as f32 / h as f32;
-            let vnitrni = vec2(
-                vnejsi.x.min(vnejsi.y * pomer),
-                vnejsi.y.min(vnejsi.x / pomer),
-            );
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.), Sense::hover());
-            let vnejsi = Rect::from_center_size(r.center(), vnejsi);
-            let vnitrni = Rect::from_min_size(
-                vnejsi.min + (vnejsi.size() - vnitrni) * (posun / 100.),
-                vnitrni,
-            );
-            let q = ui.painter();
-            use eframe::egui::{Stroke, StrokeKind};
-            q.rect_stroke(vnejsi, 0., Stroke::new(1., TEXT2), StrokeKind::Inside);
-            q.rect_stroke(vnitrni, 0., Stroke::new(1., TEXT), StrokeKind::Inside);
         }
     }
 }
@@ -505,11 +512,18 @@ impl Aplikace {
         ))
     }
     pub(crate) fn ceka_export(&mut self) {
-        if std::mem::take(&mut self.panel.export.ceka) {
-            self.exportuj();
+        if let Some(od) = self.panel.export.vezmi_export() {
+            self.exportuj_od(od);
         }
     }
     pub fn exportuj(&mut self) {
+        self.exportuj_od(self.pohled.snimek);
+    }
+    fn exportuj_od(&mut self, od: usize) {
+        self.panel.export.zrus_cekani();
+        if self.uloha(Uloha::Export).is_some() {
+            return;
+        }
         let Some(c) = self.cil_exportu() else { return };
         self.asist.ukaz_navrh = false;
         self.synchronizuj();
@@ -517,7 +531,7 @@ impl Aplikace {
             let Some(p) = self.projekt() else { return };
             let (e, podpora) = self.ucinne_nastaveni(&p.export);
             // Dokud není jasné, co kodér umí, export počká a spustí ho `ceka_export`.
-            self.panel.export.ceka = podpora.is_none();
+            self.panel.export.ceka = podpora.is_none().then_some(Ceka::Koder(od));
             match podpora {
                 Some(true) => {}
                 Some(false) => return self.nastav_krok(crate::panely::Krok::Export),
@@ -534,7 +548,7 @@ impl Aplikace {
             self.panel
                 .export
                 .jen_usek
-                .then(|| ukazka(p, self.pohled.snimek, p.export.fps))
+                .then(|| ukazka(p, od, p.export.fps))
         });
         if let Some(e) = windows {
             self.stroj.exportuj_s_nastavenim(c, usek, e);
@@ -563,6 +577,7 @@ impl Aplikace {
             )
             .save_file()
         {
+            self.panel.export.zrus_cekani();
             self.synchronizuj();
             let zbytek = self
                 .otevreny
@@ -582,9 +597,25 @@ impl Aplikace {
         let mut e = p.export.clone();
         let pred = e.clone();
 
-        let bezi = self.uloha(Uloha::Export).is_some();
+        let bezi = self.uloha(Uloha::Export).is_some() || self.panel.export.ceka.is_some();
 
-        if self.prubeh_ui(
+        if self.panel.export.ceka_na_blikani() {
+            self.prubeh_ui(
+                ui,
+                Uloha::Deflicker,
+                jadro::t!("Zrušit odstranění blikání", "Cancel flicker removal"),
+            );
+            delitko(ui);
+        } else if matches!(self.panel.export.ceka, Some(Ceka::Koder(_))) {
+            if Tl::nove(jadro::t!("Zrušit export", "Cancel export"))
+                .sirka(ui.available_width())
+                .ukaz(ui)
+                .clicked()
+            {
+                self.panel.export.zrus_cekani();
+            }
+            delitko(ui);
+        } else if self.prubeh_ui(
             ui,
             Uloha::Export,
             jadro::t!("Zrušit export", "Cancel export"),
@@ -632,34 +663,13 @@ impl Aplikace {
                 }
             });
             delitko(ui);
-        } else {
-            let s = match self.deflicker_plati() {
-                None if self
-                    .projekt()
-                    .is_some_and(|p| p.deflicker.zapnuto && p.snimky.len() > 1) =>
-                {
-                    Some(jadro::t!(
-                        "Blikání zatím není odstraněné. Spustíte ho v kroku Deflicker.",
-                        "Flicker hasn’t been removed yet. You can do that in the Deflicker step."
-                    ))
-                }
-                Some(false) => Some(jadro::t!(
-                    "Úpravy se po odstranění blikání změnily. V kroku Deflicker ho spusťte znovu.",
-                    "Edits changed after flicker removal. Run Deflicker again."
-                )),
-                _ => None,
-            };
-            if let Some(s) = s {
-                zprava(ui, Ikona::Varovani, VAROVANI, s);
-                ui.add_space(12.);
-            }
         }
         ui.add_enabled_ui(!bezi, |ui| {
             ui.spacing_mut().item_spacing.y = 0.;
             nadpis(ui, "Video");
             let rozmery = |e: &NastaveniExportu| self.stroj.rozmery_exportu(e);
             use CilExportu::*;
-            volby_cile(ui, &mut e, rozmery);
+            volby_cile(ui, &mut e);
             let formaty = formaty();
             let formaty: Vec<_> = formaty[..match e.cil { Vlastni => 5, YouTube => 2, _ => 1 }]
                 .iter()
@@ -1049,13 +1059,25 @@ impl Aplikace {
         }
     }
 
-    pub(super) fn pata_exportu(&mut self, ui: &mut Ui) {
+    pub(super) fn nabidnout_blikani(&self) -> bool {
+        self.panel.export.ceka.is_none()
+            && self.uloha(Uloha::Export).is_none()
+            && self.chybi_deflicker()
+    }
+
+    pub(super) fn pata_exportu(&mut self, ui: &mut Ui, oba: bool) {
         let Some(p) = self.projekt() else { return };
         let (e, podpora) = self.ucinne_nastaveni(&p.export);
         let snimku = pocet_snimku(p, self.panel.export.jen_usek, self.pohled.snimek, e.fps);
         let umi = snimku > 0 && podpora == Some(true);
         let bezi = self.uloha(Uloha::Export);
+        let povoleno = umi && bezi.is_none() && self.panel.export.ceka.is_none();
         let popis = match &bezi {
+            None if oba => jadro::t!(
+                "Odstranit blikání a exportovat",
+                "Remove flicker and export"
+            )
+            .into(),
             Some(q) => jadro::tf!(
                 "Exportuje se… {}\u{a0}%",
                 "Exporting… {}%",
@@ -1071,10 +1093,30 @@ impl Aplikace {
             .ikona(Ikona::Export)
             .vyska(36.)
             .sirka(w)
-            .povoleno(umi && bezi.is_none())
+            .povoleno(povoleno && (!oba || self.uloha(Uloha::Deflicker).is_none()))
             .ukaz(ui);
-        o.widget_info(|| WidgetInfo::labeled(Role::Button, umi, &popis));
+        o.widget_info(|| WidgetInfo::labeled(Role::Button, o.enabled(), &popis));
         if o.clicked() {
+            if oba {
+                if self.deflickeruj() {
+                    self.panel.export.ceka = Some(Ceka::Blikani(self.pohled.snimek));
+                }
+            } else {
+                self.exportuj();
+            }
+        }
+        if oba
+            && Tl::nove(jadro::t!(
+                "Exportovat bez odstranění blikání",
+                "Export without removing flicker"
+            ))
+            .druh(Druh::Tiche)
+            .sirka(w)
+            .vyska(36.)
+            .povoleno(povoleno)
+            .ukaz(ui)
+            .clicked()
+        {
             self.exportuj();
         }
     }
@@ -1191,5 +1233,31 @@ fn windows_volba_koderu() {
             nizsi.rozliseni,
             if cil == CilExportu::YouTube { Qhd } else { Hd }
         );
+    }
+}
+
+#[test]
+fn export_ceka_na_vlastni_vysledek() {
+    let mut stav = Stav::default();
+    for plati in [None, Some(false), Some(true)] {
+        stav.ceka = Some(Ceka::Blikani(17));
+        assert_eq!(stav.vezmi_export(), None);
+        let od = stav.vezmi_blikani();
+        stav.po_blikani(od, plati);
+        assert_eq!(stav.vezmi_export(), (plati == Some(true)).then_some(17));
+        assert_eq!(stav.vezmi_export(), None);
+    }
+}
+
+#[test]
+fn zruseny_export_neobnovi_ani_platny_vysledek() {
+    let mut stav = Stav::default();
+    for faze in [Ceka::Blikani(5), Ceka::Koder(5)] {
+        stav.ceka = Some(faze);
+        stav.zrus_cekani();
+        assert_eq!(stav.vezmi_export(), None);
+        let od = stav.vezmi_blikani();
+        stav.po_blikani(od, Some(true));
+        assert_eq!(stav.vezmi_export(), None);
     }
 }

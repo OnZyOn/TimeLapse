@@ -315,3 +315,41 @@ fn overi_otisk_a_obsah_archivu() {
     s.sha = "0".repeat(64);
     assert!(over(&s).is_err());
 }
+
+/// Stáhne poslední vydání z GitHubu. Ve Windows jím navíc nahradí svoji kopii
+/// jménem TimeLapse.exe, stejně jako to dělá aplikace.
+#[test]
+#[ignore = "potřebuje internet a ve Windows spustí staženou aplikaci"]
+fn aktualizuje_skutecnym_vydanim() {
+    let n = zkontroluj("OnZyOn/TimeLapse", "1.0.0").unwrap().unwrap();
+    let (p, stop) = (Prubeh::default(), AtomicBool::new(false));
+    let d = tempfile::tempdir().unwrap();
+    over_stazeni(&d, n.soubor.as_ref().unwrap(), &p, &stop, |s, c| {
+        stahni(s, "1.0.0", c, &p, &stop)
+    })
+    .unwrap();
+    #[cfg(windows)]
+    {
+        let ja = std::env::current_exe().unwrap();
+        if ja.ends_with("TimeLapse.exe") {
+            return priprav(&n, &p, &stop).unwrap().vymen_a_spust().unwrap();
+        }
+        // Spuštěná aplikace drží svoji složku, proto se sama nemaže.
+        let cil = d.keep().join("TimeLapse.exe");
+        fs::copy(&ja, &cil).unwrap();
+        let stav = Command::new(&cil)
+            .args([
+                "--ignored",
+                "--exact",
+                "tests::aktualizuje_skutecnym_vydanim",
+            ])
+            .status()
+            .unwrap();
+        assert!(stav.success());
+        assert_eq!(
+            fs::read(cil.with_file_name("TimeLapse.old.exe")).unwrap(),
+            fs::read(&ja).unwrap()
+        );
+        assert_ne!(fs::read(&cil).unwrap(), fs::read(&ja).unwrap());
+    }
+}

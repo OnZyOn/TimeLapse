@@ -70,10 +70,10 @@ impl Krok {
     ];
     pub fn nazev(self) -> &'static str {
         match self {
-            Self::Import => "Import",
+            Self::Import => jadro::t!("Fotky", "Photos"),
             Self::Hdr => "HDR",
             Self::Upravy => jadro::t!("Úpravy", "Edit"),
-            Self::Deflicker => "Deflicker",
+            Self::Deflicker => jadro::t!("Blikání", "Flicker"),
             Self::Export => "Export",
         }
     }
@@ -376,6 +376,7 @@ impl Aplikace {
             o.tah = Some((o.p.clone(), o.bok.zbytek.clone()));
         }
         f(&mut o.p, &mut o.bok.zbytek);
+        self.panel.export.zrus_cekani();
         o.revize += 1;
         o.zmeneno = Some(cas);
         self.asist.ukaz_navrh = false;
@@ -409,6 +410,7 @@ impl Aplikace {
             std::mem::replace(&mut o.p, p),
             std::mem::replace(&mut o.bok.zbytek, zbytek),
         ));
+        self.panel.export.zrus_cekani();
         o.revize += 1;
         o.zmeneno = Some(cas);
         self.panel.usek_od = None;
@@ -513,6 +515,7 @@ impl Aplikace {
         };
         self.nahled.zapomen();
         self.osa.zapomen(self.rs.as_ref());
+        self.otisk_behu = None;
         self.panel = Default::default();
         let mut bok = bok;
         bok.dopln_vynechane(&p);
@@ -570,6 +573,7 @@ impl Aplikace {
         self.stroj.zavri();
         self.ukonci_mereni_pohybu();
         self.plan_dronu = PlanDronu::default();
+        self.panel.export.zrus_cekani();
         self.otevreny = None;
         self.odeslano = None;
         self.asist.navrh = None;
@@ -579,6 +583,7 @@ impl Aplikace {
 
     /// Provede akci, která opouští projekt. Neuložený projekt se nejdřív nabídne k uložení.
     pub fn prejdi(&mut self, d: Dalsi) {
+        self.panel.export.zrus_cekani();
         if self.uloha(Uloha::Export).is_some() {
             self.dialog = Some(Dialog::Prerusit(d));
         } else if self.neulozeny() {
@@ -890,14 +895,19 @@ impl Aplikace {
     pub fn uloha(&self, u: Uloha) -> Option<Prubeh> {
         self.stroj.prubeh().into_iter().find(|p| p.uloha == u)
     }
-    pub fn deflickeruj(&mut self) {
-        if self.uloha(Uloha::Deflicker).is_some() {
-            return;
+    pub fn deflickeruj(&mut self) -> bool {
+        if self.otevreny.is_none()
+            || self.otisk_behu.is_some()
+            || self.uloha(Uloha::Deflicker).is_some()
+        {
+            return false;
         }
         self.asist.ukaz_navrh = false;
         self.synchronizuj();
         self.otisk_behu = self.projekt().map(|p| (Self::otisk(p), Bok::vynechane(p)));
+        self.panel.export.zrus_cekani();
         self.stroj.deflickeruj();
+        true
     }
     pub(crate) fn plan_dronu(&self) -> Option<&jadro::Plan> {
         self.plan_dronu.plan.as_ref()
@@ -1041,6 +1051,8 @@ impl Aplikace {
     }
 
     fn udalosti(&mut self) {
+        let mut skoncilo_blikani =
+            self.otisk_behu.is_some() && self.uloha(Uloha::Deflicker).is_none();
         let skoncilo_mereni = self.meri_pohyb.is_some() && self.uloha(Uloha::Stabilizace).is_none();
         for u in self.stroj.udalosti() {
             match u {
@@ -1065,6 +1077,7 @@ impl Aplikace {
                     rms,
                     pruchody,
                 } => {
+                    let export = self.panel.export.vezmi_blikani();
                     let otisk = self.otisk_behu.take();
                     let krivky = self.stroj.krivky();
                     if self.n() != korekce.len() {
@@ -1082,13 +1095,19 @@ impl Aplikace {
                         o.bok.rms_po = Some(rms);
                         o.bok.pruchody = pruchody;
                     }
-                    self.hlaska(if bez_zmeny {
+                    if export.is_some() {
+                        let plati = self.deflicker_plati();
+                        self.panel.export.po_blikani(export, plati);
+                    }
+                    self.hlaska(if rms >= 0.01 {
+                        jadro::t!("Blikání se zmenšilo.", "Flicker was reduced.")
+                    } else if bez_zmeny {
                         jadro::t!(
                             "Sekvence nebliká, korekce není potřeba.",
                             "The sequence has no flicker and needs no correction."
                         )
                     } else {
-                        jadro::t!("Blikání je odstraněné.", "Flicker removed.")
+                        jadro::t!("Blikání odstraněno", "Flicker removed")
                     });
                 }
                 Udalost::Exportovano(c, nahrady) => {
@@ -1100,6 +1119,7 @@ impl Aplikace {
                 }
                 Udalost::Upozorneni(s) => self.chyba(s),
                 Udalost::Zruseno(u) => {
+                    skoncilo_blikani |= u == Uloha::Deflicker;
                     if u == Uloha::Stabilizace {
                         self.ukonci_mereni_pohybu();
                     }
@@ -1126,12 +1146,19 @@ impl Aplikace {
                     });
                 }
                 Udalost::Chyba { uloha, text } => {
+                    skoncilo_blikani |= uloha == Uloha::Deflicker;
                     if uloha == Uloha::Stabilizace {
                         self.ukonci_mereni_pohybu();
                     }
                     self.importuje &= uloha != Uloha::Import;
                     self.chyba(text);
                 }
+            }
+        }
+        if skoncilo_blikani {
+            self.otisk_behu = None;
+            if self.panel.export.ceka_na_blikani() {
+                self.panel.export.zrus_cekani();
             }
         }
         // Při změně skupin stroj může zahodit úlohu i její událost.
@@ -1473,8 +1500,8 @@ impl Aplikace {
         };
         let Some(zmeny) = Self::zmeny_klicu(p, zaklad, &aktualni) else {
             self.hlaska(jadro::t!(
-                "Od výběru klíče se nic nezměnilo.",
-                "Nothing changed since you selected this keyframe."
+                "Od výběru vzorové fotky se nic nezměnilo.",
+                "Nothing changed since you selected this reference photo."
             ));
             return;
         };
@@ -1486,9 +1513,15 @@ impl Aplikace {
         }
         self.pohled.zaklad_uprav = self.projekt().map(|p| (i, p.upravy(i)));
         self.hlaska(match n {
-            1 => jadro::t!("Změněn 1 klíč.", "Changed 1 keyframe.").to_owned(),
-            2..=4 => jadro::tf!("Změněny {n} klíče.", "Changed {n} keyframes."),
-            _ => jadro::tf!("Změněno {n} klíčů.", "Changed {n} keyframes."),
+            1 => jadro::t!("Změněna 1 vzorová fotka.", "Changed 1 reference photo.").to_owned(),
+            2..=4 => jadro::tf!(
+                "Změněny {n} vzorové fotky.",
+                "Changed {n} reference photos."
+            ),
+            _ => jadro::tf!(
+                "Změněno {n} vzorových fotek.",
+                "Changed {n} reference photos."
+            ),
         });
     }
 
@@ -1753,19 +1786,32 @@ impl Aplikace {
         // Kroky uprostřed okna.
         let mut kroky = Rect::NOTHING;
         if self.otevreny.is_some() {
-            let sirky: Vec<f32> = Krok::VSE
+            let hdr = self.pohled.krok == Krok::Hdr || self.ma_serie();
+            let viditelne: Vec<_> = Krok::VSE
+                .into_iter()
+                .filter(|k| hdr || *k != Krok::Hdr)
+                .collect();
+            let sirky: Vec<f32> = viditelne
                 .iter()
-                .map(|k| (sirka(ui, k.nazev(), tucne(13.)) + 42.).ceil())
+                .map(|k| {
+                    (sirka(ui, k.nazev(), tucne(13.))
+                        + if matches!(k, Krok::Deflicker | Krok::Export) {
+                            42.
+                        } else {
+                            22.
+                        })
+                    .ceil()
+                })
                 .collect();
             const MEZERA: f32 = 20.;
-            let celkem = sirky.iter().sum::<f32>() + 4. * MEZERA;
+            let celkem = sirky.iter().sum::<f32>() + (sirky.len() - 1) as f32 * MEZERA;
             let mut x = (r.center().x - celkem / 2.).round();
             kroky = Rect::from_min_size(pos2(x, r.top()), vec2(celkem, r.height()));
-            for (i, k) in Krok::VSE.into_iter().enumerate() {
+            for (i, k) in viditelne.into_iter().enumerate() {
                 let c = Rect::from_min_size(pos2(x, y - 15.), vec2(sirky[i], 30.));
-                self.krok(ui, k, i, c);
+                self.krok(ui, k, c);
                 x += sirky[i];
-                if i < 4 {
+                if i + 1 < sirky.len() {
                     ikony::kresli(
                         ui.painter(),
                         pos2(x + MEZERA / 2. - 2., y),
@@ -1881,20 +1927,23 @@ impl Aplikace {
             }
         }
     }
+    pub(crate) fn ma_serie(&self) -> bool {
+        self.projekt()
+            .is_some_and(|p| p.snimky.iter().any(|s| s.fotky.len() > 1))
+    }
+
     pub fn krok_hotovy(&self, k: Krok) -> bool {
         let Some(o) = &self.otevreny else {
             return false;
         };
         match k {
-            Krok::Import => true,
-            Krok::Hdr => o.p.snimky.iter().any(Snimek::je_hdr),
-            Krok::Upravy => !o.p.klice.is_empty(),
+            Krok::Import | Krok::Hdr | Krok::Upravy => false,
             Krok::Deflicker => self.deflicker_plati() == Some(true),
             Krok::Export => o.exportovano.is_some(),
         }
     }
-    fn krok(&mut self, ui: &mut Ui, k: Krok, i: usize, c: Rect) {
-        let o = ui.interact(c, ui.scope_id().with(("krok", i)), Sense::click());
+    fn krok(&mut self, ui: &mut Ui, k: Krok, c: Rect) {
+        let o = ui.interact(c, ui.scope_id().with(("krok", k as u8)), Sense::click());
         let ted = self.pohled.krok == k;
         let hotovo = self.krok_hotovy(k);
         let p = ui.painter();
@@ -1911,46 +1960,49 @@ impl Aplikace {
         }
         let s = pos2(c.left() + 16., c.center().y);
         let barva = if ted || o.hovered() { TEXT } else { TEXT2 };
-        if ted {
-            p.circle_filled(s, 9., MODRA);
-        } else if hotovo {
-            p.circle_filled(s, 9., HOTOVO.gamma_multiply(0.2));
-        } else {
-            p.circle_stroke(s, 8.5, Stroke::new(1., PRVEK_VYBRANY));
-        }
+        let zastarale = k == Krok::Deflicker
+            && !hotovo
+            && self.projekt().is_some_and(|p| !p.korekce.is_empty());
         if hotovo {
+            p.circle_filled(
+                s,
+                9.,
+                if ted {
+                    MODRA
+                } else {
+                    HOTOVO.gamma_multiply(0.2)
+                },
+            );
             ikony::kresli(
                 p,
                 s,
                 Ikona::Hotovo,
                 if ted { Color32::WHITE } else { HOTOVO },
             );
-        } else {
-            let b = if ted { Color32::WHITE } else { TEXT2 };
-            text(
-                p,
-                s,
-                Align2::CENTER_CENTER,
-                &(i + 1).to_string(),
-                pismo(11.),
-                b,
-            );
+        } else if zastarale {
+            p.circle_filled(s, 3.5, VAROVANI);
         }
+        let (bod, kotva) = if hotovo || zastarale {
+            (pos2(c.left() + 31., c.center().y), Align2::LEFT_CENTER)
+        } else {
+            (c.center(), Align2::CENTER_CENTER)
+        };
         text(
             p,
-            pos2(c.left() + 31., c.center().y),
-            Align2::LEFT_CENTER,
+            bod,
+            kotva,
             k.nazev(),
             if ted { tucne(13.) } else { zaklad() },
             barva,
         );
         let popis = jadro::tf!(
-            "{}. krok: {}{}",
-            "Step {}: {}{}",
-            i + 1,
+            "Krok {}{}",
+            "Step {}{}",
             k.nazev(),
             if hotovo {
                 jadro::t!(", hotovo", ", done")
+            } else if zastarale {
+                jadro::t!(", úpravy se změnily", ", edits changed")
             } else {
                 ""
             }
@@ -2238,11 +2290,14 @@ fn zprava_o_vyrovnani(
             if let Some(k) = kontrola.filter(|k| k.po < k.pred) {
                 let neklid = neklid_obrazu(k);
                 return jadro::tf!(
-                    "Záběr z dronu je vyrovnaný. {neklid}",
-                    "Drone footage stabilized. {neklid}"
+                    "Roztřesený záběr je vyrovnaný. {neklid}",
+                    "Shaky footage stabilized. {neklid}"
                 );
             }
-            jadro::t!("Záběr z dronu je vyrovnaný.", "Drone footage stabilized.")
+            jadro::t!(
+                "Roztřesený záběr je vyrovnaný.",
+                "Shaky footage stabilized."
+            )
         }
     }
     .into()
