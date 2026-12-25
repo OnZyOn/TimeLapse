@@ -115,6 +115,7 @@ impl Aplikace {
                 .into_iter()
                 .map(|(i, u)| (f(i), u))
                 .collect();
+            p.rozlozeni.clear();
             let d = &mut p.deflicker;
             d.chranene.iter_mut().for_each(|c| *c = c.map(f));
             for v in [&mut d.strihy, &mut d.rucni_skoky] {

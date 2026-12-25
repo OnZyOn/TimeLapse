@@ -67,3 +67,29 @@ fn dal_otevre_nastaveni_exportu_bez_spusteni() {
     assert!(h.state().uloha(stroj::Uloha::Export).is_none());
     assert!(h.state().dialog.is_none());
 }
+
+#[test]
+fn po_zavreni_se_neprepise_zachytna_mezihodnotou() {
+    let _cip = cip();
+    let d = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")).unwrap();
+    let mut h = s_projektem(d.path(), VELKE, 1., 9);
+    h.state_mut().uprav(|p| {
+        let u = |expozice| jadro::Upravy {
+            expozice,
+            ..Default::default()
+        };
+        p.klice = [(0, u(0.)), (8, u(1.))].into();
+    });
+    h.state_mut().nastav_krok(Krok::Upravy);
+    h.state_mut().otevri_porovnani();
+    h.state_mut().jdi(3);
+    assert_eq!(h.state().pohled.snimek, 3);
+    h.state_mut().zavri_porovnani();
+    assert_eq!(h.state().pohled.snimek, 0);
+    let mut u = p(&h).upravy(h.state().pohled.snimek);
+    u.stiny = 20.;
+    h.state_mut().zapis_upravy(u);
+    assert_eq!(p(&h).klice[&0].expozice, 0.);
+    assert_eq!(p(&h).klice[&8].expozice, 1.);
+    assert_eq!(p(&h).klice.len(), 2);
+}

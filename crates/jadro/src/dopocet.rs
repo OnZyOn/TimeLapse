@@ -175,7 +175,23 @@ impl Projekt {
         let n = self.snimky.len();
         let d = &mut self.deflicker;
         posun_mapu(&mut self.klice, p, pocet, n);
-        self.rozlozeni.retain(|_, r| r.do_ < p);
+        // Úsek, ve kterém snímek přibyl nebo ubyl, už neplatí. Pozdější se jen posunou.
+        self.rozlozeni = std::mem::take(&mut self.rozlozeni)
+            .into_iter()
+            .filter_map(|(od, mut r)| {
+                if r.do_ < p {
+                    Some((od, r))
+                } else if pocet > 0 && od >= p {
+                    r.do_ += pocet;
+                    Some((od + pocet, r))
+                } else if pocet == 0 && od > p {
+                    r.do_ -= 1;
+                    Some((od - 1, r))
+                } else {
+                    None
+                }
+            })
+            .collect();
         posun_mapu(&mut d.dlouhodoba, p, pocet, n);
         let posun = |i: &mut usize| {
             if *i >= p {
@@ -291,6 +307,28 @@ mod testy {
             })
             .collect();
         Projekt::novy("", seskup(fotky, 1).0)
+    }
+    #[test]
+    fn rozlozeni_se_posune_s_pozdejsimi_useky() {
+        let mut p = rada(12);
+        p.klice = [0, 3, 7, 11].map(|i| (i, Upravy::default())).into();
+        for (i, b) in [(0, 0.1), (3, 0.2), (7, 0.3)] {
+            p.nastav_rozlozeni(i, [b, 0.5, 0.9]);
+        }
+        let puvodni = p.rozlozeni.clone();
+        // Snímek přibude mezi 3 a 7: tento úsek se změnil, ostatní platí dál.
+        assert!(p.vloz_dopoctene(4, 1));
+        let stav: Vec<_> = p
+            .rozlozeni
+            .iter()
+            .map(|(&i, r)| (i, r.do_, r.body[0]))
+            .collect();
+        assert_eq!(stav, [(0, 3, 0.1), (8, 12, 0.3)]);
+        assert!(p.odeber_dopoctene(5));
+        assert_eq!(p.rozlozeni[&0], puvodni[&0]);
+        assert_eq!(p.rozlozeni[&7], puvodni[&7]);
+        p.uklid_rozlozeni();
+        assert_eq!(p.rozlozeni.len(), 2);
     }
     #[test]
     fn sousede_a_cas() {

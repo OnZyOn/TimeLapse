@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-TimeLapse je aplikace pro macOS a Windows pro tvorbu časosběrů ze složky fotografií. Vyrovnává krátké výkyvy jasu a skoky expozice, umožňuje upravovat fotografie pomocí vzorových fotek a slučovat série různých expozic do HDR. Úpravy se ukládají do projektu `.timelapse`. Originální fotografie zůstávají beze změny.
+TimeLapse je aplikace pro macOS a Windows pro tvorbu časosběrů ze složky fotografií. Vyrovnává krátké výkyvy jasu a skoky expozice, umožňuje upravovat fotografie pomocí záchytných fotek a slučovat série různých expozic do HDR. Úpravy se ukládají do projektu `.timelapse`. Originální fotografie zůstávají beze změny.
 
 ![Odstranění blikání v aplikaci TimeLapse: původní a vyhlazená křivka jasu](docs/obrazky/deflicker.png)
 
@@ -14,43 +14,51 @@ Potřebujete Mac s čipem Apple Silicon a macOS 26 nebo novějším. Z vydání 
 
 Pokud macOS při prvním spuštění zastaví aplikaci bez notarizace, otevřete **Nastavení systému → Soukromí a zabezpečení → Přesto otevřít** a potvrďte otevření. Tlačítko se objeví po prvním pokusu o spuštění. Aplikaci stahujte z vydání projektu, kterému důvěřujete.
 
-Pro 64bitové Windows najdete mezi soubory vydání TimeLapse 1.3.1 na GitHubu instalátor `TimeLapse-1.3.1-Windows-instalace.exe` a ZIP `TimeLapse-1.3.1-Windows.zip`. Sestavení není podepsané, takže SmartScreen může zobrazit varování. ProRes ve Windows není dostupný. Windows používají jiný dekodér RAW než macOS, takže se tóny mohou mírně lišit. Verze 1.2.0 a 1.2.1 se ve Windows samy aktualizovat neumějí. Verzi 1.3.1 nainstalujte instalátorem.
+Pro 64bitové Windows najdete mezi soubory vydání TimeLapse 1.4.0 na GitHubu instalátor `TimeLapse-1.4.0-Windows-instalace.exe` a ZIP `TimeLapse-1.4.0-Windows.zip`. Sestavení není podepsané, takže SmartScreen může zobrazit varování. ProRes ve Windows není dostupný. Windows používají jiný dekodér RAW než macOS, takže se tóny mohou mírně lišit. Od verze 1.3.0 se aplikace ve Windows aktualizuje sama. Z verzí 1.2.x přejděte na 1.4.0 pomocí instalátoru.
 
 Od verze 1.1.0 je aplikace v češtině a angličtině. V **Nastavení → Jazyk** ponechte **Podle macOS** (ve Windows **Podle Windows**) nebo vyberte **Čeština** či **English**.
 
 ## První časosběr
 
-1. V kroku **Fotky** otevřete složku s fotografiemi. Zkontrolujte pořadí snímků a případné chyby při načítání.
-2. Uložte projekt. Uchovejte také složku s originály, na kterou projekt odkazuje.
-3. Pokud jste fotografovali v sériích různých expozic, zkontrolujte jejich seskupení v kroku **HDR**. Krok **HDR** se v liště zobrazí pro seskupené série expozic. V kroku **Fotky** ho můžete otevřít tlačítkem **Složit série…**.
-4. V kroku **Úpravy** nastavte vzhled a podle potřeby přidejte vzorové fotky. TimeLapse hodnoty mezi vzorovými fotkami plynule dopočítá.
-5. V kroku **Blikání** klikněte na **Odstranit blikání**. V části **Upřesnit** zkontrolujte skoky expozice a porovnejte původní, cílovou a opravenou křivku. Výsledek přehrajte.
-6. V kroku **Export** vyberte rozlišení, snímkovou frekvenci a formát. Pro první kontrolu můžete použít Full HD a H.264. Podle možností Macu jsou k dispozici také HEVC, ProRes a sekvence JPG nebo TIFF. Pokud je odstranění blikání zapnuté u sekvence s více než jedním snímkem a výsledek chybí nebo je zastaralý, tlačítko **Odstranit blikání a exportovat** nejprve odstraní blikání a pak spustí export.
+1. Ve **Fotkách** otevřete složku s fotografiemi a zkontrolujte pořadí a chyby načítání. Uložte projekt a ponechte složku s originály.
+2. **HDR** se v liště zobrazí jen u seskupených sérií expozic. Seskupení zkontrolujte nebo použijte **Složit série…** ve **Fotkách**.
+3. V kroku **Ořez** nastavte výřez, poměr stran a natočení pro celé video.
+4. V kroku **Záchytné** nastavte počet záchytných fotek. Aplikace je rozmístí po sekvenci a jejich značky můžete posunout na časové ose.
+5. V kroku **Úpravy** upravte vzhled záchytných fotek ručně nebo Asistentem.
+6. V **Rozpočítání** použijte **Skript** pro rovnoměrný průběh změn nebo **AI** pro přizpůsobení rychlosti přechodů vývoji světla. Úpravy jediné záchytné fotky platí pro celou sekvenci.
+7. V kroku **Blikání** klikněte na **Odstranit blikání** a výsledek přehrajte.
+8. V kroku **Vyrovnání** zvolte profil podle pohybu kamery, pokud záběr potřebuje stabilizaci.
+9. V **Exportu** vyberte rozlišení, snímkovou frekvenci a formát. Pro první kontrolu můžete použít Full HD a H.264.
 
 Od verze 1.1.0 můžete v místní nabídce snímku vybrat **Začátek zde** nebo **Konec zde**. V tabulce snímků klikněte na první snímek rozsahu, s klávesou Shift klikněte na poslední a v místní nabídce zvolte **Vynechat vybrané**.
 
-Máte-li alespoň dvě vzorové fotky, v kroku **Úpravy** na ně přenesete aktuální úpravy tlačítkem **Na všechny vzorové**. V nabídce **Vzhledy** pomocí **Uložit aktuální…** uložíte nastavení vzhledu pro pozdější použití.
-
-Od verze 1.2.0 můžete upravovat sekvenci pomocí vzorových fotek podobně jako v LRTimelapse. V pásu nebo tabulce snímků vyberte jednu nebo více fotek kliknutím s klávesou Command. Rozsah vyberte kliknutím s klávesou Shift. Pravým tlačítkem otevřete nabídku, zvolte **Označit jako vzorové** a vzorové fotky upravte ručně nebo pomocí AI. Mezi vzorovými fotkami se úpravy plynule mění automaticky.
+Máte-li alespoň dvě záchytné fotky, v kroku **Úpravy** na ně přenesete aktuální úpravy tlačítkem **Na všechny záchytné**. V nabídce **Vzhledy** pomocí **Uložit aktuální…** uložíte nastavení vzhledu pro pozdější použití.
 
 Editor má křivky RGB a barevné kruhy pro stíny, střední tóny, světla a celý obraz. Nabízí také texturu, poloměr a maskování doostření, potlačení barevného šumu, filmové zrno a tvar vinětace. Pro automatické úpravy světla použijte **Automaticky** v části **Světlo**.
 
-Na jednu vzorovou fotku můžete použít až šest přechodových nebo eliptických masek. Každou masku můžete omezit na rozsah jasu. Masky se mezi vzorovými fotkami posouvají. Odstranění skvrn na snímači platí pro celou sekvenci.
-
-V kroku **Úpravy** otevřete část **Stabilizace** pod kartou **Vzorové fotky** a klikněte na **Vyrovnat roztřesený záběr**. Aplikace sama pozná, jestli kamera stála, nebo jela, a režim můžete přepnout. TimeLapse změří, jak se kamera mezi fotkami pohnula, a v celé sekvenci opraví natočení, posuny, měřítko, perspektivu i zkreslení objektivu. Aplikace výsledek zkontroluje, chybná měření sama opraví a ukáže, o kolik neklid obrazu klesl. Pokud je záběr už klidný a vyrovnání by ho zhoršilo, nechá ho vypnuté. Volba **Dokreslit okraje** zachová celý obraz bez přiblížení. Chybějící okraje aplikace doplní, kde to jde, ze sousedních snímků. Zbytek dokreslí vlastní malá síť, která se učí ze záběru na tomto počítači. Při dokreslování se nic nestahuje ani neodesílá. Stejně vyrovnáte i stativ, se kterým pohnul vítr, nebo jízdu po kolejnici: rovnoměrný pohyb zůstane, zmizí jen chvění. Předměty hodně blízko letícího dronu se mohou proti pozadí dál posouvat, protože jsou vidět z jiného místa.
+Na jednu záchytnou fotku můžete použít až šest přechodových nebo eliptických masek. Každou masku můžete omezit na rozsah jasu. Masky se mezi záchytnými fotkami posouvají. Odstranění skvrn na snímači platí pro celou sekvenci.
 
 V kroku **Export** nabízí volba **Pro co to bude** možnosti **Vlastní**, **YouTube**, **YouTube Shorts**, **Instagram Reels**, **Instagram příspěvek 4:5** a **Instagram čtverec**. V nabídce **Otočení** vyberte **Bez otočení**, **Doprava o 90°**, **180°** nebo **Doleva o 90°**. U Shorts a předvoleb pro Instagram použijte posuvník **Poloha výřezu**. Náhled zvýrazní oblast, která zůstane, a ztmaví okraje, které se oříznou.
 
 V kroku **Export** zapněte **Jen úsek**, pokud chcete vyexportovat pouze ukázku v délce až pěti sekund od aktuálního snímku. Při dlouhém zpracování aplikace udržuje Mac vzhůru.
 
+## FullAuto
+
+Při importu zaškrtněte **FullAuto** a vyberte Claude, ChatGPT nebo **Místní AI**. Panel ukazuje průběh jednotlivých kroků. Běh můžete zastavit a později obnovit. Hotové úpravy zůstanou.
+
+V závěrečném **Porovnání před a po** přetáhněte dělicí čáru a přehrajte sekvenci. Tlačítko **Dál: export** otevře nastavení exportu. Export spustíte sami.
+
 ## Odstranění blikání
 
-Odstranění blikání měří změny jasu mezi snímky. Nejprve samostatně vyrovná skoky expozice a potom vyhladí zbylé výkyvy na upraveném obraze. Dlouhodobý průběh světla, například při západu slunce, má zůstat patrný.
+V kroku **Blikání** se měří jas upravených fotek. Aplikace vyrovnává skoky expozice a vyhlazuje krátkodobé výkyvy. Vyšší **Citlivost** vyhladí i pomalejší změny světla. Cílovou křivku můžete upravit tažením bodů myší. Dvojklik bod smaže.
 
-- **Měřené oblasti.** Zvolte část scény s čitelnou kresbou, kde se málo pohybují lidé, auta nebo mraky. Vyhněte se přepalům a téměř černým místům.
-- **Hladkost.** Začněte na 30 snímcích. Vyšší hodnota tlumí pomalejší kolísání, takže může potlačit i skutečnou změnu světla.
-- **Skoky expozice.** Údaje EXIF pomáhají najít kandidáty a obraz určí skutečnou velikost skoku. Bez EXIF označte viditelný skok ručně.
-- **Úseky a střihy.** Označte záměrnou změnu světla a místa, kde se měření nemá přenášet mezi záběry. Sledujte upozornění na přepaly i nejisté snímky.
+Jako **Zdroj jasu** použijte **Celá fotka**, **Vybraná oblast** nebo **Nebe**. Oblast vyznačíte tažením v náhledu. Obloha se hledá bez neuronové sítě. U záběrů lesa bez viditelné oblohy nebo při pohledu shora se jas oblohy neměří. Pokud ji aplikace nenajde, měří celou fotku.
+
+V části **Upřesnit** můžete označit střih, záměrnou změnu světla nebo skok expozice, který aplikace sama nenašla.
+
+## Vyrovnání
+
+V kroku **Vyrovnání** vyberte **Stativ**, **Kolejnice**, **Stativ ve větru** nebo **Dron**. **Stativ ve větru** používá stejný výpočet jako **Stativ**. Profil **Kolejnice** zachovává plynulý pohyb kamery. U dronu můžete zapnout **Dokreslit okraje pomocí AI** nebo **Narovnat obraz**.
 
 ## Chybějící a poškozené snímky
 
@@ -64,11 +72,13 @@ Pokud fotoaparát střídal expozice, TimeLapse navrhne skupiny po dvou až dev�
 
 ## Asistent
 
+V kroku **Úpravy** Asistent navrhuje změny jen pro záchytné fotky, se kterými pracujete. V ručním postupu si návrh prohlédnete před potvrzením.
+
 Asistent je volitelný. Vyberte Claude, ChatGPT nebo lokální AI. Při přihlášení ke Claude nebo ChatGPT otevře nástroj Claude Code nebo Codex oficiální přihlašovací stránku příslušné služby. Tam můžete zvolit Google. Oficiální nástroj musí být na Macu nainstalovaný a služba vyžaduje účet s příslušným předplatným. TimeLapse vaše heslo nikdy neuvidí.
 
 Lokální AI běží přes Ollamu na tomto Macu bez účtu. Fotky zůstávají na Macu. Doporučený model je `gemma4:e4b` a má asi 9,5 GB. Mění jen základní posuvníky. Masky ani barevné tónování neupravuje.
 
-U Claude a ChatGPT dostane vybraná služba vaše zadání, údaje o sekvenci a křivku jasu. Pokud souhlasíte, dostane také několik zmenšených náhledů bez metadat. Originály zůstávají na Macu. Návrh úprav si prohlédnete před potvrzením a export spouštíte ručně.
+U Claude a ChatGPT dostane vybraná služba vaše zadání, údaje o sekvenci a křivku jasu. V ručním postupu může s vaším souhlasem dostat zmenšené náhledy bez metadat. Při zapnutí FullAuto dialog upozorní na odeslání zmenšených náhledů záchytných fotek. Originály zůstávají na počítači.
 
 ## Aktualizace a omezení
 
@@ -78,7 +88,7 @@ Podpora RAW závisí na fotoaparátu a dekodéru macOS. Dostupná rozlišení a 
 
 Na macOS v HEVC nebo ProRes můžete exportovat až do 8K. H.264 má limit 7680 × 4320. Pro 16K použijte ProRes. Zvětšení nepřidá detaily. Pro 16K se doporučuje 16 GB paměti. Snímek v 16K ProRes zabere podle poměru stran asi 60 až 75 MB.
 
-Projekty s novými funkcemi nelze otevřít ve verzi 1.1. Projekty využívající jen funkce verze 1.1 v ní stále otevřete.
+Projekty uložené s novými funkcemi verze 1.4.0 starší verze neotevřou.
 
 ## Klávesové zkratky
 
@@ -92,8 +102,8 @@ Projekty s novými funkcemi nelze otevřít ve verzi 1.1. Projekty využívajíc
 | ⇧⌘Z | Vpřed |
 | Mezerník | Přehrát nebo pozastavit |
 | ← / → | Předchozí nebo další snímek |
-| K | Udělat z této fotky vzorovou nebo ji zrušit jako vzorovou |
-| ⌘1 až ⌘5 | Přejít na krok |
+| K | Přidat aktuální fotku mezi záchytné nebo ji odebrat |
+| ⌘1 až ⌘9 | Přejít na viditelný krok v pořadí zleva |
 | ⌘E | Export |
 | B | Přepnout zobrazení před úpravami a po nich |
 | ? | Přehled všech zkratek |

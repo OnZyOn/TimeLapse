@@ -347,6 +347,15 @@ pub fn obrazovky() {
         };
         h.state_mut().pohled.oblast = Some(0);
         cekej(&mut h);
+        // Obrázek má ukázat i změřenou křivku.
+        for _ in 0..400 {
+            let k = &h.state().krivky;
+            if k.cil.len() == 60 && k.puvodni.iter().chain(&k.cil).all(|x| x.is_finite()) {
+                break;
+            }
+            h.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
         uloz(&mut h, &format!("deflicker-{s}"));
         klepni(&mut h, t!("Upřesnit", "Advanced"));
         cekej(&mut h);

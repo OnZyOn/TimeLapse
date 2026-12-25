@@ -319,6 +319,8 @@ impl Aplikace {
         self.krivky = self.stroj.krivky();
         let k = &self.krivky;
         if self.uloha(Uloha::Nahledy).is_some()
+            // Export spuštěný ručně má přednost, další krok na něj počká.
+            || self.uloha(Uloha::Export).is_some()
             || self.uloha(Uloha::Deflicker).is_some()
             || self.uloha(Uloha::Stabilizace).is_some()
             || self.asist.bezi()

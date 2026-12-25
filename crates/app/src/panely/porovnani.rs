@@ -43,6 +43,10 @@ impl Aplikace {
         if self.pohled.porovnani.take().is_some() {
             self.pohled.hraje = None;
             self.nahled.uvolni_porovnani(self.rs.as_ref());
+            if self.pohled.krok == Krok::Upravy && self.n() > 0 {
+                // Úpravy smějí měnit jen záchytné fotky, porovnání ukazuje i ostatní.
+                self.jdi(self.pohled.snimek);
+            }
             self.ctx.request_repaint();
         }
     }
