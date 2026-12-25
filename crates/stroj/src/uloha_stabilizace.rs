@@ -11,13 +11,13 @@ impl Prace {
         let body = najdi_rysy(
             p,
             |i| {
-                let o = v.pracovni_pro_mereni(self, i).ok()?;
+                let o = v.pracovni_pro_mereni(self, i)?;
                 if o.sirka.max(o.vyska) > 1100 {
                     let mensi = zmensi(&o);
                     drop(o);
-                    Some(rysy(&mensi))
+                    Ok(rysy(&mensi))
                 } else {
-                    Some(rysy(&o))
+                    Ok(rysy(&o))
                 }
             },
             over,
@@ -46,26 +46,39 @@ impl Prace {
 
 fn najdi_rysy(
     p: &Projekt,
-    mer: impl Fn(usize) -> Option<Rysy> + Sync,
+    mer: impl Fn(usize) -> Vysledek<Rysy> + Sync,
     over: impl Fn() -> Vysledek<()> + Sync,
     postup: impl Fn(usize, usize) + Sync,
 ) -> Vysledek<Vec<Option<Rysy>>> {
     let n = p.snimky.len();
     let hotovo = AtomicUsize::new(0);
     postup(0, n);
-    uloha_deflicker::MERENI.install(|| {
+    let chyba_cteni = std::sync::OnceLock::new();
+    let body: Vec<_> = uloha_deflicker::MERENI.install(|| {
         p.snimky
             .par_iter()
             .enumerate()
             .map(|(i, s)| {
                 over()?;
-                let body = if s.vynechan { None } else { mer(i) };
+                let body = if s.vynechan {
+                    None
+                } else {
+                    mer(i).map_err(|e| chyba_cteni.set(e)).ok()
+                };
                 over()?;
                 postup(hotovo.fetch_add(1, Relaxed) + 1, n);
                 Ok(body)
             })
-            .collect()
-    })
+            .collect::<Vysledek<_>>()
+    })?;
+    // Bez dvou přečtených snímků není co měřit. Skutečný důvod je chyba čtení,
+    // ne málo detailů.
+    if body.iter().flatten().count() < 2
+        && let Some(e) = chyba_cteni.into_inner()
+    {
+        return Err(e);
+    }
+    Ok(body)
 }
 
 fn zmensi(o: &Obraz) -> Obraz {
@@ -101,7 +114,7 @@ fn dron_vynechane_a_necitelne_snimky() {
                     cesta: "dron.jpg".into(),
                     meta: Default::default(),
                 };
-                3
+                4
             ],
             1,
         )
@@ -112,16 +125,37 @@ fn dron_vynechane_a_necitelne_snimky() {
     let body = najdi_rysy(
         &p,
         |i| match i {
-            0 => Some(rysy(&o)),
+            0 | 3 => Ok(rysy(&o)),
             1 => panic!("Vynechaný snímek se nesmí číst"),
-            _ => None,
+            _ => Err("nečitelný".into()),
         },
         || Ok(()),
         |_, _| {},
     )
     .unwrap();
-    assert!(body[0].is_some());
-    assert!(body[1..].iter().all(Option::is_none));
+    assert!(body[0].is_some() && body[3].is_some());
+    assert!(body[1..3].iter().all(Option::is_none));
+}
+
+#[test]
+fn necitelne_snimky_hlasi_chybu_cteni() {
+    let fotka = Fotka {
+        cesta: "dron.jpg".into(),
+        meta: Default::default(),
+    };
+    let p = Projekt::novy("Test", jadro::seskup(vec![fotka; 3], 1).0);
+    let o = Obraz::z_funkce(128, 128, |_, _| [0.5; 3]);
+    let chyba = najdi_rysy(
+        &p,
+        |i| match i {
+            0 => Ok(rysy(&o)),
+            _ => Err("Soubor chybí".into()),
+        },
+        || Ok(()),
+        |_, _| {},
+    )
+    .unwrap_err();
+    assert_eq!(chyba.to_string(), "Soubor chybí");
 }
 
 #[test]

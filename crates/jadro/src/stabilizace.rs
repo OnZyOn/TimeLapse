@@ -1458,6 +1458,49 @@ mod testy {
     }
 
     #[test]
+    fn krajni_vstupy_nedaji_nekonecna_cisla() {
+        fn konecny(p: &Plan) -> bool {
+            [p.priblizeni, p.sila, p.priblizeni_bez_dokresleni]
+                .iter()
+                .all(|x| x.is_finite())
+                && p.zobrazeni
+                    .iter()
+                    .all(|z| z.matice.iter().flatten().all(|x| x.is_finite()))
+                && p.okraje.iter().flatten().all(|x| x.is_finite())
+                && p.bez_okraju.as_deref().is_none_or(konecny)
+        }
+        let otocky: Vec<_> = (0..3)
+            .map(|i| Poza::ze_slozek([f64::from(i), 0., 1.6 * f64::from(i), 0.]))
+            .collect();
+        let mut odhady = vec![Poza::default(); 3];
+        odhady.iter_mut().for_each(|p| p.odhad = true);
+        for pozy in [vec![], vec![Poza::default()], otocky, odhady] {
+            let n = pozy.len();
+            for r in [[4000, 3000], [100, 20000], [4, 4], [0, 0]] {
+                for (sila, max, zkresleni) in [
+                    (0., 1., -100.),
+                    (100., 2., 100.),
+                    (f32::NAN, f32::INFINITY, f32::NAN),
+                ] {
+                    for profil in [ProfilZaberu::Dron, ProfilZaberu::Stativ] {
+                        let mut s = stab(pozy.clone(), 2.);
+                        s.nastav_profil(profil);
+                        (s.sila, s.max_priblizeni, s.zkresleni) = (sila, max, zkresleni);
+                        let mut p = projekt(s, &vec![r; n]);
+                        if let Some(plan) = p.plan_stabilizace() {
+                            assert!(konecny(&plan), "{n} {r:?} {sila} {max} {zkresleni}");
+                            let _ = p.kontrola_stabilizace(&plan);
+                        }
+                        p.nastav_stabilizaci();
+                    }
+                }
+            }
+        }
+        let mut s = stab(vec![Poza::default(); 3], 0.);
+        s.mereni.as_mut().unwrap().pozy[1].x = f64::NAN;
+        assert!(projekt(s, &[[4000, 3000]; 3]).plan_stabilizace().is_none());
+    }
+    #[test]
     fn prevody_tam_a_zpet() {
         let z = Zobrazeni {
             matice: Poza::ze_slozek([0.1, -0.05, 0.2, 0.1]).matice(0.6),
