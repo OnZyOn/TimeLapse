@@ -1,5 +1,7 @@
 use super::*;
 pub(super) mod neutralni;
+#[cfg(test)]
+mod testy_krajni;
 use crate::dokresleni::{chybi, pripravi_zdroj};
 use obraz::Vystup;
 use rayon::prelude::*;
@@ -338,16 +340,78 @@ fn misto(c: &Path, n: usize, w: u32, h: u32, nastaveni: &NastaveniExportu) -> Vy
             odhad
         };
         if volno < odhad {
+            // Malý export by v gigabajtech vypadal jako „0.0 GB“.
+            let (cislo, jednotka) = if odhad < 1e9 {
+                ((odhad / 1e6).ceil(), "MB")
+            } else {
+                ((odhad / 1e8).ceil() / 10., "GB")
+            };
             return Err(jadro::tf!(
-                "Na disku není dost místa. Odhad je {:.1} GB.",
-                "Not enough disk space. Estimated requirement: {:.1} GB.",
-                odhad / 1e9
+                "Na disku není dost místa. Odhad je {cislo}\u{a0}{jednotka}.",
+                "Not enough disk space. Estimated requirement: {cislo}\u{a0}{jednotka}."
             )
             .into());
         }
     }
     Ok(())
 }
+fn nedostupna(slozka: &Path) -> Chyba {
+    jadro::tf!(
+        "Cílová složka není dostupná: {}",
+        "Destination folder unavailable: {}",
+        slozka.display()
+    )
+    .into()
+}
+
+/// Kodér ani ImageIO neřeknou, proč zápis selhal. Časté příčiny poznáme na cíli,
+/// dokud rozpracované soubory ještě existují.
+fn chyba_zapisu(tmp: &Path, slozka: &Path, snimek: u64, e: Chyba) -> Chyba {
+    if matches!(e, Chyba::Zruseno) {
+        return e;
+    }
+    // Pracovní složka zmizí spolu s cílem, i když se cíl teprve maže.
+    if !tmp.is_dir() {
+        return nedostupna(slozka);
+    }
+    if fat32(slozka)
+        && fs::read_dir(tmp).is_ok_and(|d| {
+            d.flatten()
+                .any(|f| f.metadata().is_ok_and(|m| m.len() > 4_000_000_000))
+        })
+    {
+        return jadro::t!(
+            "Disk ve formátu FAT32 neunese soubor nad 4 GB. Exportujte na jiný disk nebo zmenšete rozlišení.",
+            "A FAT32 drive can’t hold a file over 4 GB. Export to another drive or lower the resolution."
+        )
+        .into();
+    }
+    // Zbývá-li méně než jeden nekomprimovaný snímek, došlo místo.
+    if crate::mezipamet::volne_misto(slozka).is_some_and(|v| v < snimek + 4_000_000) {
+        return jadro::t!(
+            "Na cílovém disku došlo místo.",
+            "The destination drive ran out of space."
+        )
+        .into();
+    }
+    e
+}
+
+#[cfg(target_os = "macos")]
+fn fat32(c: &Path) -> bool {
+    let Ok(c) = cesta(c) else { return false };
+    let mut u = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // Cesta je ukončená nulou, strukturu čteme jen po úspěšném volání.
+    unsafe {
+        libc::statfs(c.as_ptr(), u.as_mut_ptr()) == 0
+            && std::ffi::CStr::from_ptr(u.assume_init_ref().f_fstypename.as_ptr()) == c"msdos"
+    }
+}
+#[cfg(not(target_os = "macos"))]
+fn fat32(_: &Path) -> bool {
+    false
+}
+
 pub(super) fn linear(x: f32) -> f32 {
     if x <= 0.04045 {
         x / 12.92
@@ -901,13 +965,31 @@ impl Prace {
             .into());
         }
         let mut n = nastaveni.unwrap_or_else(|| p.export.clone());
-        if jeden.is_none() && cil.try_exists()? {
-            return Err(jadro::t!("Cíl už existuje.", "The destination already exists.").into());
-        }
         let slozka = cil
             .parent()
             .filter(|x| !x.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
+        if !slozka.is_dir() {
+            return Err(nedostupna(slozka));
+        }
+        if jeden.is_none() {
+            // Obsazené jméno je i odkaz, který nikam nevede.
+            match fs::symlink_metadata(&cil) {
+                Ok(_) => {
+                    return Err(
+                        jadro::t!("Cíl už existuje.", "The destination already exists.").into(),
+                    );
+                }
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                Err(_) => {}
+            }
+        } else if cil.is_dir() {
+            return Err(jadro::t!(
+                "Cíl je složka. Zvolte jiný název.",
+                "The destination is a folder. Choose another name."
+            )
+            .into());
+        }
         let indexy: Vec<_> = if let Some(i) = jeden {
             n.format = match cil
                 .extension()
@@ -944,8 +1026,10 @@ impl Prace {
             return Err(jadro::t!("Žádné snímky k exportu.", "No frames to export.").into());
         };
 
-        let (w, h) =
-            velikost(p, prvni, &n).ok_or(jadro::t!("Neplatné rozměry.", "Invalid dimensions."))?;
+        let (w, h) = velikost(p, prvni, &n).ok_or(jadro::t!(
+            "Výřez je pro export příliš malý.",
+            "The crop is too small to export."
+        ))?;
         let (a, b) = vyrez(p, prvni, &n).unwrap();
         let pevne = n.cil.pevne_rozmery().is_some();
         let zvetseni = !pevne && w.max(h) as f32 > a.max(b).round();
@@ -959,7 +1043,17 @@ impl Prace {
         let tmp = tempfile::Builder::new()
             .prefix(PREDPONA)
             .rand_bytes(16)
-            .tempdir_in(slozka)?;
+            .tempdir_in(slozka)
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem => {
+                    Chyba::from(jadro::tf!(
+                        "Do cílové složky nelze zapisovat: {}",
+                        "Can’t write to the destination folder: {}",
+                        slozka.display()
+                    ))
+                }
+                _ => e.into(),
+            })?;
         let _zaznam = zaznam(&self.s.0.exporty, tmp.path())?;
         let c = tmp.path().join(cil.file_name().ok_or(jadro::t!(
             "Chybí název cíle.",
@@ -995,6 +1089,7 @@ impl Prace {
             3
         };
         let film = Mutex::new(film);
+        let bajtu_snimku = w as u64 * h as u64 * 8;
         let rezerva = pamet_zapisu(n.format, w as u64 * h as u64, zvetseni);
         let (mut fronty, volno) = fronty(rw as u64 * rh as u64 * 8, delka, zapisovacu, rezerva);
         let sousede = if doplnit || dopocet {
@@ -1167,7 +1262,8 @@ impl Prace {
                     return zam(&film)
                         .as_mut()
                         .unwrap()
-                        .pridej_se_stop(data, &self.stop);
+                        .pridej_se_stop(data, &self.stop)
+                        .map_err(|e| chyba_zapisu(tmp.path(), slozka, bajtu_snimku, e));
                 }
                 let ext = if n.format == Format::Jpg {
                     "jpg"
@@ -1180,6 +1276,7 @@ impl Prace {
                     c.join(format!("{:06}.{ext}", j + 1))
                 };
                 uloz(&soubor, n.format, w, h, data, n.kvalita)
+                    .map_err(|e| chyba_zapisu(tmp.path(), slozka, bajtu_snimku, e))
             },
         )?;
         drop(zvetseny);
@@ -1190,7 +1287,9 @@ impl Prace {
             jadro::t!("Dokončení exportu", "Finishing export"),
         );
         let (tmp, bez_optimalizace) = if let Some(f) = film.into_inner().unwrap() {
-            dokonci_video(tmp, |zachovano| f.dokonci_se_stop(&self.stop, zachovano))?
+            let pracovni = tmp.path().to_owned();
+            dokonci_video(tmp, |zachovano| f.dokonci_se_stop(&self.stop, zachovano))
+                .map_err(|e| chyba_zapisu(&pracovni, slozka, bajtu_snimku, e))?
         } else {
             (tmp, false)
         };
@@ -1207,6 +1306,10 @@ impl Prace {
         nahrady.dedup();
         omez_nahrady(&mut nahrady, indexy, zapis);
         self.over()?;
+        // Složka mohla mezitím zmizet. Pak nemá smysl ukazovat na rozpracované soubory.
+        if !c.exists() {
+            return Err(nedostupna(slozka));
+        }
         if jeden.is_some() {
             vydat_snimek(p, zbytek, &c, &cil)?;
         } else {

@@ -353,3 +353,112 @@ fn aktualizuje_skutecnym_vydanim() {
         assert_ne!(fs::read(&cil).unwrap(), fs::read(&ja).unwrap());
     }
 }
+
+#[test]
+fn nesmyslna_odpoved() {
+    let dlouha = vec![b'['; 100_000];
+    for data in [
+        &b""[..],
+        b"{\"tag_name\":\"v2.0.0\",\"body",
+        b"<html>Bad gateway</html>",
+        b"\xff\xfe",
+        &dlouha,
+    ] {
+        let e = vydani(data, "1.0.0").unwrap_err().to_string();
+        assert_eq!(
+            e,
+            jadro::t!("Vydání se nepodařilo načíst.", "Couldn’t load the release.")
+        );
+    }
+    for data in [&b"{}"[..], b"null", b"[]", b"{\"tag_name\":7}"] {
+        assert!(vydani(data, "1.0.0").is_err());
+    }
+    for verze in ["0.9.0", "1.0.0", "2.0.0-beta.1"] {
+        let data = format!(r#"{{"tag_name":"{verze}"}}"#);
+        assert!(vydani(data.as_bytes(), "1.0.0").unwrap().is_none());
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn zruseni_a_slozka_bez_zapisu() {
+    let d = tempfile::tempdir().unwrap();
+    let slozka = d.path().join("Aplikace");
+    let cil = slozka.join("Stara.app");
+    fs::create_dir_all(&cil).unwrap();
+    let zip = d.path().join("a.zip");
+    fs::write(&zip, b"cokoli").unwrap();
+    let n = nabidka(&zip);
+    let stop = AtomicBool::new(false);
+    let r = priprav_v(&cil, &n, &Prubeh::default(), &stop, |_, c| {
+        fs::write(c, b"cok")?;
+        stop.store(true, Relaxed);
+        Ok(())
+    });
+    assert!(matches!(r, Err(Chyba::Zruseno)));
+    assert_eq!(fs::read_dir(&slozka).unwrap().count(), 1);
+
+    fs::set_permissions(&slozka, fs::Permissions::from_mode(0o500)).unwrap();
+    let e = priprav_test(&cil, &n, &zip).err().unwrap().to_string();
+    fs::set_permissions(&slozka, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        e.contains(jadro::t!("nelze zapisovat", "Cannot write")),
+        "{e}"
+    );
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "Vytvoří a připojí obraz disku"]
+fn plny_disk_neni_vadny_archiv() {
+    use std::io::Write;
+    let d = tempfile::tempdir().unwrap();
+    let bod = d.path().join("bod");
+    fs::create_dir(&bod).unwrap();
+    let obraz = d.path().join("disk.dmg");
+    let hdiutil = |a: &[&std::ffi::OsStr]| {
+        assert!(
+            Command::new("/usr/bin/hdiutil")
+                .args(a)
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    hdiutil(&[
+        "create".as_ref(),
+        "-quiet".as_ref(),
+        "-size".as_ref(),
+        "20m".as_ref(),
+        "-fs".as_ref(),
+        "APFS".as_ref(),
+        obraz.as_os_str(),
+    ]);
+    hdiutil(&[
+        "attach".as_ref(),
+        "-quiet".as_ref(),
+        "-nobrowse".as_ref(),
+        "-mountpoint".as_ref(),
+        bod.as_os_str(),
+        obraz.as_os_str(),
+    ]);
+    // 30 MB po rozbalení se na 20MB disk nevejde.
+    let zip = d.path().join("velky.zip");
+    let mut w = ZipWriter::new(File::create(&zip).unwrap());
+    w.start_file(format!("{BALICEK}/data"), SimpleFileOptions::default())
+        .unwrap();
+    w.write_all(&vec![0; 30 << 20]).unwrap();
+    w.finish().unwrap();
+    let r = over_zip(&zip, &bod.join("overeno.zip"), &AtomicBool::new(false));
+    hdiutil(&[
+        "detach".as_ref(),
+        "-quiet".as_ref(),
+        "-force".as_ref(),
+        bod.as_os_str(),
+    ]);
+    let e = r.unwrap_err().to_string();
+    assert!(
+        e.contains(jadro::t!("dost místa", "enough disk space")),
+        "{e}"
+    );
+}

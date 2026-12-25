@@ -78,7 +78,12 @@ fn github(url: &str) -> bool {
 }
 
 fn vydani(data: &[u8], stavajici: &str) -> Vysledek<Option<Nova>> {
-    let v: Value = serde_json::from_slice(data)?;
+    let v: Value = serde_json::from_slice(data).map_err(|_| {
+        Chyba::from(jadro::t!(
+            "Vydání se nepodařilo načíst.",
+            "Couldn’t load the release."
+        ))
+    })?;
     if v["draft"] == true || v["prerelease"] == true {
         return Ok(None);
     }
@@ -301,6 +306,22 @@ fn over_zip(cesta: &Path, cisty: &Path, stop: &AtomicBool) -> Vysledek<()> {
             "The update contains an invalid or unsupported ZIP archive."
         ))
     };
+    // Plný disk při přepisu není vada staženého archivu.
+    let zapis = |e: io::Error| {
+        if e.kind() == io::ErrorKind::StorageFull {
+            jadro::t!(
+                "Na aktualizaci není na disku dost místa.",
+                "There isn’t enough disk space for the update."
+            )
+            .into()
+        } else {
+            chyba()
+        }
+    };
+    let zapis_zip = |e: zip::result::ZipError| match e {
+        zip::result::ZipError::Io(e) => zapis(e),
+        _ => chyba(),
+    };
     let mut archiv = zip::ZipArchive::new(File::open(cesta)?).map_err(|_| chyba())?;
     if archiv.is_empty() || archiv.len() > 10_000 {
         return Err(chyba());
@@ -344,17 +365,17 @@ fn over_zip(cesta: &Path, cisty: &Path, stop: &AtomicBool) -> Vysledek<()> {
             if deklarovano != 0 {
                 return Err(chyba());
             }
-            vystup.add_directory(jmeno, volby).map_err(|_| chyba())?;
+            vystup.add_directory(jmeno, volby).map_err(zapis_zip)?;
         } else {
-            vystup.start_file(jmeno, volby).map_err(|_| chyba())?;
-            let n = io::copy(&mut (&mut polozka).take(deklarovano + 1), &mut vystup)
-                .map_err(|_| chyba())?;
+            vystup.start_file(jmeno, volby).map_err(zapis_zip)?;
+            let n =
+                io::copy(&mut (&mut polozka).take(deklarovano + 1), &mut vystup).map_err(zapis)?;
             if n != deklarovano {
                 return Err(chyba());
             }
         }
     }
-    vystup.finish().map_err(|_| chyba())?;
+    vystup.finish().map_err(zapis_zip)?;
     Ok(())
 }
 
@@ -568,7 +589,16 @@ fn priprav_v(
         .permissions(fs::Permissions::from_mode(0o700))
         .prefix(PREDPONA_SLOZKY)
         .rand_bytes(DELKA_PRIPONY)
-        .tempdir_in(&rodic)?;
+        .tempdir_in(&rodic)
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+                Chyba::from(jadro::t!(
+                    "Do složky aplikace nelze zapisovat. Přesuňte TimeLapse jinam nebo aktualizaci stáhněte ze stránky vydání.",
+                    "Cannot write to the application folder. Move TimeLapse elsewhere or download the update from the release page."
+                ))
+            }
+            _ => e.into(),
+        })?;
     let cisty = over_stazeni(&docasna, s, p, stop, stahni)?;
     let slozka = docasna.path().join("nove");
     if !Command::new("/usr/bin/ditto")
