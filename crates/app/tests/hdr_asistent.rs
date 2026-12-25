@@ -205,3 +205,39 @@ fn preskupeni_zustane_na_stejnem_miste() {
     assert!(a.preskup(1));
     assert_eq!((a.n(), a.pohled.snimek), (90, 60));
 }
+
+#[test]
+fn zpet_po_hdr_vrati_misto_osu_i_platnost_blikani() {
+    let _cip = CIP.lock().unwrap_or_else(|e| e.into_inner());
+    let d = tempfile::tempdir().unwrap();
+    let mut p = projekt(d.path(), 90, 1);
+    p.korekce = vec![Korekce::default(); 90];
+    let bok = Bok {
+        otisk: Some(Aplikace::otisk(&p)),
+        ..Default::default()
+    };
+    let mut h = aplikace(d.path(), p, bok);
+    let a = h.state_mut();
+    a.pohled.snimek = 87;
+    assert_eq!(a.deflicker_plati(), Some(true));
+    assert!(a.preskup(3));
+    // Nové odstranění blikání ve sloučených snímcích.
+    h.run_steps(2);
+    let a = h.state_mut();
+    a.uprav(|p| p.korekce = vec![Korekce::default(); 30]);
+    let o = a.otevreny.as_mut().unwrap();
+    o.bok.otisk = Some(Aplikace::otisk(&o.p));
+    h.run_steps(2);
+    let a = h.state_mut();
+    assert_eq!(a.deflicker_plati(), Some(true));
+    a.zpet(false);
+    a.zpet(false);
+    assert_eq!((a.n(), a.pohled.snimek), (90, 88));
+    assert_eq!((a.pohled.osa_od, a.pohled.osa_n), (0., 90.));
+    assert_eq!(a.deflicker_plati(), Some(true));
+    a.zpet(true);
+    a.zpet(true);
+    assert_eq!((a.n(), a.pohled.snimek), (30, 29));
+    assert_eq!((a.pohled.osa_od, a.pohled.osa_n), (0., 30.));
+    assert_eq!(a.deflicker_plati(), Some(true));
+}

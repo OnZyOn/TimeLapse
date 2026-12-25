@@ -442,6 +442,7 @@ impl Aplikace {
         self.uzavri_tah();
         let cas = self.cas();
         let Some(o) = &mut self.otevreny else { return };
+        let puvodni_n = o.n();
         let (odkud, kam) = if vpred {
             (&mut o.historie.vpred, &mut o.historie.zpet)
         } else {
@@ -456,14 +457,20 @@ impl Aplikace {
         if zmena_nahledu_dopoctu(&o.p, &p) {
             self.nahled.zapomen();
         }
-        if o.p.ma_dopocet() || p.ma_dopocet() || o.bok.blikani_zastaralo || bok.blikani_zastaralo {
-            bok.snimek = o.bok.snimek;
-            bok.ignoruje_mezery = o.bok.ignoruje_mezery;
-            std::mem::swap(&mut bok, &mut o.bok);
-        } else {
-            // U starších projektů se historií mění jen zbytek série.
-            std::mem::swap(&mut bok.zbytek, &mut o.bok.zbytek);
-        }
+        // S korekcemi se vrací i jejich otisk, jinak by platné vypadaly zastarale.
+        bok.snimek = o.bok.snimek;
+        bok.ignoruje_mezery = o.bok.ignoruje_mezery;
+        std::mem::swap(&mut bok, &mut o.bok);
+        let cela_osa = self.pohled.osa_n >= puvodni_n as f64;
+        let misto = zmena_skupin
+            .then(|| {
+                let s = o.p.snimky.get(self.pohled.snimek)?;
+                let cesta = &s.fotky.get(s.reference)?.cesta;
+                p.snimky
+                    .iter()
+                    .position(|s| s.fotky.iter().any(|f| f.cesta == *cesta))
+            })
+            .flatten();
         kam.push((std::mem::replace(&mut o.p, p), bok));
         self.panel.export.zrus_cekani();
         o.revize += 1;
@@ -483,7 +490,12 @@ impl Aplikace {
         self.pohled.orez = None;
         self.pohled.oblast = None;
         let n = self.n();
-        self.pohled.snimek = self.pohled.snimek.min(n.saturating_sub(1));
+        let snimek = misto.unwrap_or(self.pohled.snimek);
+        self.pohled.snimek = snimek.min(n.saturating_sub(1));
+        if n != puvodni_n && cela_osa {
+            self.pohled.osa_od = 0.;
+            self.pohled.osa_n = n as f64;
+        }
         self.sleduj_vyber_uprav();
         self.osa.over(&mut self.pohled, n);
         self.over_nastroj();
