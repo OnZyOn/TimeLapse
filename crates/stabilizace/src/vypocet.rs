@@ -899,6 +899,105 @@ pub(super) fn vyrovnej(pozy: &mut [Poza], kroky: &[Option<Poza>], zmeny: &[Optio
     }
 }
 
+/// Jak pevně drží zjemnění původní dráhu. Oprava delší než asi 15 snímků se neuplatní.
+const DRZI: f64 = 0.03;
+
+/// Zjemní dráhu podle bodů viditelných ve třech snímcích po sobě. Blízké a vzdálené
+/// věci se za letu posouvají různě a dráha pak o pár bodů poskakuje. Paralaxa se ale
+/// mezi sousedy nemění skokem, takže co z trojice zbyde, je chyba dráhy. Oprava je jen
+/// místní, dlouhý průběh drží dál původní dráha.
+pub fn zjemni(
+    pozy: &mut [Poza],
+    meze: &[usize],
+    g: f64,
+    trojice: impl Fn(usize) -> Vec<[[f64; 2]; 3]> + Sync,
+) {
+    let n = pozy.len();
+    let zbytky: Vec<Option<[f64; 2]>> = (0..n)
+        .into_par_iter()
+        .map(|j| {
+            if j == 0 || j + 1 >= n || meze.contains(&j) || meze.contains(&(j + 1)) {
+                return None;
+            }
+            if pozy[j - 1..=j + 1].iter().any(|p| p.odhad) {
+                return None;
+            }
+            let body = trojice(j);
+            if body.len() < 24 {
+                return None;
+            }
+            let [zpet, dal] = [j - 1, j + 1].map(|i| relativni(pozy, i, j, g));
+            let mut e: [Vec<f64>; 2] = Default::default();
+            for [a, b, c] in body {
+                let (u, v) = (zobraz(&zpet, a), zobraz(&dal, c));
+                for k in 0..2 {
+                    e[k].push(u[k] - 2. * b[k] + v[k]);
+                }
+            }
+            Some(e.map(|mut v| {
+                let k = v.len() / 2;
+                *v.select_nth_unstable_by(k, f64::total_cmp).1
+            }))
+        })
+        .collect();
+    let mut opravy = vec![[0.; 2]; n];
+    for c in 0..2 {
+        // Sdružené gradienty pro (DᵀD + DRZI) x = -Dᵀe, D je druhá diference.
+        let druha = |x: &[f64]| -> Vec<f64> {
+            (0..n)
+                .map(|j| zbytky[j].map_or(0., |_| x[j - 1] - 2. * x[j] + x[j + 1]))
+                .collect()
+        };
+        let zpetne = |e: &[f64]| {
+            let mut v = vec![0.; n];
+            for j in (0..n).filter(|&j| zbytky[j].is_some()) {
+                v[j - 1] += e[j];
+                v[j] -= 2. * e[j];
+                v[j + 1] += e[j];
+            }
+            v
+        };
+        // Velký zbytek je záměr nebo špatné shody, ne drobný šum.
+        let e: Vec<_> = zbytky
+            .iter()
+            .map(|z| z.map_or(0., |z| z[c].clamp(-0.03, 0.03)))
+            .collect();
+        let mut x = vec![0.; n];
+        let mut r: Vec<_> = zpetne(&e).into_iter().map(|v| -v).collect();
+        let mut p = r.clone();
+        let mut rr: f64 = r.iter().map(|v| v * v).sum();
+        for _ in 0..120 {
+            if rr < 1e-18 {
+                break;
+            }
+            let mut q = zpetne(&druha(&p));
+            for (q, p) in q.iter_mut().zip(&p) {
+                *q += DRZI * p;
+            }
+            let t = rr / p.iter().zip(&q).map(|(a, b)| a * b).sum::<f64>();
+            for i in 0..n {
+                x[i] += t * p[i];
+                r[i] -= t * q[i];
+            }
+            let novy: f64 = r.iter().map(|v| v * v).sum();
+            for i in 0..n {
+                p[i] = r[i] + novy / rr * p[i];
+            }
+            rr = novy;
+        }
+        for (o, x) in opravy.iter_mut().zip(x) {
+            o[c] = x;
+        }
+    }
+    for (p, [x, y]) in pozy.iter_mut().zip(opravy) {
+        let (natoceni, odhad) = (p.natoceni, p.odhad);
+        let posun = Poza::ze_slozek([x, y, 0., 0.]);
+        *p = navaz(*p, posun, g);
+        p.natoceni = rozvin(natoceni, p.natoceni);
+        p.odhad = odhad;
+    }
+}
+
 // V pixelech při šířce 1024.
 const SUM: f64 = 0.75;
 

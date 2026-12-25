@@ -164,6 +164,79 @@ fn cekajici_premereni_nesmaze_vpred() {
     assert_eq!(h.zpet.len(), 2);
 }
 #[test]
+fn otocky_zustanou_jen_kdyz_obraz_zklidni() {
+    let mereni = |x: &[f64]| {
+        let poza = |x: f64| Poza {
+            x,
+            ..Default::default()
+        };
+        MereniPohybu {
+            pozy: x.iter().map(|&x| poza(x)).collect(),
+            kroky: std::iter::once(None)
+                .chain(x.windows(2).map(|w| Some(poza(w[1] - w[0]))))
+                .collect(),
+            ..Default::default()
+        }
+    };
+    for (cuka, upraveno) in [(false, false), (true, false), (true, true)] {
+        let slozka = tempfile::tempdir().unwrap();
+        let prostredi = Prostredi {
+            data: slozka.path().join("data"),
+            mezipamet: slozka.path().join("mezipamet"),
+            offline: true,
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .wgpu()
+            .build_eframe(|cc| Aplikace::nova(cc, prostredi, Default::default()));
+        let a = h.state_mut();
+        let meta = Metadata {
+            sirka: 4000,
+            vyska: 3000,
+            ..Default::default()
+        };
+        let fotky = (0..15)
+            .map(|i| Fotka {
+                cesta: slozka.path().join(format!("{i:02}.jpg")),
+                meta: meta.clone(),
+            })
+            .collect();
+        let mut p = Projekt::novy("Otočka", jadro::seskup(fotky, 1).0);
+        let draha: Vec<_> = (0..15)
+            .map(|i| 0.01 * f64::from(i) + if i > 7 { 0.5 } else { 0. })
+            .collect();
+        let mut s = Stabilizace::default();
+        s.nastav_profil(ProfilZaberu::Dron);
+        s.mereni = Some(mereni(&draha));
+        p.stabilizace = Some(s);
+        a.otevri_projekt(p, None, Bok::default());
+        let pred = a.projekt().unwrap().clone();
+        a.obnov_plan_dronu();
+        let mista = a.projekt().unwrap().rychle_otocky();
+        assert_eq!(mista.len(), 1);
+        a.dopocitej_otocky(&mista);
+        let n = a.n();
+        assert!(n > 15 && a.meri_pohyb.is_some());
+        if upraveno {
+            a.uprav(|p| p.nazev = "Můj název".into());
+        }
+        // Po vložení buď plynulý let, nebo skoky sem a tam.
+        let nova: Vec<_> = (0..n)
+            .map(|i| 0.04 * i as f64 + if cuka && i % 4 < 2 { 0.9 } else { 0. })
+            .collect();
+        a.zmereny_pohyb = Some(mereni(&nova));
+        a.uloz_zmereny_pohyb();
+        if cuka && !upraveno {
+            assert!(a.projekt() == Some(&pred));
+            assert_eq!(a.otocky_nepomohly, pred.stabilizace.unwrap().mereni);
+        } else {
+            // Vlastní úpravu uživatele návrat zahodit nesmí.
+            assert_eq!(a.n(), n);
+            assert!(a.otocky_nepomohly.is_none());
+        }
+        assert!(a.otocky.is_none());
+    }
+}
+#[test]
 fn vitr_se_premeri_jednou_a_vrati_jednim_krokem() {
     for auto in [false, true] {
         let slozka = tempfile::tempdir().unwrap();
@@ -295,6 +368,14 @@ impl Historie {
     pub fn lze_vpred(&self) -> bool {
         !self.vpred.is_empty()
     }
+}
+
+struct Otocky {
+    /// Počet snímků, měření a neklid obrazu před vložením.
+    n: usize,
+    mereni: jadro::MereniPohybu,
+    pred: f32,
+    po_vlozeni: Box<Projekt>,
 }
 
 /// Otevřený projekt a vše, co se k němu váže.
@@ -450,6 +531,10 @@ pub struct Aplikace {
     plan_dronu: PlanDronu,
     obnov_mereni: bool,
     automaticke_mereni: bool,
+    /// Dopočítané otočky, dokud nové měření neukáže, že pomohly.
+    otocky: Option<Otocky>,
+    /// Měření, u kterého dopočítání otoček nepomohlo a znovu se nenabízí.
+    pub(crate) otocky_nepomohly: Option<jadro::MereniPohybu>,
     pub(crate) meri_pohyb: Option<jadro::Stabilizace>,
     zmereny_pohyb: Option<jadro::MereniPohybu>,
     pub(crate) otisk_behu: Option<(u64, Vec<usize>)>,
@@ -525,6 +610,8 @@ impl Aplikace {
             plan_dronu: PlanDronu::default(),
             obnov_mereni: false,
             automaticke_mereni: false,
+            otocky: None,
+            otocky_nepomohly: None,
             meri_pohyb: None,
             zmereny_pohyb: None,
             otisk_behu: None,
@@ -1358,6 +1445,7 @@ impl Aplikace {
         self.meri_pohyb = None;
         self.zmereny_pohyb = None;
         self.automaticke_mereni = false;
+        self.otocky = None;
         self.panel.export.zrus_cekani_na_pohyb();
     }
 
@@ -1416,6 +1504,7 @@ impl Aplikace {
         let (rezim, sila, zapnuto) = (s.rezim, s.sila, s.zapnuto);
         self.uzavri_tah();
         let export = std::mem::take(&mut self.panel.export);
+        let otocky = self.otocky.take();
         self.zapis_auto(Faze::Pohyb, |a| {
             a.uprav(|p| p.stabilizace = Some(s));
             let automaticke = std::mem::take(&mut a.automaticke_mereni);
@@ -1429,6 +1518,11 @@ impl Aplikace {
         });
         self.panel.export = export;
         self.obnov_plan_dronu();
+        if let Some(o) = otocky
+            && self.vrat_zbytecne_otocky(o)
+        {
+            return;
+        }
         let castecne = self.plan_dronu().is_some_and(|plan| sila - plan.sila > 1.);
         self.hlaska(zprava_o_vyrovnani(
             rezim,
@@ -1437,6 +1531,56 @@ impl Aplikace {
             zapnuto,
             self.kontrola_dronu(),
         ));
+    }
+
+    /// Vloží do prudkých otoček snímky a změří pohyb znovu.
+    pub(crate) fn dopocitej_otocky(&mut self, mista: &[(usize, usize)]) {
+        let pred = self.kontrola_dronu().map(|k| k.po);
+        let mereni = (self.projekt())
+            .and_then(|p| p.stabilizace.as_ref())
+            .and_then(|s| s.mereni.clone());
+        let n = self.n();
+        self.vloz_chybejici(mista);
+        self.uzavri_tah();
+        self.zmer_pohyb();
+        if let (Some(pred), Some(mereni), Some(p)) = (pred, mereni, self.projekt())
+            && self.meri_pohyb.is_some()
+        {
+            self.otocky = Some(Otocky {
+                n,
+                mereni,
+                pred,
+                po_vlozeni: Box::new(p.clone()),
+            });
+        }
+    }
+
+    /// Dopočtené otočky nechá jen tam, kde se jimi obraz opravdu zklidnil.
+    fn vrat_zbytecne_otocky(&mut self, otocky: Otocky) -> bool {
+        // Rozdíl pod desetinu bodu není vidět.
+        if (self.kontrola_dronu()).is_some_and(|k| k.po < otocky.pred + 0.1) {
+            return false;
+        }
+        // Úpravy, které mezitím udělal uživatel, krok zpět zahodit nesmí.
+        let mut p = otocky.po_vlozeni;
+        let beze_zmen = self.projekt().is_some_and(|q| {
+            p.stabilizace.clone_from(&q.stabilizace);
+            *p == *q
+        });
+        if !beze_zmen {
+            return false;
+        }
+        for _ in 0..2 {
+            if self.n() > otocky.n {
+                self.zpet(false);
+            }
+        }
+        self.otocky_nepomohly = Some(otocky.mereni);
+        self.hlaska(jadro::t!(
+            "Dopočtené snímky by obraz nezklidnily, záběr zůstal beze změny.",
+            "The added frames wouldn’t make the image steadier, so the shot stays unchanged."
+        ));
+        true
     }
 
     fn udalosti(&mut self) {

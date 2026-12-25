@@ -333,6 +333,17 @@ fn stredni_chyba(body: impl Iterator<Item = Shoda>, m: &Matice) -> f64 {
 const ROZPOR: f64 = 0.0055;
 
 impl Hruby {
+    /// Body, které jsou i v dalším kroku: předchozí, vlastní a následující snímek.
+    pub fn trojice(&self, dal: &Hruby) -> Vec<[[f64; 2]; 3]> {
+        let klic = |b: [f64; 2]| b.map(f64::to_bits);
+        let dalsi: std::collections::HashMap<_, _> =
+            dal.1.iter().map(|v| (klic(v.b), v.a)).collect();
+        self.1
+            .iter()
+            .filter_map(|u| Some([u.b, u.a, *dalsi.get(&klic(u.a))?]))
+            .collect()
+    }
+
     /// Prostřední odchylka shod od dané dráhy.
     pub fn chyba(&self, draha: &Matice) -> f64 {
         stredni_chyba(self.1.iter().copied(), draha)

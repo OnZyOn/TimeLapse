@@ -273,6 +273,11 @@ fn main() {
         let otocky = p.rychle_otocky();
         println!("Otočky {otocky:?}");
         if !otocky.is_empty() {
+            let pred = p.clone();
+            let neklid = |p: &jadro::Projekt| {
+                let plan = p.plan_stabilizace()?;
+                Some(p.kontrola_stabilizace(&plan)?.po)
+            };
             for &(za, n) in otocky.iter().rev() {
                 p.vloz_dopoctene(za, n);
             }
@@ -285,6 +290,12 @@ fn main() {
             };
             p.stabilizace.as_mut().unwrap().mereni = Some(m);
             println!("Kontrola {:?}", p.nastav_stabilizaci());
+            // Stejná pojistka jako v aplikaci: nepomohlo, vrátit.
+            if neklid(&p).is_none_or(|po| neklid(&pred).is_some_and(|q| po >= q + 0.1)) {
+                println!("Otočky nepomohly");
+                p = pred;
+                s.nastav(&p);
+            }
         }
     }
     println!("Režim {:?}", p.stabilizace.as_ref().unwrap().rezim);

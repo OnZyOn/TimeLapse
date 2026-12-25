@@ -56,7 +56,7 @@ impl Aplikace {
         }
 
         let mut dalsi_misto = None;
-        let otocky = if dron && zmereno {
+        let otocky = if dron && zmereno && self.otocky_nepomohly != s.mereni {
             p.rychle_otocky()
         } else {
             Vec::new()
@@ -326,9 +326,8 @@ impl Aplikace {
             self.jdi(i);
         }
         if doplnit {
-            self.vloz_chybejici(&otocky);
-        }
-        if spustit || znovu || doplnit {
+            self.dopocitej_otocky(&otocky);
+        } else if spustit || znovu {
             self.zmer_pohyb();
         }
     }

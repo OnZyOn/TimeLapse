@@ -187,6 +187,10 @@ pub fn zmer(
                     && (h.hojny() || 2 * hlasy[i].iter().filter(|h| h.1).count() >= hlasy[i].len())
             })
         });
+        vypocet::zjemni(&mut pozy, &meze, g, |j| match (&hrube[j], &hrube[j + 1]) {
+            (Some(a), Some(b)) => a.trojice(b),
+            _ => Vec::new(),
+        });
         priblizne = (1..n)
             .filter(|&i| {
                 let draha = krat(&inverze(&pozy[i - 1].matice(g)), &pozy[i].matice(g));

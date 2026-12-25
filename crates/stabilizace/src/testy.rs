@@ -1888,3 +1888,56 @@ fn hrube_kroky_spoji_plynuly_zaber() {
         }
     }
 }
+
+#[test]
+fn zjemneni_srovna_drobne_chveni_a_nerozjede_drahu() {
+    // Rovnoměrný let nad scénou se třemi hloubkami, dráha se o kousek chvěje.
+    let n = 40;
+    let nahoda = |a: usize, b: usize| sum(a as i32, b as i32) - 0.5;
+    for g in [0., 0.8] {
+        let pravda: Vec<_> = (0..n)
+            .map(|i| Poza::ze_slozek([0.01 * i as f64, 0., 0., 0.]))
+            .collect();
+        let mut pozy = pravda.clone();
+        for (i, p) in pozy.iter_mut().enumerate() {
+            p.x += 0.004 * nahoda(i, 1);
+            p.y += 0.004 * nahoda(i, 2);
+        }
+        pozy[30].odhad = true;
+        let trojice = |j: usize| -> Vec<_> {
+            (0..60)
+                .map(|b| {
+                    let v = [1.2 * nahoda(b, 3), 0.8 * nahoda(b, 4)];
+                    let paralaxa = 0.002 * (b % 3) as f64;
+                    [j - 1, j, j + 1].map(|i| {
+                        let m = krat(&inverze(&pravda[i].matice(g)), &pravda[j].matice(g));
+                        let [x, y] = zobraz(&m, v);
+                        [x - paralaxa * (i as f64 - j as f64), y]
+                    })
+                })
+                .collect()
+        };
+        let chveni = |pozy: &[Poza]| {
+            (1..n - 1)
+                .filter(|j| !(28..33).contains(j))
+                .map(|j| {
+                    let d =
+                        |f: fn(&Poza) -> f64| f(&pozy[j - 1]) - 2. * f(&pozy[j]) + f(&pozy[j + 1]);
+                    d(|p| p.x).hypot(d(|p| p.y))
+                })
+                .sum::<f64>()
+        };
+        let pred = pozy.clone();
+        vypocet::zjemni(&mut pozy, &[0, n], g, trojice);
+        assert!(
+            chveni(&pozy) < 0.35 * chveni(&pred),
+            "{g}: {} {}",
+            chveni(&pozy),
+            chveni(&pred)
+        );
+        assert!(pozy[30].odhad);
+        for (p, q) in pozy.iter().zip(&pravda) {
+            assert!((p.x - q.x).hypot(p.y - q.y) < 0.006);
+        }
+    }
+}

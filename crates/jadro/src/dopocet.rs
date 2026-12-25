@@ -257,24 +257,25 @@ impl Projekt {
             return Vec::new();
         }
         let mez = (2.5 * median(&mut bezne)).max(0.06);
-        let mut ven = Vec::new();
-        for usek in kroky
-            .iter()
-            .enumerate()
-            .collect::<Vec<_>>()
-            .chunk_by(|a, b| a.1.is_some_and(|d| d > mez) == b.1.is_some_and(|d| d > mez))
-        {
-            // Přes větší skok už snímky nemají dost společného. Zpomalit jen část
-            // otočky by pohyb rozhodilo, proto se vynechá celá.
-            let nejvic = usek.iter().filter_map(|k| *k.1).fold(0., f64::max);
-            if nejvic > mez && nejvic <= SPOLECNE {
-                ven.extend(usek.iter().map(|&(za, d)| {
-                    let n = (d.unwrap_or(0.) / mez).ceil() as usize;
-                    (za, n.saturating_sub(1).clamp(1, 5))
-                }));
-            }
-        }
-        ven
+        let rychle: Vec<_> = (0..kroky.len())
+            .filter(|&i| kroky[i].is_none_or(|d| d > mez))
+            .collect();
+        rychle
+            // Místa jen pár snímků od sebe patří k téže otočce.
+            .chunk_by(|a, b| b - a <= 5)
+            .filter(|usek| {
+                // Přes velký skok ani nezměřené místo se snímky věrohodně nedopočítají.
+                // Zpomalit jen část otočky by pohyb rozhodilo, proto se vynechá celá.
+                // Mírnou otočku zvládne vyrovnání samo.
+                let cela = (usek.iter()).all(|&i| kroky[i].is_some_and(|d| d <= SPOLECNE));
+                cela && usek.iter().any(|&i| kroky[i] > Some(2. * mez))
+            })
+            .flatten()
+            .filter_map(|&za| {
+                let n = (kroky[za]? / mez).ceil() as usize;
+                Some((za, n.saturating_sub(1).clamp(1, 5)))
+            })
+            .collect()
     }
 
     pub fn mezery(&self) -> Vec<Mezera> {
@@ -370,7 +371,7 @@ mod testy {
         for s in &mut p.snimky {
             (s.fotky[0].meta.sirka, s.fotky[0].meta.vyska) = (1920, 1080);
         }
-        // Klidný let po 1 % šířky, mezi 9 a 10 otočka o 30 % a mezi 14 a 15 střih.
+        // Klidný let po 1 % šířky, mezi 9 a 10 otočka o 30 % a mezi 17 a 18 střih.
         let sirka = 2. * 1920. / 1920f64.hypot(1080.);
         let mut x = 0.;
         let pozy = (0..20)
@@ -378,7 +379,7 @@ mod testy {
                 x += sirka
                     * match i {
                         10 => 0.3,
-                        15 => 0.5,
+                        18 => 0.5,
                         _ => 0.01,
                     };
                 Poza {
@@ -390,7 +391,7 @@ mod testy {
         let mut s = Stabilizace {
             mereni: Some(MereniPohybu {
                 pozy,
-                strihy: vec![15],
+                strihy: vec![18],
                 ..Default::default()
             }),
             ..Default::default()
@@ -411,6 +412,20 @@ mod testy {
         for q in &mut s.mereni.as_mut().unwrap().pozy[10..] {
             q.x -= 0.3 * sirka;
         }
+        // Zpomalit jen kus otočky vedle nezměřeného místa by pohyb rozhodilo.
+        s.mereni.as_mut().unwrap().pozy[12].odhad = true;
+        p.stabilizace = Some(s.clone());
+        assert!(p.rychle_otocky().is_empty());
+        s.mereni.as_mut().unwrap().pozy[12].odhad = false;
+        // Mírnou otočku zvládne vyrovnání samo.
+        for q in &mut s.mereni.as_mut().unwrap().pozy[10..] {
+            q.x -= 0.2 * sirka;
+        }
+        p.stabilizace = Some(s.clone());
+        assert!(p.rychle_otocky().is_empty());
+        for q in &mut s.mereni.as_mut().unwrap().pozy[10..] {
+            q.x += 0.2 * sirka;
+        }
         // Odhadnutá poloha není důvod měnit délku videa.
         s.mereni.as_mut().unwrap().pozy[10].odhad = true;
         p.stabilizace = Some(s.clone());
@@ -426,7 +441,7 @@ mod testy {
         nove.extend_from_slice(&pozy[10..]);
         p.stabilizace.as_mut().unwrap().mereni = Some(MereniPohybu {
             pozy: nove,
-            strihy: vec![19],
+            strihy: vec![22],
             ..Default::default()
         });
         assert!(p.rychle_otocky().is_empty());
