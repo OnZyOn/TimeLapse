@@ -485,9 +485,13 @@ fn pri_exportu_nelze_ulozit_jediny_snimek() {
     std::fs::create_dir(d.path().join("výstup")).unwrap();
     a.nastav_krok(Krok::Upravy);
     a.exportuj();
-    // Ve Windows se nejdřív zjišťuje, co kodér umí.
+    // Ve Windows se nejdřív zjišťuje, co kodér umí. S novou fází exportu
+    // se začátek měří znovu, proto se čeká až na samotné snímky.
     for _ in 0..500 {
-        if h.state().uloha(stroj::Uloha::Export).is_some() {
+        if h.state()
+            .uloha(stroj::Uloha::Export)
+            .is_some_and(|p| p.popis == "Export snímků")
+        {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
