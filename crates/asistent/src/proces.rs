@@ -15,7 +15,7 @@ use std::{
 };
 
 const LIMIT: usize = 2 * 1024 * 1024;
-const CEKANI: Duration = Duration::from_secs(300);
+pub(super) const CEKANI: Duration = Duration::from_secs(300);
 
 pub(super) fn cesty() -> Vec<PathBuf> {
     let mut cesty: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect();
@@ -487,18 +487,6 @@ fn zeptej_v(
     if s == Sluzba::Lokalni {
         return lokalni::zeptej(model, d, stop);
     }
-    match stav_v(s, cesty, stop)? {
-        Stav::Chybi => return Err(chybi(s)),
-        Stav::Neprihlasen | Stav::Nebezi | Stav::BezModelu => return Err(neprihlasen(s)),
-        Stav::Prihlasen(_) => (),
-    }
-    let mut c = prikaz(s, cesty).ok_or_else(|| chybi(s))?;
-    let t = docasna()?;
-    let pracovni = t.path().join("prace");
-    fs::create_dir(&pracovni)?;
-    #[cfg(unix)]
-    fs::set_permissions(&pracovni, fs::Permissions::from_mode(0o700))?;
-    c.current_dir(&pracovni);
     let schema = schema().to_string();
     let mut prehled = d.prehled.clone();
     if prehled.krivka.len() > 200 {
@@ -523,6 +511,54 @@ fn zeptej_v(
         json!(d.nahledy.iter().map(|(i, _)| i).collect::<Vec<_>>())
     );
     let nahledy = priprav_nahledy(d)?;
+    odpoved(
+        vzdalene(
+            s,
+            model,
+            stop,
+            cesty,
+            cas,
+            Zprava {
+                prompt,
+                schema,
+                nahledy,
+            },
+        )?,
+        d,
+    )
+}
+
+pub(super) struct Zprava {
+    pub prompt: String,
+    pub schema: String,
+    pub nahledy: Vec<Vec<u8>>,
+}
+
+pub(super) fn vzdalene(
+    s: Sluzba,
+    model: Option<&str>,
+    stop: &AtomicBool,
+    cesty: &[PathBuf],
+    cas: Duration,
+    zprava: Zprava,
+) -> Vysledek<Value> {
+    let Zprava {
+        prompt,
+        schema,
+        nahledy,
+    } = zprava;
+    match stav_v(s, cesty, stop)? {
+        Stav::Chybi => return Err(chybi(s)),
+        Stav::Neprihlasen | Stav::Nebezi | Stav::BezModelu => return Err(neprihlasen(s)),
+        Stav::Prihlasen(_) => (),
+    }
+    let mut c = prikaz(s, cesty).ok_or_else(|| chybi(s))?;
+    let t = docasna()?;
+    let pracovni = t.path().join("prace");
+    fs::create_dir(&pracovni)?;
+    #[cfg(unix)]
+    fs::set_permissions(&pracovni, fs::Permissions::from_mode(0o700))?;
+    c.current_dir(&pracovni);
     let vstup = match s {
         Sluzba::Claude => {
             c.args([
@@ -605,7 +641,7 @@ fn zeptej_v(
             }
             prompt
         }
-        Sluzba::Lokalni => return lokalni::zeptej(model, d, stop),
+        Sluzba::Lokalni => unreachable!(),
     };
     if let Some(m) = model.filter(|v| !v.is_empty()) {
         c.arg(format!("--model={m}"));
@@ -624,18 +660,15 @@ fn zeptej_v(
             && v.stav.success()
             && o["is_error"] != true
         {
-            return odpoved(o["structured_output"].take(), d);
+            return Ok(o["structured_output"].take());
         }
     } else if v.stav.success() {
-        return odpoved(
-            serde_json::from_slice(&v.ven).map_err(|_| {
-                jadro::t!(
-                    "Asistent vrátil neplatnou odpověď.",
-                    "The assistant returned an invalid response."
-                )
-            })?,
-            d,
-        );
+        return Ok(serde_json::from_slice(&v.ven).map_err(|_| {
+            jadro::t!(
+                "Asistent vrátil neplatnou odpověď.",
+                "The assistant returned an invalid response."
+            )
+        })?);
     }
     Err(chyba_odpovedi(s, &v))
 }

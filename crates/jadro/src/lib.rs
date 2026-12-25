@@ -14,7 +14,9 @@ pub use obraz::{JAS, Obraz};
 pub use pokrocile::*;
 pub use projekt::*;
 pub use sekvence::*;
-pub use stabilizace::{MereniPohybu, Plan, Poza, RezimStabilizace, Stabilizace, Zobrazeni};
+pub use stabilizace::{
+    MereniPohybu, Plan, Poza, ProfilZaberu, RezimStabilizace, Stabilizace, Zobrazeni,
+};
 pub use upravy::*;
 
 #[derive(Debug, thiserror::Error)]

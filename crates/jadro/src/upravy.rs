@@ -266,6 +266,14 @@ impl Upravy {
 /// Hodnoty mezi klíči: monotónní kubika (Fritsch–Carlson), bez překmitu.
 /// Před prvním a za posledním klíčem platí krajní hodnota.
 pub fn prolni(klice: &BTreeMap<usize, Upravy>, snimek: usize) -> Upravy {
+    prolni_v(klice, snimek, &BTreeMap::new())
+}
+
+pub(crate) fn prolni_v(
+    klice: &BTreeMap<usize, Upravy>,
+    snimek: usize,
+    rozlozeni: &BTreeMap<usize, crate::Rozlozeni>,
+) -> Upravy {
     if let Some(u) = klice.get(&snimek) {
         return u.clone();
     }
@@ -283,7 +291,7 @@ pub fn prolni(klice: &BTreeMap<usize, Upravy>, snimek: usize) -> Upravy {
     let okno = Okno {
         a,
         b,
-        snimek,
+        t: podil(a, b, snimek, rozlozeni),
         leva: ua,
         prava: ub,
         pred: klice.range(..a).next_back().map(|(&i, u)| (i, u)),
@@ -334,13 +342,17 @@ pub fn prolni(klice: &BTreeMap<usize, Upravy>, snimek: usize) -> Upravy {
         k.odstin = y.atan2(x).to_degrees().rem_euclid(360.);
         k.jas = kola.prolni(|k| k.jas);
     }
-    u.masky = masky_klice(klice, snimek);
+    u.masky = masky_klice(klice, snimek, rozlozeni);
     u.omez();
     u
 }
 
-fn masky_klice(klice: &BTreeMap<usize, Upravy>, snimek: usize) -> Vec<Maska> {
-    let mut masky = masky_snimku(klice, snimek);
+fn masky_klice(
+    klice: &BTreeMap<usize, Upravy>,
+    snimek: usize,
+    rozlozeni: &BTreeMap<usize, crate::Rozlozeni>,
+) -> Vec<Maska> {
+    let mut masky = masky_v(klice, snimek, rozlozeni);
     if masky.len() > MASEK
         || masky
             .iter()
@@ -417,10 +429,34 @@ fn uhlovy_zbytek(v: f32) -> f32 {
     if v.is_finite() { v % 360. } else { 0. }
 }
 
+fn podil(a: usize, b: usize, snimek: usize, rozlozeni: &BTreeMap<usize, crate::Rozlozeni>) -> f32 {
+    let t = (snimek - a) as f32 / (b - a) as f32;
+    let Some(r) = rozlozeni.get(&a).filter(|r| r.do_ == b) else {
+        return t;
+    };
+    if r.body == [0.25, 0.5, 0.75] {
+        return t;
+    }
+    // Stejná monotónní kubika jako pro posuvníky, tentokrát na čtyřech stejně dlouhých dílech.
+    let [x, y, z] = r.body;
+    let body = [0., x, y, z, 1.];
+    let i = ((4. * t) as usize).min(3);
+    let okno = Okno {
+        a: i,
+        b: i + 1,
+        t: 4. * t - i as f32,
+        leva: body[i],
+        prava: body[i + 1],
+        pred: i.checked_sub(1).map(|j| (j, body[j])),
+        za: body.get(i + 2).map(|&v| (i + 2, v)),
+    };
+    okno.prolni(|v| v).clamp(0., 1.)
+}
+
 struct Okno<T> {
     a: usize,
     b: usize,
-    snimek: usize,
+    t: f32,
     leva: T,
     prava: T,
     pred: Option<(usize, T)>,
@@ -431,7 +467,7 @@ impl<T: Copy> Okno<T> {
         Okno {
             a: self.a,
             b: self.b,
-            snimek: self.snimek,
+            t: self.t,
             leva: f(self.leva),
             prava: f(self.prava),
             pred: self.pred.map(|(i, p)| (i, f(p))),
@@ -449,14 +485,14 @@ impl<T: Copy> Okno<T> {
         let Okno {
             a,
             b,
-            snimek,
+            t,
             leva: pa,
             prava: pb,
             pred,
             za,
         } = self.map(f);
         let h = (b - a) as f32;
-        let t = (snimek - a) as f32 / h;
+
         let sklon = |d0: f32, h0: f32, d1: f32, h1: f32| {
             if d0 * d1 <= 0. {
                 0.
@@ -507,6 +543,14 @@ fn stejna(m: &Maska, n: &Maska) -> bool {
 }
 
 pub fn masky_snimku(klice: &BTreeMap<usize, Upravy>, snimek: usize) -> Vec<MaskaSnimku> {
+    masky_v(klice, snimek, &BTreeMap::new())
+}
+
+pub(crate) fn masky_v(
+    klice: &BTreeMap<usize, Upravy>,
+    snimek: usize,
+    rozlozeni: &BTreeMap<usize, crate::Rozlozeni>,
+) -> Vec<MaskaSnimku> {
     let levy = klice
         .range(..=snimek)
         .next_back()
@@ -528,7 +572,7 @@ pub fn masky_snimku(klice: &BTreeMap<usize, Upravy>, snimek: usize) -> Vec<Maska
             .filter(|m| m.vaha > 0.)
             .collect();
     }
-    let t = (snimek - a) as f32 / (b - a) as f32;
+    let t = podil(a, b, snimek, rozlozeni);
     let mut vysledek = vec![];
     for m in l
         .iter()
@@ -542,7 +586,7 @@ pub fn masky_snimku(klice: &BTreeMap<usize, Upravy>, snimek: usize) -> Vec<Maska
                 let o = Okno {
                     a,
                     b,
-                    snimek,
+                    t,
                     leva,
                     prava,
                     pred: klice.range(..a).next_back().and_then(soused),

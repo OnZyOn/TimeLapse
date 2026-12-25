@@ -1,6 +1,8 @@
 //! Měření, vyrovnání expozice a vizuální deflicker.
 mod krivka;
 mod mereni;
+pub mod nebe;
+pub use nebe::{MaskaNebe, najdi_nebe};
 mod skoky;
 pub mod synteza;
 mod vyhlazeni;

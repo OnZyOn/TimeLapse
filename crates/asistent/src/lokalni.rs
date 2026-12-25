@@ -702,6 +702,36 @@ Request: {}"#,
     }
     // Malé modely se občas zacyklí, proto má odpověď strop a jeden nový pokus.
     let strop = 400 + 200 * cile.len().min(50);
+    preved(&chat(model, schema, zprava, strop, stop, do_kdy)?, &cile, d)
+}
+
+pub(super) fn rozpocet(
+    model: Option<&str>,
+    schema: Value,
+    prompt: String,
+    stop: &AtomicBool,
+) -> Vysledek<Value> {
+    let do_kdy = Instant::now() + proces::CEKANI;
+    let seznam = katalog(stop, Instant::now() + Duration::from_secs(5))?;
+    let (model, _) = model_v(&seznam, model).ok_or_else(chyba)?;
+    chat(
+        model,
+        schema,
+        json!({"role":"user","content":prompt}),
+        2400,
+        stop,
+        do_kdy,
+    )
+}
+
+fn chat(
+    model: &str,
+    schema: Value,
+    zprava: Value,
+    strop: usize,
+    stop: &AtomicBool,
+    do_kdy: Instant,
+) -> Vysledek<Value> {
     let mut data = json!({"model":model,"stream":false,"think":false,"format":schema,
         "options":{"temperature":0.2,"num_ctx":8192,"num_predict":strop},"messages":[zprava]});
     let mut obsah = None;
@@ -728,7 +758,7 @@ Request: {}"#,
             break;
         }
     }
-    preved(&obsah.ok_or_else(chyba)?, &cile, d)
+    obsah.ok_or_else(chyba)
 }
 
 #[cfg(test)]

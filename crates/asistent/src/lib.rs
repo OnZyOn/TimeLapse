@@ -1,5 +1,7 @@
 mod lokalni;
 mod proces;
+mod rozpocet;
+pub use rozpocet::{DotazRozpoctu, NavrhRozpoctu, zeptej_rozpocet};
 
 use jadro::*;
 use serde::{Deserialize, Serialize};
@@ -99,6 +101,31 @@ pub struct Dotaz {
     pub nahledy: Vec<(usize, Vec<u8>)>,
     /// Fotografie, které se mají upravit. Prázdné znamená celou sekvenci.
     pub oznacene: Vec<usize>,
+}
+
+impl Dotaz {
+    /// Bez výběru použije všechny záchytné fotky. Prázdný průnik nesmí
+    /// přepnout dotaz zpět na úpravu celé sekvence.
+    pub fn jen_zachytne(mut self) -> Vysledek<Self> {
+        let p = &mut self.prehled;
+        p.klice
+            .retain(|i| *i < p.snimku && (self.oznacene.is_empty() || self.oznacene.contains(i)));
+        p.klice.sort_unstable();
+        p.klice.dedup();
+        if p.klice.is_empty() {
+            return Err(
+                jadro::t!("Chybí záchytné fotky k úpravě.", "No keyframes to edit.").into(),
+            );
+        }
+        self.oznacene.clone_from(&p.klice);
+        let vybrana = |i: &usize| self.oznacene.binary_search(i).is_ok();
+        self.nahledy.retain(|(i, _)| vybrana(i));
+        p.upravy_oznacenych.retain(|(i, _)| vybrana(i));
+        p.statistiky.retain(|s| vybrana(&s.snimek));
+        p.krivka.retain(|(i, _)| vybrana(i));
+        p.skoky.retain(vybrana);
+        Ok(self)
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -571,3 +598,70 @@ mod tests {
 
 #[cfg(windows)]
 mod windows;
+
+#[cfg(test)]
+mod rozpocet_testy {
+    use super::*;
+    #[test]
+    fn jen_vybrane_klice() {
+        let d = Dotaz {
+            zadani: String::new(),
+            prehled: Prehled {
+                snimku: 4,
+                klice: vec![0, 2],
+                ..Default::default()
+            },
+            nahledy: vec![(1, vec![]), (2, vec![])],
+            oznacene: vec![2, 1],
+        }
+        .jen_zachytne()
+        .unwrap();
+        assert_eq!(d.oznacene, [2]);
+        assert_eq!(d.nahledy.len(), 1);
+        assert!(
+            Dotaz {
+                oznacene: vec![1],
+                ..d
+            }
+            .jen_zachytne()
+            .is_err()
+        );
+    }
+    #[test]
+    fn kontrola_rozpoctu() {
+        let d = DotazRozpoctu {
+            useky: vec![(0, 10), (10, 20)],
+            ..Default::default()
+        };
+        let v =
+            json!({"vysvetleni":"ok","useky":[{"od":0,"do_":10,"p25":0.1,"p50":0.3,"p75":0.9}]});
+        assert!(d.odpoved(json!(["ok", []])).is_err());
+        assert!(
+            d.odpoved(json!({"vysvetleni":"ok","useky":[[0,10,0.1,0.3,0.9]]}))
+                .is_err()
+        );
+        let n = d.odpoved(v.clone()).unwrap();
+        assert_eq!(n.useky[&0].body, [0.1, 0.3, 0.9]);
+        assert!(!n.useky.contains_key(&10));
+        for (k, h) in [
+            ("od", json!(1)),
+            ("p25", json!(-1)),
+            ("p50", json!(0.99)),
+            ("p75", json!(2)),
+            ("jine", json!(0)),
+            ("p25", Value::Null),
+        ] {
+            let mut spatne = v.clone();
+            spatne["useky"][0][k] = h;
+            assert!(d.odpoved(spatne).is_err());
+        }
+        assert!(
+            d.odpoved(json!({"vysvetleni":"","useky":[],"jine":1}))
+                .is_err()
+        );
+        assert!(
+            d.odpoved(json!({"vysvetleni":"","useky":[v["useky"][0],v["useky"][0]]}))
+                .is_err()
+        );
+    }
+}

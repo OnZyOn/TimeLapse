@@ -16,9 +16,19 @@ pub enum RezimStabilizace {
     Plynule,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProfilZaberu {
+    Stativ,
+    Kolejnice,
+    StativVitr,
+    Dron,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Stabilizace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profil: Option<ProfilZaberu>,
     pub zapnuto: bool,
     /// Starší projekty zachovají původní přiblížení.
     #[serde(default)]
@@ -39,6 +49,7 @@ pub struct Stabilizace {
 impl Default for Stabilizace {
     fn default() -> Self {
         Self {
+            profil: None,
             zapnuto: true,
             dokresleni: true,
             rezim: Default::default(),
@@ -462,6 +473,25 @@ fn vyhlad(y: &[f64], perioda: f64) -> Vec<f64> {
 }
 
 impl Stabilizace {
+    pub fn profil_zaberu(&self) -> ProfilZaberu {
+        self.profil.unwrap_or(match (self.dokresleni, self.rezim) {
+            (true, _) => ProfilZaberu::Dron,
+            (_, RezimStabilizace::Zamknout) => ProfilZaberu::Stativ,
+            (_, RezimStabilizace::Plynule) => ProfilZaberu::Kolejnice,
+        })
+    }
+
+    pub fn nastav_profil(&mut self, profil: ProfilZaberu) {
+        self.profil = Some(profil);
+        self.rezim = match profil {
+            ProfilZaberu::Stativ | ProfilZaberu::StativVitr => RezimStabilizace::Zamknout,
+            ProfilZaberu::Kolejnice => RezimStabilizace::Plynule,
+            ProfilZaberu::Dron => self.rezim,
+        };
+        self.dokresleni = profil == ProfilZaberu::Dron;
+        self.zkresleni_auto = self.dokresleni;
+    }
+
     pub fn omez(&mut self) {
         let m = |x: &mut f32, a: f32, b: f32, v: f32| {
             *x = if x.is_finite() { x.clamp(a, b) } else { v };

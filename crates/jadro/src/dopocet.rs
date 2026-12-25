@@ -175,6 +175,7 @@ impl Projekt {
         let n = self.snimky.len();
         let d = &mut self.deflicker;
         posun_mapu(&mut self.klice, p, pocet, n);
+        self.rozlozeni.retain(|_, r| r.do_ < p);
         posun_mapu(&mut d.dlouhodoba, p, pocet, n);
         let posun = |i: &mut usize| {
             if *i >= p {
@@ -378,6 +379,7 @@ mod testy {
         assert!(h.vpred(&mut p) && p.ma_dopocet());
         p.oznac_poskozeny(2, true);
         p.uloz(d.path()).unwrap();
+        p.verze = 3;
         assert_eq!(Projekt::otevri(d.path()).unwrap(), p);
         assert_eq!(p.chybejici().len(), 2);
         for i in 0..3 {

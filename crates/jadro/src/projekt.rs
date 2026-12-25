@@ -10,6 +10,8 @@ pub type Oblast = [f32; 4];
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NastaveniDeflickeru {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nebe: bool,
     pub zapnuto: bool,
     /// Prázdné znamená celý snímek.
     pub oblasti: Vec<Oblast>,
@@ -37,6 +39,7 @@ pub struct NastaveniDeflickeru {
 impl Default for NastaveniDeflickeru {
     fn default() -> Self {
         Self {
+            nebe: false,
             zapnuto: true,
             oblasti: vec![],
             perioda: 30.,
@@ -241,7 +244,16 @@ pub struct VolbyRaw {
     pub zaklad: f32,
 }
 
-pub const VERZE_PROJEKTU: u32 = 3;
+pub const VERZE_PROJEKTU: u32 = 4;
+pub const MAX_ZACHYTNYCH: usize = 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Rozlozeni {
+    /// Pravý konec chrání před použitím na jiný úsek po změně klíčů.
+    pub do_: usize,
+    /// Podíl změny ve čtvrtině, polovině a třech čtvrtinách úseku.
+    pub body: [f32; 3],
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Projekt {
@@ -259,6 +271,8 @@ pub struct Projekt {
     pub skvrny: Vec<crate::Skvrna>,
     #[serde(default)]
     pub klice: BTreeMap<usize, Upravy>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rozlozeni: BTreeMap<usize, Rozlozeni>,
     #[serde(default)]
     pub deflicker: NastaveniDeflickeru,
     /// Stejně dlouhé jako `snimky`, nebo prázdné před výpočtem.
@@ -278,16 +292,96 @@ impl Projekt {
             stabilizace: None,
             skvrny: vec![],
             klice: BTreeMap::new(),
+            rozlozeni: BTreeMap::new(),
             deflicker: Default::default(),
             korekce: vec![],
             export: Default::default(),
         }
     }
+    pub fn rozmisti_zachytne(&mut self, pocet: usize) {
+        let n = self.snimky.len();
+        let k = pocet.clamp(1, MAX_ZACHYTNYCH).min(n);
+        self.uklid_rozlozeni();
+        self.klice = (0..k)
+            .map(|j| {
+                let i = if k == 1 {
+                    0
+                } else {
+                    (j * (n - 1) + (k - 1) / 2) / (k - 1)
+                };
+                (i, self.upravy(i))
+            })
+            .collect();
+        self.uklid_rozlozeni();
+    }
+
+    pub fn dopln_zachytnou(&mut self) -> bool {
+        self.klice.is_empty() && self.pridej_zachytnou(0)
+    }
+
+    pub fn pridej_zachytnou(&mut self, i: usize) -> bool {
+        if i >= self.snimky.len()
+            || self.klice.len() >= MAX_ZACHYTNYCH
+            || self.klice.contains_key(&i)
+        {
+            return false;
+        }
+        self.uklid_rozlozeni();
+        let u = self.upravy(i);
+        self.klice.insert(i, u);
+        self.uklid_rozlozeni();
+        true
+    }
+
+    pub fn odeber_zachytnou(&mut self, i: usize) -> bool {
+        self.uklid_rozlozeni();
+        if self.klice.len() <= 1 || self.klice.remove(&i).is_none() {
+            return false;
+        }
+        self.uklid_rozlozeni();
+        true
+    }
+
+    pub fn presun_zachytnou(&mut self, z: usize, na: usize) -> bool {
+        if na >= self.snimky.len() || self.klice.contains_key(&na) {
+            return false;
+        }
+        self.uklid_rozlozeni();
+        let Some(u) = self.klice.remove(&z) else {
+            return false;
+        };
+        self.klice.insert(na, u);
+        self.uklid_rozlozeni();
+        true
+    }
+
+    pub fn nastav_rozlozeni(&mut self, leva: usize, mut body: [f32; 3]) {
+        if body.iter().any(|v| v.is_nan()) || !self.klice.contains_key(&leva) {
+            return;
+        }
+        let Some((&do_, _)) = self.klice.range(leva..).nth(1) else {
+            return;
+        };
+        body = body.map(|v| v.clamp(0., 1.));
+        body.sort_by(f32::total_cmp);
+        self.rozlozeni.insert(leva, Rozlozeni { do_, body });
+    }
+
+    pub fn uklid_rozlozeni(&mut self) {
+        self.rozlozeni.retain(|&i, r| {
+            let mut k = self.klice.range(i..);
+            k.next().is_some_and(|(&j, _)| i == j)
+                && k.next().is_some_and(|(&j, _)| j == r.do_)
+                && r.body.iter().all(|v| (0.0..=1.0).contains(v))
+                && r.body.is_sorted()
+        });
+    }
+
     pub fn upravy(&self, snimek: usize) -> Upravy {
-        prolni(&self.klice, snimek)
+        upravy::prolni_v(&self.klice, snimek, &self.rozlozeni)
     }
     pub fn masky_snimku(&self, snimek: usize) -> Vec<crate::MaskaSnimku> {
-        crate::masky_snimku(&self.klice, snimek)
+        upravy::masky_v(&self.klice, snimek, &self.rozlozeni)
     }
     pub fn korekce(&self, snimek: usize) -> Korekce {
         if self.deflicker.zapnuto {
@@ -302,8 +396,17 @@ impl Projekt {
         std::fs::create_dir_all(slozka)?;
         let mut t = tempfile::NamedTempFile::new_in(slozka)?;
         let mut zapis = self.clone();
-        zapis.verze = if self.ma_dopocet() {
+        zapis.uklid_rozlozeni();
+        zapis.verze = if !zapis.rozlozeni.is_empty()
+            || self.deflicker.nebe
+            || self
+                .stabilizace
+                .as_ref()
+                .is_some_and(|s| s.profil.is_some())
+        {
             VERZE_PROJEKTU
+        } else if self.ma_dopocet() {
+            3
         } else if self.skvrny.is_empty()
             && self.stabilizace.is_none()
             && self.export.rozliseni != Rozliseni::K16
@@ -353,6 +456,7 @@ impl Projekt {
         d.rucni_skoky.retain(|&i| i < n);
         d.dlouhodoba.retain(|i, _| *i < n);
         p.klice.retain(|i, _| *i < n);
+        p.uklid_rozlozeni();
         p.klice.values_mut().for_each(Upravy::omez);
         p.skvrny.truncate(crate::SKVRN);
         for s in &mut p.skvrny {
@@ -737,5 +841,134 @@ mod tests {
         p.nazev = "B".into();
         assert!(h.zpet(&mut p) && p.nazev == "Západ" && !h.lze_zpet());
         assert!(h.vpred(&mut p) && p.nazev == "B" && !h.lze_vpred());
+    }
+}
+
+#[cfg(test)]
+mod zachytne_testy {
+    use super::*;
+    fn rada() -> Projekt {
+        let s = Snimek {
+            fotky: vec![Fotka {
+                cesta: "a.jpg".into(),
+                meta: Default::default(),
+            }],
+            reference: 0,
+            vynechan: false,
+            jen_reference: false,
+            dopocet: None,
+        };
+        Projekt::novy("Test", vec![s; 101])
+    }
+
+    #[test]
+    fn zmeny_klicu() {
+        let mut p = rada();
+        assert!(p.dopln_zachytnou());
+        assert!(!p.dopln_zachytnou());
+        assert!(!p.odeber_zachytnou(0));
+        p.klice.get_mut(&0).unwrap().expozice = 1.5;
+        p.rozmisti_zachytne(5);
+        assert_eq!(
+            p.klice.keys().copied().collect::<Vec<_>>(),
+            [0, 25, 50, 75, 100]
+        );
+        assert!(p.klice.values().all(|u| u.expozice == 1.5));
+        p.klice.get_mut(&100).unwrap().expozice = 3.;
+        p.rozmisti_zachytne(2);
+        assert_eq!(p.klice[&0].expozice, 1.5);
+        assert!(!p.presun_zachytnou(100, 0));
+        assert!(p.presun_zachytnou(100, 90));
+        assert_eq!(p.klice[&90].expozice, 3.);
+        p.rozmisti_zachytne(15);
+        assert_eq!(p.klice.len(), 10);
+        assert!(!p.pridej_zachytnou(1));
+    }
+
+    #[test]
+    fn cas_a_masky() {
+        let mut p = rada();
+        p.rozmisti_zachytne(2);
+        let u = p.klice.get_mut(&100).unwrap();
+        u.expozice = 4.;
+        u.tonovani.kola[0].sytost = 50.;
+        u.krivky_rgb.0[0][2] = 0.6;
+        u.masky.push(Maska {
+            id: 1,
+            tvar: Tvar::Elipsa {
+                stred: [0.5; 2],
+                polomery: [0.2; 2],
+                uhel: 0.,
+            },
+            mekkost: 50.,
+            sila: 100.,
+            obratit: false,
+            jas: None,
+            upravy: Default::default(),
+        });
+        for i in 0..=100 {
+            let stary = prolni(&p.klice, i);
+            // Původní Hermitova interpolace mezi 0 a 4 EV bez změny času.
+            let t = i as f32 / 100.;
+            let (t2, t3) = (t * t, t * t * t);
+            let ev = (t3 - 2. * t2 + t) * 100. * 0.04
+                + (3. * t2 - 2. * t3) * 4.
+                + (t3 - t2) * 100. * 0.04;
+            assert_eq!(p.upravy(i).expozice.to_bits(), ev.to_bits());
+            assert_eq!(p.upravy(i), stary);
+            assert_eq!(p.masky_snimku(i), masky_snimku(&p.klice, i));
+        }
+        p.nastav_rozlozeni(0, [2., -1., 0.25]);
+        p.nastav_rozlozeni(0, [f32::NAN; 3]);
+        assert_eq!(p.rozlozeni[&0].body, [0., 0.25, 1.]);
+        assert_eq!(p.upravy(0), p.klice[&0]);
+        assert_eq!(p.upravy(100), p.klice[&100]);
+        assert_eq!(p.upravy(50), prolni(&p.klice, 25));
+        assert_eq!(p.masky_snimku(50), masky_snimku(&p.klice, 25));
+        assert_eq!(p.upravy(50).masky.len(), 1);
+        assert!((1..=100).all(|i| p.upravy(i).expozice >= p.upravy(i - 1).expozice));
+        let puvodni = p.upravy(50);
+        assert!(p.pridej_zachytnou(50));
+        assert_eq!(p.klice[&50], puvodni);
+        assert!(p.rozlozeni.is_empty());
+        p.nastav_rozlozeni(0, [0.; 3]);
+        p.klice.remove(&50);
+        assert_eq!(p.upravy(50), prolni(&p.klice, 50));
+        p.uklid_rozlozeni();
+        assert!(p.rozlozeni.is_empty());
+    }
+
+    #[test]
+    fn verze_a_profil() {
+        let d = tempfile::tempdir().unwrap();
+        let ulozeny = |p: &Projekt| {
+            p.uloz(d.path()).unwrap();
+            Projekt::otevri(d.path()).unwrap()
+        };
+        let mut p = rada();
+        assert_eq!(ulozeny(&p).verze, 1);
+        let json = std::fs::read_to_string(d.path().join("projekt.json")).unwrap();
+        assert!(!json.contains("nebe") && !json.contains("rozlozeni"));
+        p.deflicker.nebe = true;
+        assert_eq!(ulozeny(&p).verze, 4);
+        p.deflicker.nebe = false;
+        p.rozmisti_zachytne(2);
+        p.nastav_rozlozeni(0, [0.; 3]);
+        assert_eq!(ulozeny(&p).verze, 4);
+        p.rozlozeni.clear();
+        p.stabilizace = Some(Stabilizace::default());
+        let q = ulozeny(&p);
+        assert_eq!(q.verze, 2);
+        let mut s = q.stabilizace.unwrap();
+        assert_eq!(s.profil_zaberu(), ProfilZaberu::Dron);
+        s.dokresleni = false;
+        assert_eq!(s.profil_zaberu(), ProfilZaberu::Stativ);
+        s.rezim = RezimStabilizace::Plynule;
+        assert_eq!(s.profil_zaberu(), ProfilZaberu::Kolejnice);
+        s.nastav_profil(ProfilZaberu::StativVitr);
+        assert_eq!(s.rezim, RezimStabilizace::Zamknout);
+        assert!(!s.zkresleni_auto);
+        p.stabilizace = Some(s);
+        assert_eq!(ulozeny(&p).verze, 4);
     }
 }
