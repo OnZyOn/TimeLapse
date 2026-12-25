@@ -135,6 +135,12 @@ pub struct NastaveniExportu {
     pub rozmazani: u8,
     /// 1 až 100.
     pub kvalita: u8,
+    /// Kolik sekund začátku se prolne přes konec, aby video šlo plynule dokola. 0 vypnuto, jinak 1 až 30.
+    #[serde(skip_serializing_if = "nula")]
+    pub prolnuti: u8,
+}
+fn nula(x: &u8) -> bool {
+    *x == 0
 }
 impl Default for NastaveniExportu {
     fn default() -> Self {
@@ -148,11 +154,20 @@ impl Default for NastaveniExportu {
             fps: 25,
             rozmazani: 1,
             kvalita: 85,
+            prolnuti: 0,
         }
     }
 }
 
 impl NastaveniExportu {
+    /// Kolik snímků se při celém exportu prolne ze začátku do konce, nejvýš polovina.
+    /// O tolik je pak video kratší.
+    pub fn prolnute_snimky(&self, snimku: usize) -> usize {
+        (self.fps as usize)
+            .saturating_mul(usize::from(self.prolnuti))
+            .min(snimku / 2)
+    }
+
     pub fn format_cile(&self) -> Format {
         match self.cil {
             CilExportu::Vlastni => self.format,
@@ -244,7 +259,7 @@ pub struct VolbyRaw {
     pub zaklad: f32,
 }
 
-pub const VERZE_PROJEKTU: u32 = 5;
+pub const VERZE_PROJEKTU: u32 = 6;
 pub const MAX_ZACHYTNYCH: usize = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -398,8 +413,10 @@ impl Projekt {
         let mut zapis = self.clone();
         zapis.uklid_rozlozeni();
         let mereni = self.stabilizace.as_ref().and_then(|s| s.mereni.as_ref());
-        zapis.verze = if mereni.is_some_and(|m| !m.priblizne.is_empty()) {
+        zapis.verze = if self.export.prolnuti > 0 {
             VERZE_PROJEKTU
+        } else if mereni.is_some_and(|m| !m.priblizne.is_empty()) {
+            5
         } else if !zapis.rozlozeni.is_empty()
             || self.deflicker.nebe
             || self
@@ -486,6 +503,7 @@ impl Projekt {
         e.fps = e.fps.clamp(1, 240);
         e.rozmazani = e.rozmazani.clamp(1, 9);
         e.kvalita = e.kvalita.clamp(1, 100);
+        e.prolnuti = e.prolnuti.min(30);
         p.klice.retain(|i, _| *i < n);
         p.uklid_rozlozeni();
         p.klice.values_mut().for_each(Upravy::omez);
@@ -1062,6 +1080,34 @@ mod zachytne_testy {
         p.stabilizace = Some(s);
         assert_eq!(ulozeny(&p).verze, 4);
     }
+    #[test]
+    fn prolnuti_konce_se_zacatkem() {
+        let d = tempfile::tempdir().unwrap();
+        let ulozeny = |p: &Projekt| {
+            p.uloz(d.path()).unwrap();
+            let json = std::fs::read_to_string(d.path().join("projekt.json")).unwrap();
+            (Projekt::otevri(d.path()).unwrap(), json)
+        };
+        let mut p = rada();
+        let (q, json) = ulozeny(&p);
+        assert_eq!((q.verze, q.export.prolnuti), (1, 0));
+        assert!(!json.contains("prolnuti"));
+        p.export.prolnuti = 30;
+        let (q, _) = ulozeny(&p);
+        assert_eq!((q.verze, q.export.prolnuti), (6, 30));
+        p.export.prolnuti = 200;
+        assert_eq!(ulozeny(&p).0.export.prolnuti, 30);
+
+        let mut n = NastaveniExportu::default();
+        assert_eq!(n.prolnute_snimky(1000), 0);
+        n.prolnuti = 2;
+        assert_eq!(n.prolnute_snimky(1000), 50);
+        assert_eq!(n.prolnute_snimky(100), 50);
+        assert_eq!(n.prolnute_snimky(31), 15);
+        assert_eq!(n.prolnute_snimky(1), 0);
+        assert_eq!(n.prolnute_snimky(0), 0);
+    }
+
     #[test]
     fn projekt_1_4_se_zmerenym_stativem_ve_vetru() {
         let d = tempfile::tempdir().unwrap();
