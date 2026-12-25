@@ -18,6 +18,7 @@ use rawler::{
     tags::DngTag,
 };
 use rayon::prelude::*;
+use std::hint::select_unpredictable as vyber;
 use std::{
     array::from_fn,
     fs::{self, File},
@@ -376,6 +377,23 @@ impl Optika {
             }
         }
     }
+    fn body(&self, x: f32, y: f32, w: f32, h: f32) -> [(f32, f32); 3] {
+        let [u, v] = self.stred;
+        let (dx, dy, r) = polomer(x, y, w, h, u, v);
+        let l = ((u.max(1. - u) * w).powi(2) + (v.max(1. - v) * h).powi(2)).sqrt();
+        let bod = |[a, b, c, d, e, f]: [f32; 6]| {
+            let z = a + r * (b + r * (c + r * d));
+            (
+                u * w + dx * z + (2. * e * dx * dy + f * (3. * dx * dx + dy * dy)) / l,
+                v * h + dy * z + (2. * f * dx * dy + e * (3. * dy * dy + dx * dx)) / l,
+            )
+        };
+        match self.warp.as_slice() {
+            [a, b, c] if a != b || a != c => [bod(*a), bod(*b), bod(*c)],
+            [a, ..] => [bod(*a); 3],
+            [] => [(x, y); 3],
+        }
+    }
     fn zisk(&self, x: f32, y: f32, w: f32, h: f32) -> V {
         let mut g = [1.; 3];
         if let Some([a, b, c, d, e, u, v]) = self.vineta {
@@ -492,11 +510,25 @@ fn mozaika(r: RawImage, pul: bool) -> Vysledek<Vec<V>> {
             })
             .collect());
     }
-    let data = (0..w * h)
-        .into_par_iter()
-        .map(|i| vzorek(i, i / w % 2 * 2 + i % 2))
-        .collect();
+    let mut data = vec![0.; w * h];
+    data.par_chunks_mut(w).enumerate().for_each(|(y, radek)| {
+        let k = y % 2 * 2;
+        let zac = y * w;
+        for (x, z) in radek.iter_mut().enumerate() {
+            *z = vzorek(zac + x, k + x % 2);
+        }
+    });
+    drop(r.data);
     let p = PixF32::new_with(data, w, h);
+    if cfg.sensor == SensorType::Bayer && cfg.cfa.width == 2 && cfg.cfa.height == 2 {
+        let barvy = from_fn(|i| cfg.cfa.color_at(i / 2, i % 2));
+        if matches!(
+            barvy,
+            [0, 1, 1, 2] | [2, 1, 1, 0] | [1, 2, 0, 1] | [1, 0, 2, 1]
+        ) {
+            return Ok(ppg(p.pixels(), w, h, barvy));
+        }
+    }
     Ok(match cfg.sensor {
         SensorType::Bayer => PPGDemosaic::new().demosaic(&p, &cfg.cfa, &cfg.colors, p.rect()),
         SensorType::Xtrans => {
@@ -505,6 +537,127 @@ fn mozaika(r: RawImage, pul: bool) -> Vysledek<Vec<V>> {
     }
     .data)
 }
+// PPG na dvou skalárních rovinách. Pro dopočet R/B stačí původní vzorky
+// a zelená v místech R/B. Oba směry čtou jen hotové řádky.
+fn ppg(p: &[f32], w: usize, h: usize, barvy: [usize; 4]) -> Vec<V> {
+    let okraj = |x: usize, y: usize| {
+        let mut suma = [0.; 3];
+        let mut pocet = [0u8; 3];
+        for j in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+            for i in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                let k = barvy[j % 2 * 2 + i % 2];
+                suma[k] += p[j * w + i];
+                pocet[k] += 1;
+            }
+        }
+        let k = barvy[y % 2 * 2 + x % 2];
+        from_fn(|i| {
+            if i == k {
+                p[y * w + x]
+            } else {
+                suma[i] / pocet[i].max(1) as f32
+            }
+        })
+    };
+    // Každý pás potřebuje navíc jen jeden zelený řádek na každé straně.
+    const RADKU: usize = 32;
+    let mut rgb = vec![[0.; 3]; p.len()];
+    rgb.par_chunks_mut(w * RADKU)
+        .enumerate()
+        .for_each_init(Vec::new, |zelena, (cislo, pas)| {
+            let zac = cislo * RADKU;
+            let prvni_radek = zac.saturating_sub(1);
+            let konec = (zac + pas.len() / w + 1).min(h);
+            zelena.resize((konec - prvni_radek) * w, 0.);
+            for (y, g) in (prvni_radek..konec).zip(zelena.chunks_mut(w)) {
+                if w < 7 || y < 2 || y + 2 >= h {
+                    continue;
+                }
+                let prvni = 2 + usize::from(barvy[y % 2 * 2] == 1);
+                for x in (prvni..w - 2).step_by(2) {
+                    if y == 2 || y == h - 3 || x == 2 || x == w - 3 {
+                        g[x] = okraj(x, y)[1];
+                        continue;
+                    }
+                    let i = y * w + x;
+                    let c = p[i];
+                    let (s, v, z, j) = (p[i - w], p[i + 1], p[i - 1], p[i + w]);
+                    let (ss, vv, zz, jj) = (p[i - 2 * w], p[i + 2], p[i - 2], p[i + 2 * w]);
+                    let a = (s - j).abs();
+                    let b = (z - v).abs();
+                    let ds = 2. * (c - ss).abs() + a;
+                    let dv = 2. * (c - vv).abs() + b;
+                    let dz = 2. * (c - zz).abs() + b;
+                    let dj = 2. * (c - jj).abs() + a;
+                    // Při shodě rozhoduje pořadí sever, východ, západ, jih.
+                    let zmensi = |a: f32, b: f32| vyber(a < b, a, b);
+                    let d = zmensi(zmensi(ds, dv), zmensi(dz, dj));
+                    g[x] = 0.25
+                        * vyber(
+                            d == ds,
+                            3. * s + j + c - ss,
+                            vyber(
+                                d == dv,
+                                3. * v + z + c - vv,
+                                vyber(d == dz, 3. * z + v + c - zz, 3. * j + s + c - jj),
+                            ),
+                        );
+                }
+            }
+            let g = &zelena[..];
+            for (y, radek) in (zac..).zip(pas.chunks_mut(w)) {
+                let posun = (y - prvni_radek) * w;
+                if w < 7 || y < 3 || y + 3 >= h {
+                    for (x, q) in radek.iter_mut().enumerate() {
+                        *q = okraj(x, y)
+                    }
+                    continue;
+                }
+                for x in (0..3).chain(w - 3..w) {
+                    radek[x] = okraj(x, y)
+                }
+                let k = y % 2 * 2;
+                let prvni = 3 + usize::from(barvy[k + 1] == 1);
+                let prvni_zelena = 3 + usize::from(barvy[k + 1] != 1);
+                let cervena = barvy[k + prvni % 2] == 0;
+                let pixel = |a, b, c| if cervena { [a, b, c] } else { [c, b, a] };
+                for x in (prvni_zelena..w - 3).step_by(2) {
+                    let i = y * w + x;
+                    let j = posun + x;
+                    let osa = |d: usize| odstin(g[j - d], p[i], g[j + d], p[i - d], p[i + d]);
+                    radek[x] = pixel(osa(1), p[i], osa(w));
+                }
+                for x in (prvni..w - 3).step_by(2) {
+                    let i = y * w + x;
+                    let j = posun + x;
+                    let rozdil = |d: usize| {
+                        (p[i - d] - p[i + d]).abs()
+                            + (p[i - 2 * d] - p[i]).abs()
+                            + (p[i] - p[i + 2 * d]).abs()
+                            + (g[j - d] - g[j]).abs()
+                            + (g[j] - g[j + d]).abs()
+                    };
+                    let d = vyber(rozdil(w - 1) < rozdil(w + 1), w - 1, w + 1);
+                    radek[x] = pixel(
+                        p[i],
+                        g[j],
+                        odstin(g[j - d], g[j], g[j + d], p[i - d], p[i + d]),
+                    );
+                }
+            }
+        });
+    rgb
+}
+
+#[inline]
+fn odstin(a: f32, b: f32, c: f32, x: f32, y: f32) -> f32 {
+    vyber(
+        ((a < b) & (b < c)) | ((a > b) & (b > c)),
+        x + (y - x) * (b - a) / (c - a),
+        (x + y) * 0.5 + (2. * b - a - c) * 0.25,
+    )
+}
+
 fn otoc(x: u32, y: u32, w: u32, h: u32, o: u16) -> (u32, u32) {
     let (x, y) = if (5..=8).contains(&o) { (y, x) } else { (x, y) };
     (
@@ -519,6 +672,79 @@ fn otoc(x: u32, y: u32, w: u32, h: u32, o: u16) -> (u32, u32) {
             y
         },
     )
+}
+#[inline]
+fn barva(mut q: V, g: V, m: &M, b: V) -> [f32; 4] {
+    let svetla = ((q[1] - 0.92) * 12.5).clamp(0., 1.);
+    for k in 0..3 {
+        q[k] *= g[k]
+    }
+    let jas = q[1];
+    let rgb = mv(m, &from_fn(|k| q[k] * (1. - svetla) + b[k] * jas * svetla));
+    [rgb[0], rgb[1], rgb[2], 1.]
+}
+// Souvislé řádky při měřítku 1:1. Jednotkový řádek bez mapy udržuje
+// stejnou vektorizovatelnou smyčku pro oba případy.
+fn primo(
+    p: &[V],
+    rw: usize,
+    [sirka, vyska]: [usize; 2],
+    m: M,
+    b: V,
+    mapa: Option<&Mapa>,
+) -> Vec<[f16; 4]> {
+    use half::slice::HalfFloatSliceExt;
+    let (aw, ah) = (sirka as f32, vyska as f32);
+    // Vodorovná interpolace se opakuje pro všechny řádky v pásu mapy.
+    let zisky: Vec<V> = mapa
+        .map(|m| {
+            (0..m.h * sirka)
+                .map(|i| {
+                    let x = (i % sirka) as f32 + 0.5;
+                    let a = ((x / aw - m.x) * m.dx).clamp(0., (m.w - 1) as f32);
+                    let j = a as usize;
+                    let u = a - j as f32;
+                    from_fn(|k| {
+                        let p = (i / sirka * m.w + j) * m.kanaly + k % m.kanaly;
+                        let q = if j + 1 < m.w { p + m.kanaly } else { p };
+                        m.data[p] * (1. - u) + m.data[q] * u
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_else(|| vec![[1.; 3]; sirka]);
+    let mut data = vec![[f16::ZERO; 4]; sirka * vyska];
+    data.par_chunks_mut(sirka).enumerate().for_each(|(y, out)| {
+        let zac = y * rw;
+        let radek = &p[zac..zac + sirka];
+        let mut buf = [[0.; 4]; 128];
+        let (j, l, v) = mapa
+            .map(|m| {
+                let a = (((y as f32 + 0.5) / ah - m.y) * m.dy).clamp(0., (m.h - 1) as f32);
+                let j = a as usize;
+                (j * sirka, (j + 1).min(m.h - 1) * sirka, a - j as f32)
+            })
+            .unwrap_or((0, 0, 0.));
+        for (i, d) in out.chunks_mut(128).enumerate() {
+            let rgb = &mut buf[..d.len()];
+            let start = i * 128;
+            let vstup = &radek[start..start + d.len()];
+
+            let a = &zisky[j + start..j + start + d.len()];
+            let c = &zisky[l + start..l + start + d.len()];
+            for x in 0..rgb.len() {
+                rgb[x] = barva(
+                    vstup[x],
+                    from_fn(|k| a[x][k] * (1. - v) + c[x][k] * v),
+                    &m,
+                    b,
+                );
+            }
+            d.as_flattened_mut()
+                .convert_from_f32_slice(rgb.as_flattened());
+        }
+    });
+    data
 }
 fn vyvolej(c: &Path, max: u32, v: Option<&VolbyRaw>) -> Vysledek<Obraz> {
     let (r, ev, opt) = raw(c, false)?;
@@ -561,76 +787,78 @@ fn vyvolej(c: &Path, max: u32, v: Option<&VolbyRaw>) -> Vysledek<Obraz> {
     let n = sx.round().max(1.) as usize;
     // U nezkreslené geometrie počítáme přesný plošný průměr i pro neceločíselné měřítko.
     let bez_warpu = opt.warp.iter().all(|k| *k == [1., 0., 0., 0., 0., 0.]);
+    // U velkých map ponecháme výpočet po pixelech kvůli paměti.
+    if bez_warpu
+        && o == 1
+        && sx == 1.
+        && sy == 1.
+        && ox.fract() == 0.
+        && oy.fract() == 0.
+        && opt.vineta.is_none()
+        && opt.mapy.len() <= 1
+        && opt.mapy.first().is_none_or(|m| m.h <= 128)
+    {
+        let zac = oy as usize * rw + ox as usize;
+        let data = primo(
+            &p[zac..],
+            rw,
+            [w as usize, h as usize],
+            m,
+            b,
+            opt.mapy.first(),
+        );
+        return Ok(Obraz::novy(ow, oh, data));
+    }
     let data = (0..ow as usize * oh as usize)
         .into_par_iter()
         .map(|i| {
             let (x, y) = otoc(i as u32 % ow, i as u32 / ow, w, h, o);
             let (x, y) = ((x as f32 + 0.5) * sx, (y as f32 + 0.5) * sy);
-            let mut q: V =
-                if bez_warpu && sx == 1. && sy == 1. && ox.fract() == 0. && oy.fract() == 0. {
-                    p[(y + oy) as usize * rw + (x + ox) as usize]
-                } else if bez_warpu && sx >= 1. && sy >= 1. {
-                    let x0 = x + ox - sx * 0.5;
-                    let y0 = y + oy - sy * 0.5;
-                    let x1 = x0 + sx;
-                    let y1 = y0 + sy;
-                    let mut suma = [0.; 3];
-                    for j in y0 as usize..(y1.ceil() as usize).min(rh) {
-                        let dy = y1.min((j + 1) as f32) - y0.max(j as f32);
-                        for i in x0 as usize..(x1.ceil() as usize).min(rw) {
-                            let vaha = (x1.min((i + 1) as f32) - x0.max(i as f32)) * dy;
-                            for k in 0..3 {
-                                suma[k] += p[j * rw + i][k] * vaha
-                            }
+            let q: V = if bez_warpu && sx == 1. && sy == 1. && ox.fract() == 0. && oy.fract() == 0.
+            {
+                p[(y + oy) as usize * rw + (x + ox) as usize]
+            } else if bez_warpu && sx >= 1. && sy >= 1. {
+                let x0 = x + ox - sx * 0.5;
+                let y0 = y + oy - sy * 0.5;
+                let x1 = x0 + sx;
+                let y1 = y0 + sy;
+                let mut suma = [0.; 3];
+                for j in y0 as usize..(y1.ceil() as usize).min(rh) {
+                    let dy = y1.min((j + 1) as f32) - y0.max(j as f32);
+                    for i in x0 as usize..(x1.ceil() as usize).min(rw) {
+                        let vaha = (x1.min((i + 1) as f32) - x0.max(i as f32)) * dy;
+                        for k in 0..3 {
+                            suma[k] += p[j * rw + i][k] * vaha
                         }
                     }
-                    suma.map(|v| v / (sx * sy))
+                }
+                suma.map(|v| v / (sx * sy))
+            } else {
+                let body = if bez_warpu {
+                    [(x, y); 3]
                 } else {
-                    from_fn(|k| {
-                        let (mut xx, mut yy) = (x, y);
-                        if !bez_warpu {
-                            let [u, v] = opt.stred;
-                            let (dx, dy, r) = polomer(x, y, aw, ah, u, v);
-                            let [a, b, c, d, e, f] = opt.warp[k % opt.warp.len()];
-                            let z = a + r * (b + r * (c + r * d));
-                            let l = ((u.max(1. - u) * aw).powi(2) + (v.max(1. - v) * ah).powi(2))
-                                .sqrt();
-                            xx = u * aw
-                                + dx * z
-                                + (2. * e * dx * dy + f * (3. * dx * dx + dy * dy)) / l;
-                            yy = v * ah
-                                + dy * z
-                                + (2. * f * dx * dy + e * (3. * dy * dy + dx * dx)) / l;
-                        }
-                        if n == 1 {
-                            return vzorek(xx, yy, k);
-                        }
-                        let mut t = 0.;
-                        for j in 0..n {
-                            for i in 0..n {
-                                t += vzorek(
-                                    xx + ((i as f32 + 0.5) / n as f32 - 0.5) * sx,
-                                    yy + ((j as f32 + 0.5) / n as f32 - 0.5) * sy,
-                                    k,
-                                )
-                            }
-                        }
-                        t / (n * n) as f32
-                    })
+                    opt.body(x, y, aw, ah)
                 };
+                from_fn(|k| {
+                    let (xx, yy) = body[k];
+                    if n == 1 {
+                        return vzorek(xx, yy, k);
+                    }
+                    let mut t = 0.;
+                    for j in 0..n {
+                        for i in 0..n {
+                            t += vzorek(
+                                xx + ((i as f32 + 0.5) / n as f32 - 0.5) * sx,
+                                yy + ((j as f32 + 0.5) / n as f32 - 0.5) * sy,
+                                k,
+                            )
+                        }
+                    }
+                    t / (n * n) as f32
+                })
+            };
             let g = opt.zisk(x, y, aw, ah);
-            let svetla = ((q[1] - 0.92) * 12.5).clamp(0., 1.);
-            for k in 0..3 {
-                q[k] *= g[k]
-            }
-            let jas = q[1];
-            let rgb = mv(&m, &from_fn(|k| q[k] * (1. - svetla) + b[k] * jas * svetla));
-            [
-                f16::from_f32(rgb[0]),
-                f16::from_f32(rgb[1]),
-                f16::from_f32(rgb[2]),
-                f16::ONE,
-            ]
+            barva(q, g, &m, b).map(f16::from_f32)
         })
         .collect();
     Ok(Obraz::novy(ow, oh, data))
@@ -1247,4 +1475,82 @@ fn rgb8_shodne_s_rgba16() {
         })
         .collect();
     assert_eq!(nacti(&cesta, None, None).unwrap().data, stary);
+}
+
+#[test]
+fn shoda_ppg() {
+    for vzor in ["RGGB", "BGGR", "GBRG", "GRBG"] {
+        let cfa = rawler::CFA::new(vzor);
+        let barvy = from_fn(|i| cfa.color_at(i / 2, i % 2));
+        for (w, h) in [(6, 6), (7, 7), (8, 9), (9, 8), (16, 12), (35, 67)] {
+            let data = (0..w * h)
+                .map(|i| ((i * i * 17 + i * 31) % 101) as f32 / 100.)
+                .collect();
+            let p = PixF32::new_with(data, w, h);
+            let puvodni = PPGDemosaic::new().demosaic(&p, &cfa, &Default::default(), p.rect());
+            assert_eq!(ppg(p.pixels(), w, h, barvy), puvodni.data, "{vzor} {w}×{h}");
+        }
+        // Pro menší rozměry rawler odečítá šest od usize.
+        assert_eq!(ppg(&[0.5; 12], 3, 4, barvy), [[0.5; 3]; 12]);
+    }
+}
+
+#[test]
+fn shoda_optiky() {
+    let (w, h) = (259, 13);
+    let p: Vec<V> = (0..(w + 2) * h)
+        .map(|i| from_fn(|k| ((i * 7 + k * 41) % 111) as f32 / 100.))
+        .collect();
+    let m = [[1.4, -0.2, 0.1], [0.2, 0.9, -0.1], [0.3, -0.1, 1.1]];
+    let b = [0.6, 1., 0.8];
+    let mut opt = Optika {
+        stred: [0.45, 0.52],
+        ..Default::default()
+    };
+    for kanaly in [0, 1, 3] {
+        if kanaly > 0 {
+            opt.mapy = vec![Mapa {
+                w: 4,
+                h: 3,
+                kanaly,
+                k: 0,
+                x: 0.1,
+                y: 0.2,
+                dx: 4.,
+                dy: 3.,
+                data: (0..12 * kanaly).map(|i| 0.9 + i as f32 * 0.01).collect(),
+            }];
+        }
+        let data = primo(&p, w + 2, [w, h], m, b, opt.mapy.first());
+        for (i, pixel) in data.iter().enumerate() {
+            let (x, y) = (i % w, i / w);
+            let g = opt.zisk(x as f32 + 0.5, y as f32 + 0.5, w as f32, h as f32);
+            let q = p[y * (w + 2) + x];
+            let s = ((q[1] - 0.92) * 12.5).clamp(0., 1.);
+            let rgb = mv(
+                &m,
+                &from_fn(|k| q[k] * g[k] * (1. - s) + b[k] * (q[1] * g[1]) * s),
+            );
+            assert_eq!(*pixel, [rgb[0], rgb[1], rgb[2], 1.].map(f16::from_f32));
+        }
+    }
+    let a = [1., 0.02, -0.01, 0.003, 0.001, -0.002];
+    let b = [0.99, -0.04, 0.01, 0., 0., 0.];
+    for warp in [vec![a], vec![a; 3], vec![a, b, a]] {
+        opt.warp = warp;
+        for (x, y) in [(0.5, 0.5), (120.5, 6.5), (258.5, 12.5)] {
+            let (w, h) = (w as f32, h as f32);
+            let body = opt.body(x, y, w, h);
+            let [u, v] = opt.stred;
+            let (dx, dy, r) = polomer(x, y, w, h, u, v);
+            let l = ((u.max(1. - u) * w).powi(2) + (v.max(1. - v) * h).powi(2)).sqrt();
+            for (k, &bod) in body.iter().enumerate() {
+                let [a, b, c, d, e, f] = opt.warp[k % opt.warp.len()];
+                let z = a + r * (b + r * (c + r * d));
+                let xx = u * w + dx * z + (2. * e * dx * dy + f * (3. * dx * dx + dy * dy)) / l;
+                let yy = v * h + dy * z + (2. * f * dx * dy + e * (3. * dy * dy + dx * dx)) / l;
+                assert_eq!(bod, (xx, yy));
+            }
+        }
+    }
 }

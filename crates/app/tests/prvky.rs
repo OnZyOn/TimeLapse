@@ -226,3 +226,162 @@ fn galerie() {
     h.run_steps(3);
     uloz(&h.render().unwrap(), "galerie.png");
 }
+
+mod spolecne;
+
+fn tlacitko(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn kratky_tah(h: &mut Harness<'_, impl Sized>, od: egui::Pos2, do_: egui::Pos2) {
+    h.input_mut().events.extend([
+        tlacitko(od, true),
+        egui::Event::PointerMoved(do_),
+        tlacitko(do_, false),
+    ]);
+    h.step();
+}
+
+#[test]
+fn kratky_tah_posuvniku_je_jeden_krok_zpet() {
+    use spolecne::*;
+    let _c = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = s_projektem(d.path(), VELKE, 1., 4);
+    let stred = h.get_by_label("Expozice").rect().center();
+    assert!(p(&h).klice.is_empty());
+    kratky_tah(&mut h, stred + vec2(5., 0.), stred + vec2(35., 0.));
+    let expozice = p(&h).upravy(0).expozice;
+    assert!(expozice > 0.3);
+    h.state_mut().zpet(false);
+    assert!(p(&h).klice.is_empty());
+    h.state_mut().zpet(true);
+    assert_eq!(p(&h).upravy(0).expozice, expozice);
+    h.state_mut().zpet(true);
+    assert_eq!(p(&h).upravy(0).expozice, expozice);
+}
+
+fn zkusebni_posuvnik(povolen: bool, prekryti: Option<egui::Order>) -> Harness<'static, f32> {
+    let mut h = Harness::builder()
+        .with_size(vec2(400., 160.))
+        .with_step_dt(0.05)
+        .build_ui_state(
+            move |ui, v| {
+                ui.add_enabled_ui(povolen, |ui| {
+                    posuvnik(ui, "Zkouška", v, Rozsah::STO);
+                });
+                if let Some(poradi) = prekryti {
+                    egui::Area::new(egui::Id::unique("Překrytí"))
+                        .order(poradi)
+                        .fixed_pos(egui::pos2(190., 0.))
+                        .show(ui.ctx(), |ui| {
+                            ui.allocate_exact_size(vec2(100., 40.), egui::Sense::click());
+                        });
+                }
+            },
+            0.,
+        );
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn kratky_tah_zachova_uchop_a_pousti_i_mimo_drazku() {
+    let mut h = zkusebni_posuvnik(true, None);
+    let r = h.get_by_label("Zkouška").rect().shrink2(vec2(6., 0.));
+    let stisk = r.center() + vec2(8., 0.);
+    kratky_tah(&mut h, stisk, stisk + vec2(r.width() / 4., 0.));
+    assert_eq!(*h.state(), 50.);
+    let stisk = stisk + vec2(r.width() / 4., 0.);
+    kratky_tah(&mut h, stisk, stisk + vec2(r.width() / 8., 40.));
+    assert_eq!(*h.state(), 75.);
+    let od = r.center() - vec2(r.width() / 4., 0.);
+    h.input_mut()
+        .events
+        .extend([tlacitko(od, true), tlacitko(r.center(), false)]);
+    h.step();
+    assert_eq!(*h.state(), 0.);
+}
+
+#[test]
+fn kratky_tah_vyzaduje_stisk_na_povolenem_neprekrytem_posuvniku() {
+    for (povolen, prekryti) in [
+        (false, None),
+        (true, Some(egui::Order::Middle)),
+        (true, Some(egui::Order::Foreground)),
+    ] {
+        let mut h = zkusebni_posuvnik(povolen, prekryti);
+        let r = h.get_by_label("Zkouška").rect();
+        kratky_tah(&mut h, r.center(), r.right_center() - vec2(12., 0.));
+        assert_eq!(*h.state(), 0., "{povolen}, {prekryti:?}");
+    }
+    let mut h = zkusebni_posuvnik(true, None);
+    let r = h.get_by_label("Zkouška").rect();
+    let vedle = r.left_center() - vec2(12., 0.);
+    kratky_tah(&mut h, vedle, r.center() + vec2(40., 0.));
+    assert_eq!(*h.state(), 0.);
+    h.event(tlacitko(r.left_center() - vec2(12., 0.), true));
+    h.step();
+    h.event(tlacitko(r.center() + vec2(40., 0.), false));
+    h.step();
+    assert_eq!(*h.state(), 0.);
+}
+
+#[test]
+fn posuvnik_zachova_tuknuti_dvojklik_a_bezny_tah() {
+    let mut h = zkusebni_posuvnik(true, None);
+    let r = h.get_by_label("Zkouška").rect().shrink2(vec2(6., 0.));
+    let stred = r.center();
+    kratky_tah(&mut h, stred + vec2(8., 0.), stred + vec2(8., 0.));
+    assert_eq!(*h.state(), 0.);
+
+    h.run_steps(8);
+    let bod = stred + vec2(r.width() / 4., 0.);
+    kratky_tah(&mut h, bod, bod);
+    assert_eq!(*h.state(), 50.);
+    kratky_tah(&mut h, bod, bod);
+    assert_eq!(*h.state(), 0.);
+
+    h.event(tlacitko(stred + vec2(8., 0.), true));
+    h.step();
+    assert_eq!(*h.state(), 0.);
+    h.event(egui::Event::PointerMoved(bod + vec2(8., 0.)));
+    h.step();
+    assert_eq!(*h.state(), 50.);
+    h.event(tlacitko(bod + vec2(8., 0.), false));
+    h.step();
+    assert_eq!(*h.state(), 50.);
+}
+
+#[test]
+fn kratky_tah_i_tuknuti_na_okraji_jako_bezne() {
+    // Stisk na vnější polovině jezdce na začátku drážky.
+    let mut h = zkusebni_posuvnik(true, None);
+    let r = h.get_by_label("Zkouška").rect();
+    let kraj = r.left_center() + vec2(2., 0.);
+    let cil = r.center() + vec2(40., 0.);
+    kratky_tah(&mut h, kraj, cil);
+    let kratky = *h.state();
+    let mut h = zkusebni_posuvnik(true, None);
+    for e in [
+        tlacitko(kraj, true),
+        egui::Event::PointerMoved(cil),
+        tlacitko(cil, false),
+    ] {
+        h.event(e);
+        h.step();
+    }
+    assert!(kratky > 0.);
+    assert_eq!(*h.state(), kratky);
+
+    // Ťuknutí těsně pod posuvníkem patří podle egui ještě jemu.
+    let mut h = zkusebni_posuvnik(true, None);
+    let pod = egui::pos2(r.center().x + 80., r.bottom() + 3.);
+    kratky_tah(&mut h, pod, pod);
+    assert!(*h.state() > 0.);
+}

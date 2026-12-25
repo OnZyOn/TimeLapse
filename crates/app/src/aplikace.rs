@@ -703,11 +703,16 @@ impl Aplikace {
         let Some(p) = self.projekt() else {
             return false;
         };
-        let Some(c) = rfd::FileDialog::new()
+        let dialog = rfd::FileDialog::new()
             .set_title(jadro::t!("Uložit projekt", "Save project"))
-            .set_file_name(format!("{}.timelapse", bezpecny_nazev(&p.nazev)))
-            .save_file()
-        else {
+            .set_file_name(format!("{}.timelapse", bezpecny_nazev(&p.nazev)));
+        // Bez filtru by Windows nabídly anglické „All Files“.
+        #[cfg(windows)]
+        let dialog = dialog.add_filter(
+            jadro::t!("Projekt TimeLapse", "TimeLapse project"),
+            &["timelapse"],
+        );
+        let Some(c) = dialog.save_file() else {
             return false;
         };
         self.uloz_na_cestu(&c, dalsi)

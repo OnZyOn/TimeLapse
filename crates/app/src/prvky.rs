@@ -511,12 +511,16 @@ pub fn posuvnik_id(
     let o = ui.interact(drazka.expand2(vec2(6., 0.)), id, Sense::click_and_drag());
     let x_hodnoty = |v: f32| drazka.left() + m.podil(v) * drazka.width();
     let uchop = id.with("uchop");
+    let posun_uchopu = |x: f32, v: f32| {
+        let d = x_hodnoty(v) - x;
+        if d.abs() <= 9. { d } else { 0. }
+    };
+    let mut dvojklik = o.double_clicked();
     if o.is_pointer_button_down_on()
         && let Some(bod) = o.interact_pointer_pos()
     {
         let posun = ui.data(|d| d.get_temp::<f32>(uchop)).unwrap_or_else(|| {
-            let d = x_hodnoty(*v) - bod.x;
-            let d = if d.abs() <= 9. { d } else { 0. };
+            let d = posun_uchopu(bod.x, *v);
             ui.data_mut(|q| q.insert_temp(uchop, d));
             d
         });
@@ -525,13 +529,53 @@ pub fn posuvnik_id(
             *v = m.hodnota((bod.x + posun - drazka.left()) / drazka.width());
         }
     } else {
-        // Krátké ťuknutí: stisk i puštění přišly v jediném snímku, tažení je nevidělo.
-        if o.clicked()
-            && ui.input(|i| i.pointer.primary_pressed())
-            && let Some(bod) = o.interact_pointer_pos()
-            && (x_hodnoty(*v) - bod.x).abs() > 9.
-        {
-            *v = m.hodnota((bod.x - drazka.left()) / drazka.width());
+        // Když stisk i puštění přijdou v jednom snímku, egui tažení nezahájí.
+        let kratky_tah = ui.input(|i| {
+            let mut stisk = None;
+            let mut dvojice = None;
+            for udalost in &i.events {
+                if let egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    ..
+                } = *udalost
+                {
+                    if pressed {
+                        stisk = Some(pos);
+                    } else if let Some(od) = stisk.take() {
+                        dvojice = Some((od, pos));
+                    }
+                }
+            }
+            dvojice
+        });
+        if povoleno && let Some((od, do_)) = kratky_tah {
+            let ctx = ui.ctx();
+            let vrstva = ui.layer_id();
+            let prevod = ctx.layer_transform_from_global(vrstva).unwrap_or_default();
+            let odkud = prevod * od;
+            let kam = prevod * do_;
+            let mez_kliknuti = ctx.options(|q| q.input_options.max_click_dist);
+            let tuknuti = o.clicked() && od.distance(do_) <= mez_kliknuti;
+            // Ťuknutí přiřadilo egui i s tolerancí kolem okraje. U tahu určuje
+            // vlastníka místo stisku, puštění může být i mimo drážku.
+            let patri = tuknuti
+                || o.interact_rect.contains(odkud)
+                    && ctx.layer_id_at(od) == Some(vrstva)
+                    && ui.memory(|q| q.allows_interaction(vrstva));
+            dvojklik &= tuknuti;
+            if patri {
+                if tuknuti {
+                    // Krátké ťuknutí na jezdec hodnotu nemění.
+                    if (x_hodnoty(*v) - kam.x).abs() > 9. {
+                        *v = m.hodnota((kam.x - drazka.left()) / drazka.width());
+                    }
+                } else if odkud != kam {
+                    let posun = posun_uchopu(odkud.x, *v);
+                    *v = m.hodnota((kam.x + posun - drazka.left()) / drazka.width());
+                }
+            }
         }
         ui.data_mut(|d| d.remove::<f32>(uchop));
     }
@@ -553,7 +597,7 @@ pub fn posuvnik_id(
         }
     }
     let op = ui.interact(popis, id.with("popis"), Sense::click());
-    if o.double_clicked() || op.double_clicked() {
+    if dvojklik || op.double_clicked() {
         *v = m.vychozi;
     }
 
