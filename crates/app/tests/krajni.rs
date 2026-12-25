@@ -222,7 +222,8 @@ fn cekej_na_stav(h: &mut H, co: &str, plati: impl Fn(&H) -> bool) {
     while !plati(h) {
         h.run_steps(1);
         std::thread::sleep(std::time::Duration::from_millis(10));
-        assert!(zacatek.elapsed().as_secs() < 30, "nedočkali jsme se: {co}");
+        // Bez grafické karty trvá export stovek snímků i přes půl minuty.
+        assert!(zacatek.elapsed().as_secs() < 180, "nedočkali jsme se: {co}");
     }
 }
 
