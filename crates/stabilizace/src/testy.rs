@@ -1449,6 +1449,7 @@ fn dron_na_skutecnych_zaberech() {
     slozky.sort();
     let mut souhrn = Vec::new();
     let mut vady: Vec<[f64; 2]> = Vec::new();
+    let mut vlny = Vec::new();
     for slozka in slozky {
         let body = nacti_rysy(&slozka);
         let [w, h] = body[0].rozmer.map(|x| x as u32);
@@ -1508,6 +1509,15 @@ fn dron_na_skutecnych_zaberech() {
                 .copied()
                 .unwrap_or(0.)
         };
+        // Pomalé houpání se ukáže až na delším úseku.
+        let houpani = zrychleni_bodu(&body, &plan, 8);
+        if !houpani.is_empty() {
+            let [a, b] = [
+                kvantil(&houpani, |b| b.1, 0.5),
+                kvantil(&houpani, |b| b.2, 0.5),
+            ];
+            vlny.push(((b + 0.3) / (a + 0.3)).ln());
+        }
         let [a, b, c, d] = [
             kvantil(&bodu, |b| b.1, 0.5),
             kvantil(&bodu, |b| b.2, 0.5),
@@ -1564,10 +1574,11 @@ fn dron_na_skutecnych_zaberech() {
     let prumer: [f64; 5] =
         std::array::from_fn(|c| (souhrn.iter().map(|v| v[c].ln()).sum::<f64>() / n).exp());
     eprintln!(
-        "CELKEM {n} neklid ½ {:.3} 90% {:.3} ob dva {:.3} | zarovnání 3: {:.2} 10: {:.2} | nekryto Ø {:.2}% přes 2 %: {} | natočí Ø {:.2}° přes 3°: {}",
+        "CELKEM {n} neklid ½ {:.3} 90% {:.3} ob dva {:.3} ob osm {:.3} | zarovnání 3: {:.2} 10: {:.2} | nekryto Ø {:.2}% přes 2 %: {} | natočí Ø {:.2}° přes 3°: {}",
         prumer[0],
         prumer[1],
         prumer[2],
+        (vlny.iter().sum::<f64>() / vlny.len().max(1) as f64).exp(),
         prumer[3] - 0.3,
         prumer[4] - 0.3,
         vady.iter().map(|v| v[0]).sum::<f64>() / n,

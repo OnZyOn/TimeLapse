@@ -157,17 +157,21 @@ impl Aplikace {
                         ui,
                         t!(
                             crate::platforma(
-                                "Chybějící okraj se doplní ze sousedních snímků, zbytek domaluje vlastní AI v tomto Macu. Obraz zůstane celý.",
-                                "Chybějící okraj se doplní ze sousedních snímků, zbytek domaluje vlastní AI v tomto počítači. Obraz zůstane celý."
+                                "Chybějící okraj se doplní ze sousedních snímků, zbytek domaluje vlastní AI v tomto Macu.",
+                                "Chybějící okraj se doplní ze sousedních snímků, zbytek domaluje vlastní AI v tomto počítači."
                             ),
                             crate::platforma(
-                                "Missing edges come from neighboring frames and the app’s own AI on this Mac paints the rest. The picture stays whole.",
-                                "Missing edges come from neighboring frames and the app’s own AI on this PC paints the rest. The picture stays whole."
+                                "Missing edges come from neighboring frames and the app’s own AI on this Mac paints the rest.",
+                                "Missing edges come from neighboring frames and the app’s own AI on this PC paints the rest."
                             )
                         ),
                     );
                     let snimky = pocet(n, ["snímku", "snímcích", "snímcích"], ["frame", "frames"]);
                     let nejvic = (nejvic * 100.).round() as u32;
+                    let zoom = (plan.priblizeni * 100.).round() as u32;
+                    if zoom > 100 {
+                        udaj(ui, t!("Přiblížení", "Zoom"), &format!("{zoom} %"));
+                    }
                     udaj(
                         ui,
                         t!("Dokresluje se", "Filled in"),

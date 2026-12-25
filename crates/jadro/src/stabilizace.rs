@@ -217,6 +217,12 @@ fn prevod(rozmer: [f32; 2], b: [f32; 2], f: impl Fn([f64; 2]) -> [f64; 2]) -> [f
 /// Mez pro každou stranu včetně rezervy na převzorkování.
 pub const NEJVIC_OKRAJ: f32 = 0.12;
 const REZERVA: f64 = 2. / 1024.;
+/// Za letu smí víc chybět tam, kde okraj ukazují sousední snímky.
+const KRYTY_OKRAJ: f32 = 0.25;
+/// Co musí domalovat síť, má zůstat úzké, širší pruh je ve videu vidět.
+const MALOVANY_OKRAJ: f32 = 0.01;
+/// Malé přiblížení je nenápadnější než dokreslený okraj, má proto přednost.
+const PREDNOST_PRIBLIZENI: f64 = 1.08;
 // Rohy výřezu přicházejí z geometrie v přesnosti f32.
 const TOLERANCE: f64 = 2e-7;
 
@@ -511,6 +517,49 @@ pub fn vyhlad(y: &[f64], perioda: f64, vahy: &[f64]) -> Vec<f64> {
     x
 }
 
+/// Nejhladší dráha, která nikde nepřekročí povolenou odchylku. `pomer` říká,
+/// kolikrát je odchylka snímku od naměřené pózy větší, než smí být.
+///
+/// Řeší se střídavě: vyhlazení celé dráhy a návrat snímků do mezí (ADMM). Mez tak
+/// ohne široké okolí plynule, místo aby dráhu přitáhla zpět k roztřesenému letu.
+fn nejhladsi(
+    dano: &[Vec<f64>; 4],
+    perioda: f64,
+    mut pomer: impl FnMut(usize, [f64; 4]) -> f64,
+) -> [Vec<f64>; 4] {
+    let n = dano[0].len();
+    let mut draha: [Vec<f64>; 4] = std::array::from_fn(|c| vyhlad(&dano[c], perioda, &vec![1.; n]));
+    // Vazba na meze odpovídá vyhlazení kratšímu než `perioda`.
+    const HLEDANI: usize = 30;
+    let mut vazba = (perioda / 60.).powi(4).max(1.);
+    let mut dluh = [(); 4].map(|_| vec![0.; n]);
+    for kolo in 0..=60 {
+        let mut nejvic = 0_f64;
+        let mut cil = [(); 4].map(|_| vec![0.; n]);
+        for j in 0..n {
+            let bod: [f64; 4] = std::array::from_fn(|c| draha[c][j] + dluh[c][j]);
+            let t = 1. / pomer(j, bod).max(1.);
+            nejvic = nejvic.max(pomer(j, std::array::from_fn(|c| draha[c][j])));
+            for c in 0..4 {
+                let v = dano[c][j] + t * (bod[c] - dano[c][j]);
+                dluh[c][j] = bod[c] - v;
+                cil[c][j] = (dano[c][j] + vazba * (v - dluh[c][j])) / (1. + vazba);
+            }
+        }
+        // Dráha uprostřed hledání může být v mezích, a přesto ne nejhladší.
+        if (nejvic <= 1.02 && (kolo == 0 || kolo > HLEDANI)) || kolo == 60 {
+            break;
+        }
+        draha = std::array::from_fn(|c| vyhlad(&cil[c], perioda, &vec![1. + vazba; n]));
+        // Nejdřív hledáme nejhladší dráhu, ke konci ji dotlačíme do mezí.
+        if kolo >= HLEDANI {
+            vazba *= 1.3;
+            dluh.iter_mut().flatten().for_each(|d| *d /= 1.3);
+        }
+    }
+    draha
+}
+
 #[test]
 fn mereni_se_sdili_jen_mimo_vitr() {
     use ProfilZaberu::*;
@@ -596,48 +645,18 @@ impl Stabilizace {
             }
             let slozky: [Vec<f64>; 4] =
                 std::array::from_fn(|c| indexy.iter().map(|&i| pozy[i].slozky()[c]).collect());
-            let mut vahy = [(); 4].map(|_| vec![1.; indexy.len()]);
-            let mut kolo = 0;
-            let hotove = loop {
-                let hotove: [Vec<f64>; 4] = std::array::from_fn(|c| {
+            let hotove = match self.rezim {
+                RezimStabilizace::Plynule => {
+                    nejhladsi(&slozky, self.plynulost.into(), |j, c| pomer(indexy[j], c))
+                }
+                // Střed rozsahu potřebuje nejmenší přiblížení.
+                RezimStabilizace::Zamknout => std::array::from_fn(|c| {
                     let s = &slozky[c];
-                    match self.rezim {
-                        RezimStabilizace::Plynule => vyhlad(s, self.plynulost.into(), &vahy[c]),
-                        // Střed rozsahu potřebuje nejmenší přiblížení.
-                        RezimStabilizace::Zamknout => {
-                            let (a, b) = s
-                                .iter()
-                                .fold((f64::MAX, f64::MIN), |(a, b), &x| (a.min(x), b.max(x)));
-                            vec![(a + b) / 2.; s.len()]
-                        }
-                    }
-                });
-                if self.rezim == RezimStabilizace::Zamknout {
-                    break hotove;
-                }
-                let mut nove = vahy.clone();
-                for (j, &i) in indexy.iter().enumerate() {
-                    let r = pomer(i, std::array::from_fn(|c| hotove[c][j]));
-                    if r <= 1. {
-                        continue;
-                    }
-                    // Okolí přitahujeme slaběji, bez zlomu na hranici.
-                    let q = pozy[i].slozky();
-                    let rozdil = [0, 1, 2, 3].map(|c| (hotove[c][j] - q[c]).abs());
-                    let nej = rozdil.into_iter().fold(1e-12, f64::max);
-                    for c in 0..4 {
-                        let v = vahy[c][j] * (2. * r * r).min(100.) * (rozdil[c] / nej).sqrt();
-                        for h in j.saturating_sub(2)..=(j + 2).min(indexy.len() - 1) {
-                            let t = [1., 0.35, 0.08][h.abs_diff(j)];
-                            nove[c][h] = nove[c][h].max((v * t).min(1e10));
-                        }
-                    }
-                }
-                if kolo == 10 || nove == vahy {
-                    break hotove;
-                }
-                vahy = nove;
-                kolo += 1;
+                    let (a, b) = s
+                        .iter()
+                        .fold((f64::MAX, f64::MIN), |(a, b), &x| (a.min(x), b.max(x)));
+                    vec![(a + b) / 2.; s.len()]
+                }),
             };
             let bod = |i| std::array::from_fn(|c| hotove[c][i]);
             ven.resize(indexy[0] + 1, bod(0));
@@ -754,8 +773,8 @@ impl Stabilizace {
             && s.rezim == RezimStabilizace::Plynule
             && s.profil_zaberu() == ProfilZaberu::Dron;
         let mut meze = vec![NEJVIC_OKRAJ; snimky.len()];
-        // Zbytek dorovná malé přiblížení v povoleném rozsahu.
-        let rezerva = (0.5 * (1. - 1. / s.max_priblizeni)).min(0.014);
+        // Většinu odchylky pokryje přiblížení, zbytek sousední snímky.
+        let rezerva = 0.5 * (1. - 1. / s.max_priblizeni);
         let cil = if dron && s.sila > 0. {
             s.cil_s_mezi(&m.pozy, &pouzit, strihy, |i, c| {
                 let q = m.pozy[i].slozky();
@@ -765,13 +784,15 @@ impl Stabilizace {
                 let uhel = matice[1][0].atan2(matice[0][0]).to_degrees().abs();
                 let a = &zdroje[i];
                 let okraj = presah(&z, a.rohy, a.mez).into_iter().fold(0., f32::max);
-                let mut mez = 0.06_f32;
-                if okraj > 0.015 {
-                    let kryti = rychle_pokryti(&zdroje, i, &z);
-                    mez = if kryti >= 0.90 { 0.06 } else { 0.015 };
-                }
+                let kryti = if okraj > 0.015 {
+                    rychle_pokryti(&zdroje, i, &z)
+                } else {
+                    1.
+                };
+                // Bez sousedů maluje jen síť, tam smí okraj méně.
+                let mez = KRYTY_OKRAJ.min(MALOVANY_OKRAJ / (1. - kryti).max(1e-3));
                 meze[i] = mez;
-                (uhel / 2.5).max(f64::from(okraj / (mez + rezerva)))
+                (uhel / 6.).max(f64::from(okraj / (0.95 * (mez + rezerva))))
             })
         } else {
             s.cil(&m.pozy, &pouzit, strihy)
@@ -798,12 +819,13 @@ impl Stabilizace {
             .collect();
         let plne = matice(f64::from(s.sila) / 100.);
         let spocitej = |dopln: bool, mut hotove: Vec<Matice>| {
-            let vejde = |m: &[Matice], zoom: f64| {
+            let vejde_s = |m: &[Matice], zoom: f64, nejvic: f32| {
                 let z = 1. / zoom;
                 pouzite_okraje.iter().all(|&(i, (index, bez, foto))| {
                     let mez = if dopln {
                         foto.map(|v| {
-                            (v * (1. + 2. * meze[i] as f64) - 2. * foto[0] * REZERVA).max(v)
+                            (v * (1. + 2. * meze[i].min(nejvic) as f64) - 2. * foto[0] * REZERVA)
+                                .max(v)
                         })
                     } else {
                         bez
@@ -816,6 +838,7 @@ impl Stabilizace {
                     vejde_obvod(rohy, mez, k)
                 })
             };
+            let vejde = |m: &[Matice], zoom| vejde_s(m, zoom, f32::MAX);
             let max = f64::from(s.max_priblizeni);
             let mut sila = f64::from(s.sila) / 100.;
             if !vejde(&hotove, max) {
@@ -843,6 +866,21 @@ impl Stabilizace {
                 for _ in 0..20 {
                     let t = (a + b) / 2.;
                     if vejde(&hotove, t) { b = t } else { a = t }
+                }
+            }
+            if dopln && s.profil_zaberu() == ProfilZaberu::Dron {
+                let vic = PREDNOST_PRIBLIZENI.min(max);
+                if b < vic && !vejde_s(&hotove, b, MALOVANY_OKRAJ) {
+                    let (mut a, mut c) = (b, vic);
+                    for _ in 0..12 {
+                        let t = (a + c) / 2.;
+                        if vejde_s(&hotove, t, MALOVANY_OKRAJ) {
+                            c = t
+                        } else {
+                            a = t
+                        }
+                    }
+                    b = c;
                 }
             }
             Some((b, sila, hotove))
@@ -1139,14 +1177,17 @@ impl Projekt {
         let puvodni = self.stabilizace.clone()?;
         let mut nej: Option<(Stabilizace, Kontrola)> = None;
         let mut nahradni = None;
-        let mut moznosti = vec![puvodni.plynulost];
-        if leti {
-            moznosti.extend(
-                [20., 80., 10.]
-                    .into_iter()
-                    .filter(|&x| x != puvodni.plynulost),
-            );
-        }
+        // Za letu má přednost co nejklidnější dráha, kratší vyhlazení je jen záloha.
+        let moznosti = if leti {
+            let mut m = vec![200., 80., 40., 20., 10.];
+            if puvodni.plynulost != Stabilizace::default().plynulost {
+                m.retain(|&x| x != puvodni.plynulost);
+                m.insert(0, puvodni.plynulost);
+            }
+            m
+        } else {
+            vec![puvodni.plynulost]
+        };
         for plynulost in moznosti {
             let s = self.stabilizace.as_mut()?;
             s.plynulost = plynulost;
@@ -1164,9 +1205,10 @@ impl Projekt {
                 continue;
             };
             let hotovo = k.v_poradku();
-            let klic = |k: &Kontrola| (k.zhorsuje(), k.mista.len());
+            // Kratší vyhlazení vrací pomalé houpání, musí proto cukání zmenšit výrazně.
             if nej.as_ref().is_none_or(|(_, n)| {
-                klic(&k) < klic(n) || (klic(&k) == klic(n) && k.po + 0.1 < n.po)
+                (n.zhorsuje() && !k.zhorsuje())
+                    || (n.zhorsuje() == k.zhorsuje() && 1.3 * k.po + 0.1 < n.po)
             }) {
                 nej = Some((s, k));
             }
@@ -1317,7 +1359,8 @@ mod testy {
                 s.dokresleni = true;
                 let p = s.plan(r, &g, &[]).unwrap();
                 assert_eq!(bez.priblizeni, p.priblizeni_bez_dokresleni);
-                assert_eq!((p.priblizeni, p.sila), (1., 100.));
+                assert!(f64::from(p.priblizeni) <= PREDNOST_PRIBLIZENI + 1e-6 && p.sila == 100.);
+                assert!(p.okraje.iter().any(|o| *o != [0.; 4]));
                 for (z, okraj) in p.zobrazeni.iter().zip(p.okraje) {
                     let mut vzor = [0_f32; 4];
                     for j in 0..=1024 {
@@ -1368,7 +1411,7 @@ mod testy {
         s.dokresleni = true;
         let p = s.plan([4000., 3000.], &Geometrie::default(), &[]).unwrap();
         assert!(p.priblizeni > 1. && p.sila == 100.);
-        assert!((p.okraje[0][2] - NEJVIC_OKRAJ).abs() < 1e-5);
+        assert!(p.okraje[0][2] > 0.);
         assert!(p.okraje.iter().flatten().all(|&x| x <= NEJVIC_OKRAJ));
         assert!(projekt(s, &[[4000, 3000]; 2]).dron_leti());
     }
@@ -1882,9 +1925,11 @@ mod testy {
         let p = plan(&s);
         assert_eq!(p.sila, 100.);
         for i in [0, 79] {
-            assert!(p.okraje[i].iter().all(|&x| x <= 0.015));
+            // Kde chybějí i sousedé, zbude pro síť jen úzký proužek.
+            let chybi = p.okraje[i].iter().copied().fold(0., f32::max) * (1. - p.pokryti(i));
+            assert!(chybi <= 0.015, "{chybi}");
             let m = p.zobrazeni[i].matice;
-            assert!(m[1][0].atan2(m[0][0]).to_degrees().abs() <= 2.5);
+            assert!(m[1][0].atan2(m[0][0]).to_degrees().abs() <= 6.1);
         }
         s.sila = 0.;
         assert!(plan(&s).zobrazeni.iter().all(|z| z.matice == JEDNOTKOVA));
@@ -1905,12 +1950,79 @@ mod testy {
             .zip(p.zobrazeni)
             .map(|(q, z)| q.x + z.matice[0][2])
             .collect();
-        assert!(cesta[50] < 0.16);
-        assert!(
-            cesta
-                .windows(3)
-                .all(|x| (x[0] - 2. * x[1] + x[2]).abs() < 0.035)
-        );
+        assert_eq!(p.sila, 100.);
+        // Zlom 0,08 se rozloží do širokého okolí.
+        let zlom = cesta
+            .windows(3)
+            .map(|x| (x[0] - 2. * x[1] + x[2]).abs())
+            .fold(0., f64::max);
+        assert!(zlom < 0.012, "{zlom}");
+    }
+
+    #[test]
+    fn dron_nehoupe_obrazem() {
+        // Let s pomalým houpáním, chvěním a jedním uhnutím z dráhy.
+        let pozy: Vec<_> = (0..240)
+            .map(|i| {
+                let t = f64::from(i);
+                Poza::ze_slozek([
+                    0.012 * t + 0.03 * (t * 0.15).sin() + 0.002 * (t * 2.9).sin(),
+                    0.02 * (t * 0.11).cos() + 0.12 * (-((t - 120.) / 9.).powi(2)).exp(),
+                    0.02 * (t * 0.13).sin(),
+                    0.,
+                ])
+            })
+            .collect();
+        let mut s = stab(pozy.clone(), 0.);
+        s.nastav_profil(ProfilZaberu::Dron);
+        s.rezim = RezimStabilizace::Plynule;
+        s.plynulost = 200.;
+        let p = s.plan([4000., 3000.], &Geometrie::default(), &[]).unwrap();
+        assert_eq!(p.sila, 100.);
+        let stred = |i: usize, m: &Matice| zobraz(&krat(&pozy[i].matice(0.), m), [0.; 2]);
+        for d in [1, 4, 8, 16] {
+            let houpani = |poloha: &dyn Fn(usize) -> [f64; 2]| {
+                let n = (d..240 - d)
+                    .map(|i| {
+                        let [a, b, c] = [i - d, i, i + d].map(poloha);
+                        (a[0] - 2. * b[0] + c[0]).powi(2) + (a[1] - 2. * b[1] + c[1]).powi(2)
+                    })
+                    .sum::<f64>();
+                (n / (240 - 2 * d) as f64).sqrt()
+            };
+            let pred = houpani(&|i| stred(i, &JEDNOTKOVA));
+            let po = houpani(&|i| stred(i, &p.zobrazeni[i].matice));
+            assert!(po < 0.45 * pred, "{d}: {pred} → {po}");
+        }
+    }
+
+    #[test]
+    fn nejhladsi_draha_dodrzi_meze() {
+        let n = 200;
+        let dano: [Vec<f64>; 4] = std::array::from_fn(|c| {
+            (0..n)
+                .map(|i| {
+                    if c == 0 {
+                        ((i as f64 - 96.) / 8.).clamp(0., 1.)
+                    } else {
+                        0.
+                    }
+                })
+                .collect()
+        });
+        let mez = 0.2;
+        let d = nejhladsi(&dano, 200., |i, v| (v[0] - dano[0][i]).abs() / mez);
+        for i in 0..n {
+            assert!(
+                (d[0][i] - dano[0][i]).abs() <= 1.03 * mez,
+                "{i}: {}",
+                d[0][i]
+            );
+        }
+        // Prudké uhnutí se rozloží do okolí a dráha se cestou nevrací.
+        assert!(d[0].windows(2).all(|x| x[1] > x[0] - 0.02));
+        let volna = nejhladsi(&dano, 200., |_, _| 0.);
+        assert_eq!(volna[0], vyhlad(&dano[0], 200., &vec![1.; n]));
     }
 
     #[test]
@@ -1948,6 +2060,19 @@ mod testy {
             let p = s.plan([4000., 3000.], &Geometrie::default(), &[]).unwrap();
             eprintln!("Dron {k}: {:?}, síla {}", od.elapsed(), p.sila);
         }
+        let pozy = (0..3000)
+            .map(|i| {
+                let t = f64::from(i);
+                Poza::ze_slozek([0.3 * (t * 0.05).sin(), 0.3 * (t * 0.031).cos(), 0., 0.])
+            })
+            .collect();
+        let mut s = stab(pozy, 0.);
+        s.nastav_profil(ProfilZaberu::Dron);
+        s.rezim = RezimStabilizace::Plynule;
+        s.plynulost = 200.;
+        let od = std::time::Instant::now();
+        let p = s.plan([4000., 3000.], &Geometrie::default(), &[]).unwrap();
+        eprintln!("Dron v oblouku 3000: {:?}, síla {}", od.elapsed(), p.sila);
     }
 
     #[test]
