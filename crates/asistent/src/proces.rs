@@ -677,14 +677,20 @@ fn chyba_odpovedi(s: Sluzba, v: &Vystup) -> Chyba {
     let zprava = [v.chyby.as_slice(), v.ven.as_slice()]
         .map(|b| String::from_utf8_lossy(b).to_ascii_lowercase());
     let obsahuje = |slova: &[&str]| zprava.iter().any(|z| slova.iter().any(|w| z.contains(w)));
+    // Stavový kód jen samostatně. V popisu selhání jsou i časy a ceny s týmiž číslicemi.
+    let kod = |kod: &str| {
+        let oddelovac = |c: char| !c.is_ascii_alphanumeric() && c != '.';
+        let mut slova = zprava.iter().flat_map(|z| z.split(oddelovac));
+        slova.any(|s| s.trim_matches('.') == kod)
+    };
     if obsahuje(&[
         "rate limit",
         "usage limit",
         "hit your limit",
         "too many requests",
         "rate_limit",
-        "429",
-    ]) {
+    ]) || kod("429")
+    {
         jadro::t!(
             "Asistent dosáhl limitu předplatného. Zkuste to později.",
             "The assistant reached the subscription limit. Try again later."
@@ -695,8 +701,8 @@ fn chyba_odpovedi(s: Sluzba, v: &Vystup) -> Chyba {
         "please login",
         "please run /login",
         "unauthorized",
-        "401",
-    ]) {
+    ]) || kod("401")
+    {
         neprihlasen(s)
     } else if v.stav.success() {
         jadro::t!(
@@ -811,6 +817,14 @@ mod tests {
     fn chybne_odpovedi() {
         for (telo, zprava) in [
             ("echo poruseno", "neplatnou odpověď"),
+            ("exit 0", "neplatnou odpověď"),
+            ("printf '{\"vysvetleni\":\"u'", "neplatnou odpověď"),
+            (
+                "echo '{\"duration_ms\":4290,\"cost\":0.0401429,\"id\":\"a429\"}'; exit 1",
+                "nedokončil",
+            ),
+            ("echo 'HTTP 429.' >&2; exit 1", "limitu předplatného"),
+            ("echo '{\"status\":401}'; exit 1", "Přihlaste se"),
             ("exit 23", "nedokončil"),
             ("echo 'rate limit' >&2; exit 1", "limitu předplatného"),
             (

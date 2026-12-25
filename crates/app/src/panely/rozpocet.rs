@@ -129,6 +129,9 @@ impl Aplikace {
 
     pub(super) fn spust_rozpocet(&mut self) {
         self.asist.rozpocet.ai = true;
+        if self.prostredi.offline {
+            return;
+        }
         let Some(o) = &self.otevreny else { return };
         let klice: Vec<_> = o.p.klice.keys().copied().collect();
         let Some(kontext) = self.kontext_dotazu(klice.clone()) else {
@@ -265,6 +268,8 @@ impl Aplikace {
             });
             if Tl::nove(t!("Zrušit", "Cancel")).ukaz(ui).clicked() {
                 self.asist.rozpocet.zrus();
+                // Bez pozastavení by FullAuto zrušený dotaz poslal znovu.
+                self.zastav_auto(false);
             }
             self.ctx.request_repaint_after_secs(0.5);
             return;

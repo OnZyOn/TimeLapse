@@ -605,12 +605,19 @@ fn preved(v: &Value, cile: &[usize], d: &Dotaz) -> Vysledek<Navrh> {
         let mut z: Vec<(&str, f32)> = vec![];
         for p in r["changes"].as_array().ok_or_else(chyba)? {
             if let (Some(s), Some(h)) = (p["slider"].as_str(), p["value"].as_f64())
+                && POSUVNIKY.contains(&s)
                 && !z.iter().any(|(jmeno, _)| *jmeno == s)
             {
                 z.push((s, h.clamp(-100., 100.).round() as f32));
             }
         }
-        zmeny.insert(i, z);
+        if !z.is_empty() {
+            zmeny.insert(i, z);
+        }
+    }
+    // Bez jediné použitelné změny by se úprava tvářila hotová a nic neudělala.
+    if zmeny.is_empty() {
+        return Err(chyba());
     }
     // Neposouzené snímky převezmou změnu nejbližšího, aby se jejich vzhled neodlišoval.
     let mut klice = BTreeMap::new();
@@ -1033,6 +1040,29 @@ mod tests {
             assert_eq!(p.klice[&i].stiny, 20.);
             // Klíče, které model vynechal, převezmou změnu nejbližšího.
             assert!((0..5).all(|i| p.upravy(i).stiny == 20.));
+        }
+    }
+
+    #[test]
+    fn mistni_odpoved_bez_pouzitelne_zmeny_je_chyba() {
+        let d = Dotaz {
+            zadani: String::new(),
+            prehled: Prehled {
+                snimku: 3,
+                ..Default::default()
+            },
+            nahledy: vec![],
+            oznacene: vec![1],
+        };
+        for frames in [
+            json!([]),
+            json!([{"frame":2,"changes":[{"slider":"shadows","value":20}]}]),
+            json!([{"frame":1,"changes":[]}]),
+            json!([{"frame":1,"changes":[{"slider":"neznamy","value":20}]}]),
+            json!([{"frame":1,"changes":[{"slider":"shadows","value":null}]}]),
+        ] {
+            let v = json!({"explanation":"Zesvětlení","frames":frames});
+            assert!(preved(&v, &[1], &d).is_err(), "{v}");
         }
     }
 

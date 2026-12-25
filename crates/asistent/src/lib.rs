@@ -450,12 +450,17 @@ fn odpoved(mut v: Value, d: &Dotaz) -> Vysledek<Navrh> {
             o.insert(k.into(), Value::Null);
         }
         if let Some(klice) = o.get_mut("klice").and_then(Value::as_array_mut) {
+            let navrzeno = !klice.is_empty();
             klice.retain(|k| {
                 k["snimek"]
                     .as_u64()
                     .and_then(|i| usize::try_from(i).ok())
                     .is_some_and(|i| d.oznacene.binary_search(&i).is_ok())
             });
+            // Vysvětlení by popisovalo změny, které se na žádnou fotku nedostanou.
+            if navrzeno && klice.is_empty() {
+                return Err(chyba());
+            }
         }
     }
     if !podle_schematu(&v, &schema()) {
@@ -528,6 +533,26 @@ mod tests {
         assert_eq!(p.klice[&1].detail.textura, 24.);
         assert_eq!(p.klice[&1].masky[0].id, 4);
         v["klice"][1]["upravy"]["masky"] = json!([maska, maska]);
+        assert!(odpoved(v, &d).is_err());
+    }
+
+    #[test]
+    fn odpoved_jen_pro_cizi_snimky_neni_navrh() {
+        let d = Dotaz {
+            zadani: String::new(),
+            prehled: Prehled {
+                snimku: 3,
+                ..Default::default()
+            },
+            nahledy: vec![],
+            oznacene: vec![1],
+        };
+        let mut v = json!(Navrh {
+            vysvetleni: "Zesvětleno.".into(),
+            ..Default::default()
+        });
+        assert!(odpoved(v.clone(), &d).is_ok());
+        v["klice"] = json!([{"snimek":2,"upravy":{}}]);
         assert!(odpoved(v, &d).is_err());
     }
 

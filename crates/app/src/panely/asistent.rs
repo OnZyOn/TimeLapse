@@ -769,6 +769,8 @@ impl Aplikace {
                 .clicked()
             {
                 self.asist.dotaz = None;
+                // Zrušení není selhání AI, FullAuto se jen pozastaví.
+                self.zastav_auto(false);
             }
             self.ctx.request_repaint_after_secs(0.5);
         } else {
