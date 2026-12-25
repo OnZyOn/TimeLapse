@@ -288,9 +288,11 @@ impl Aplikace {
                     )
                 };
                 odstavec(ui, text);
+                ui.add_space(6.);
                 if Tl::nove(tl).sirka(w).ukaz(ui).clicked() {
                     vynechat = Some((velke.clone(), true));
                 }
+                ui.add_space(6.);
             }
             if !vystrizene.is_empty() {
                 let n: usize = vystrizene.iter().map(ExactSizeIterator::len).sum();
@@ -302,6 +304,7 @@ impl Aplikace {
                         "Sharp turns are cut out of the video: {snimky}."
                     ),
                 );
+                ui.add_space(6.);
                 if Tl::nove(t!("Vrátit do videa", "Restore to video"))
                     .sirka(w)
                     .ukaz(ui)
@@ -309,6 +312,7 @@ impl Aplikace {
                 {
                     vynechat = Some((vystrizene.clone(), false));
                 }
+                ui.add_space(6.);
             }
             if !otocky.is_empty() {
                 let mista = pocet(
@@ -328,11 +332,13 @@ impl Aplikace {
                         "The drone turns sharply in {mista}. Adding {snimky} slows the turn so the image jumps less."
                     ),
                 );
+                ui.add_space(6.);
                 doplnit = Tl::nove(t!("Dopočítat otočky", "Smooth sharp turns"))
                     .sirka(w)
                     .povoleno(self.lze_zmerit_pohyb())
                     .ukaz(ui)
                     .clicked();
+                ui.add_space(6.);
             }
             let odhady = m
                 .pozy

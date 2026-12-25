@@ -371,6 +371,9 @@ fn main() {
     // Kontrola na hotových snímcích: vyrovnané fotky změříme znovu.
     p.export.format = jadro::Format::Jpg;
     p.export.rozliseni = jadro::Rozliseni::FullHd;
+    if let Some(v) = std::env::var("PROLNUTI").ok().and_then(|v| v.parse().ok()) {
+        p.export.prolnuti = v;
+    }
     s.nastav(&p);
     let ven = std::env::var_os("VEN").map_or_else(|| tmp.path().join("vyrovnane"), PathBuf::from);
     let start = Instant::now();

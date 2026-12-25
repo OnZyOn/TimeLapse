@@ -14,7 +14,7 @@ You need a Mac with Apple silicon and macOS 26 or later. Download the macOS ZIP 
 
 If macOS blocks the app on first launch because it isn't notarized, go to **System Settings → Privacy & Security → Open Anyway** and confirm. The button appears after you first try to open the app. Download the app from a release of a project you trust.
 
-For 64-bit Windows, look under Assets in the TimeLapse 1.4.3 release on GitHub for the installer `TimeLapse-1.4.3-Windows-instalace.exe` and ZIP `TimeLapse-1.4.3-Windows.zip`. The build is unsigned, so SmartScreen may warn. ProRes is unavailable on Windows. Windows uses a different RAW decoder from macOS, so tones may differ slightly. On Windows, the app updates itself starting with version 1.3.0. If you have version 1.2.x, use the installer to upgrade to 1.4.3.
+For 64-bit Windows, look under Assets in the TimeLapse 1.5.0 release on GitHub for the installer `TimeLapse-1.5.0-Windows-instalace.exe` and ZIP `TimeLapse-1.5.0-Windows.zip`. The build is unsigned, so SmartScreen may warn. ProRes is unavailable on Windows. Windows uses a different RAW decoder from macOS, so tones may differ slightly. On Windows, the app updates itself starting with version 1.3.0. If you have version 1.2.x, use the installer to upgrade to 1.5.0.
 
 Starting with version 1.1.0, the app is available in Czech and English. In **Settings → Language**, keep **Same as macOS** (**Same as Windows** on Windows) or select **Čeština** or **English**.
 
@@ -40,7 +40,7 @@ Use up to six gradient or ellipse masks per keyframe. You can limit each mask to
 
 In **Export**, **Where it’s going** offers **Custom**, **YouTube**, **YouTube Shorts**, **Instagram Reels**, **Instagram post 4:5**, and **Instagram square**. Under **Rotation**, choose **No rotation**, **90° clockwise**, **180°**, or **90° counterclockwise**. Use **Crop position** for Shorts and the Instagram presets. The preview outlines the area that will be kept and darkens the area that will be cropped out.
 
-In **Export**, turn on **Segment only** to export just a sample of up to five seconds starting at the current frame. The app keeps your Mac awake during long processing tasks.
+In **Export**, turn on **Segment only** to export just a sample of up to five seconds starting at the current frame. The app keeps your Mac awake during long processing tasks. **Loop crossfade** turns the video into a seamless loop: the beginning fades in over the ending, so the seam is invisible. Set its length from 1 to 30 seconds.
 
 ## FullAuto
 
@@ -58,7 +58,7 @@ Under **Advanced**, you can mark a cut, a deliberate change in light, or an expo
 
 ## Stabilization
 
-In **Stabilize**, choose **Tripod**, **Slider**, **Tripod in wind**, or **Drone**. **Tripod in wind** measures motion only from fixed parts of the scene, so branches, water, and clouds don’t affect it. If there are too few, it uses the **Tripod** calculation. **Slider** preserves smooth camera motion. **Drone** smooths the flight but stays close to the real path, so it doesn’t tilt the horizon and fills in only narrow edges. It also lets you enable **Fill in edges with AI** or **Straighten image**.
+In **Stabilize**, choose **Tripod**, **Slider**, **Tripod in wind**, or **Drone**. **Tripod in wind** measures motion only from fixed parts of the scene, so branches, water, and clouds don’t affect it. If there are too few, it uses the **Tripod** calculation. **Slider** preserves smooth camera motion. **Drone** smooths the flight but stays close to the real path, so it doesn’t tilt the horizon and fills in only narrow edges. It also lets you enable **Fill in edges with AI** or **Straighten image**. If the drone turns sharply to a new view, the panel offers **Cut out the turn**. The cut part is red on the timeline, stays out of the export, and can be restored at any time. FullAuto cuts it automatically.
 
 ## Missing and damaged frames
 
@@ -88,7 +88,7 @@ RAW support depends on the camera and the macOS decoder. Available video resolut
 
 On macOS, export up to 8K with HEVC or ProRes. H.264 goes up to 7680 × 4320. For 16K, use ProRes. Enlarging adds no detail. For 16K, 16 GB of memory is recommended. A 16K ProRes frame takes about 60 to 75 MB, depending on the aspect ratio.
 
-Projects saved with new features from version 1.4.0 cannot be opened in older versions.
+Projects saved with new features from version 1.4.0 or later cannot be opened in older versions.
 
 ## Keyboard shortcuts
 

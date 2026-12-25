@@ -14,7 +14,7 @@ Potřebujete Mac s čipem Apple Silicon a macOS 26 nebo novějším. Z vydání 
 
 Pokud macOS při prvním spuštění zastaví aplikaci bez notarizace, otevřete **Nastavení systému → Soukromí a zabezpečení → Přesto otevřít** a potvrďte otevření. Tlačítko se objeví po prvním pokusu o spuštění. Aplikaci stahujte z vydání projektu, kterému důvěřujete.
 
-Pro 64bitové Windows najdete mezi soubory vydání TimeLapse 1.4.3 na GitHubu instalátor `TimeLapse-1.4.3-Windows-instalace.exe` a ZIP `TimeLapse-1.4.3-Windows.zip`. Sestavení není podepsané, takže SmartScreen může zobrazit varování. ProRes ve Windows není dostupný. Windows používají jiný dekodér RAW než macOS, takže se tóny mohou mírně lišit. Od verze 1.3.0 se aplikace ve Windows aktualizuje sama. Z verzí 1.2.x přejděte na 1.4.3 pomocí instalátoru.
+Pro 64bitové Windows najdete mezi soubory vydání TimeLapse 1.5.0 na GitHubu instalátor `TimeLapse-1.5.0-Windows-instalace.exe` a ZIP `TimeLapse-1.5.0-Windows.zip`. Sestavení není podepsané, takže SmartScreen může zobrazit varování. ProRes ve Windows není dostupný. Windows používají jiný dekodér RAW než macOS, takže se tóny mohou mírně lišit. Od verze 1.3.0 se aplikace ve Windows aktualizuje sama. Z verzí 1.2.x přejděte na 1.5.0 pomocí instalátoru.
 
 Od verze 1.1.0 je aplikace v češtině a angličtině. V **Nastavení → Jazyk** ponechte **Podle macOS** (ve Windows **Podle Windows**) nebo vyberte **Čeština** či **English**.
 
@@ -40,7 +40,7 @@ Na jednu záchytnou fotku můžete použít až šest přechodových nebo elipti
 
 V kroku **Export** nabízí volba **Pro co to bude** možnosti **Vlastní**, **YouTube**, **YouTube Shorts**, **Instagram Reels**, **Instagram příspěvek 4:5** a **Instagram čtverec**. V nabídce **Otočení** vyberte **Bez otočení**, **Doprava o 90°**, **180°** nebo **Doleva o 90°**. U Shorts a předvoleb pro Instagram použijte posuvník **Poloha výřezu**. Náhled zvýrazní oblast, která zůstane, a ztmaví okraje, které se oříznou.
 
-V kroku **Export** zapněte **Jen úsek**, pokud chcete vyexportovat pouze ukázku v délce až pěti sekund od aktuálního snímku. Při dlouhém zpracování aplikace udržuje Mac vzhůru.
+V kroku **Export** zapněte **Jen úsek**, pokud chcete vyexportovat pouze ukázku v délce až pěti sekund od aktuálního snímku. Při dlouhém zpracování aplikace udržuje Mac vzhůru. Volba **Prolnutí konce se začátkem** udělá z videa smyčku: začátek se na konci prolne přes závěr a spoj není vidět. Délku nastavíte od 1 do 30 sekund.
 
 ## FullAuto
 
@@ -58,7 +58,7 @@ V části **Upřesnit** můžete označit střih, záměrnou změnu světla nebo
 
 ## Vyrovnání
 
-V kroku **Vyrovnání** vyberte **Stativ**, **Kolejnice**, **Stativ ve větru** nebo **Dron**. **Stativ ve větru** měří pohyb jen podle pevných míst v záběru, takže ho neruší větve, voda ani mraky. Když jich najde málo, použije výpočet pro **Stativ**. Profil **Kolejnice** zachovává plynulý pohyb kamery. Profil **Dron** vyhladí let, ale drží se skutečné dráhy, takže nenaklání obzor a dokresluje jen úzké okraje. Můžete u něj zapnout **Dokreslit okraje pomocí AI** nebo **Narovnat obraz**.
+V kroku **Vyrovnání** vyberte **Stativ**, **Kolejnice**, **Stativ ve větru** nebo **Dron**. **Stativ ve větru** měří pohyb jen podle pevných míst v záběru, takže ho neruší větve, voda ani mraky. Když jich najde málo, použije výpočet pro **Stativ**. Profil **Kolejnice** zachovává plynulý pohyb kamery. Profil **Dron** vyhladí let, ale drží se skutečné dráhy, takže nenaklání obzor a dokresluje jen úzké okraje. Můžete u něj zapnout **Dokreslit okraje pomocí AI** nebo **Narovnat obraz**. Když se dron prudce otočí jinam, panel nabídne **Vystřihnout otočku**. Vystřižená část je na časové ose červená, do exportu se nedostane a kdykoli ji můžete vrátit. FullAuto ji vystřihne samo.
 
 ## Chybějící a poškozené snímky
 
@@ -88,7 +88,7 @@ Podpora RAW závisí na fotoaparátu a dekodéru macOS. Dostupná rozlišení a 
 
 Na macOS v HEVC nebo ProRes můžete exportovat až do 8K. H.264 má limit 7680 × 4320. Pro 16K použijte ProRes. Zvětšení nepřidá detaily. Pro 16K se doporučuje 16 GB paměti. Snímek v 16K ProRes zabere podle poměru stran asi 60 až 75 MB.
 
-Projekty uložené s novými funkcemi verze 1.4.0 starší verze neotevřou.
+Projekty uložené s novými funkcemi verze 1.4.0 a novější starší verze neotevřou.
 
 ## Klávesové zkratky
 

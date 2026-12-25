@@ -588,6 +588,7 @@ fn dron_vystrihne_otocku_a_vrati_ji() {
     klepni(&mut h, "Vystřihnout otočku");
     h.state_mut().jdi(31);
     h.run_steps(3);
+    uloz(&mut h, "dron-vystrizeno");
     klepni(&mut h, "Vrátit do videa");
     assert_eq!(vynechane(&h), 0);
     h.get_by_label("Vystřihnout otočku");

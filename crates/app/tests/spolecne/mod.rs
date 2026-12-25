@@ -155,9 +155,17 @@ pub fn tahni(h: &mut H, od: Pos2, kam: Pos2) {
     h.run_steps(2);
 }
 pub fn klepni(h: &mut H, popis: &str) {
-    let b = h.get_by_label(popis).rect().center();
-    h.event(Event::PointerMoved(b));
-    h.run_steps(1);
+    let mut b = h.get_by_label(popis).rect().center();
+    // Otevíraná sekce tlačítko ještě posouvá.
+    for _ in 0..60 {
+        h.event(Event::PointerMoved(b));
+        h.run_steps(1);
+        let nove = h.get_by_label(popis).rect().center();
+        if nove == b {
+            break;
+        }
+        b = nove;
+    }
     mys(h, b, true);
     mys(h, b, false);
     h.run_steps(2);
@@ -364,6 +372,14 @@ pub fn obrazovky() {
         h.state_mut().nastav_krok(Krok::Export);
         cekej(&mut h);
         uloz(&mut h, &format!("export-{s}"));
+        // Smyčka a vystřižená část na časové ose.
+        h.state_mut().uprav(|p| {
+            p.export.prolnuti = 1;
+            p.snimky[30..38].iter_mut().for_each(|s| s.vynechan = true);
+        });
+        cekej(&mut h);
+        uloz(&mut h, &format!("export-smycka-{s}"));
+        h.state_mut().zpet(false);
         // Čtvercový výstup z širokého snímku: náhled ukáže, co se ořízne.
         h.state_mut().uprav(|p| p.export.cil = CilExportu::Ctverec);
         cekej(&mut h);

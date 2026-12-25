@@ -1437,7 +1437,7 @@ impl Aplikace {
         // Vynechané snímky červeně. Sousední se kreslí jako jeden úsek, aby byl vidět
         // i při oddálení.
         if let Some(q) = self.projekt() {
-            let zavoj = Color32::from_rgba_unmultiplied(CHYBA.r(), CHYBA.g(), CHYBA.b(), 110);
+            let zavoj = Color32::from_rgba_unmultiplied(CHYBA.r(), CHYBA.g(), CHYBA.b(), 140);
             let mut i = rozsah.start;
             while i < rozsah.end {
                 if !q.snimky[i].vynechan {
