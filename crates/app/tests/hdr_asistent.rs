@@ -191,3 +191,17 @@ fn prepinac_nabizi_tri_sluzby_v_obou_jazycich() {
     }
     nastav_jazyk(puvodni);
 }
+
+#[test]
+fn preskupeni_zustane_na_stejnem_miste() {
+    let _cip = CIP.lock().unwrap_or_else(|e| e.into_inner());
+    let d = tempfile::tempdir().unwrap();
+    let mut h = aplikace(d.path(), projekt(d.path(), 90, 1), Bok::default());
+    let a = h.state_mut();
+    a.pohled.snimek = 87;
+    assert!(a.preskup(3));
+    assert_eq!((a.n(), a.pohled.snimek), (30, 29));
+    a.pohled.snimek = 20;
+    assert!(a.preskup(1));
+    assert_eq!((a.n(), a.pohled.snimek), (90, 60));
+}

@@ -92,6 +92,8 @@ impl Aplikace {
             return false;
         };
         let stare = o.n().max(1);
+        // Úprava projektu polohu ořízne, proto se nová počítá z té původní.
+        let snimek = self.pohled.snimek;
         let jen_stred = o.p.snimky.iter().any(|s| s.jen_reference);
         let (mut snimky, zbytek) = preskup_fotky(&o.p.snimky, &o.bok.zbytek, delka);
         for s in &mut snimky {
@@ -130,7 +132,7 @@ impl Aplikace {
             }
         });
         self.zrus_mereni_pohybu();
-        self.pohled.snimek = (self.pohled.snimek * nove / stare).min(nove - 1);
+        self.pohled.snimek = (snimek * nove / stare).min(nove - 1);
         self.pohled.osa_od = 0.;
         self.pohled.osa_n = nove as f64;
         self.nahled.zapomen();
@@ -199,6 +201,8 @@ impl Aplikace {
             let w = ui.available_width();
             let popis = if delka == 1 {
                 jadro::t!("Zrušit série HDR", "Ungroup HDR brackets")
+            } else if soucasna == 1 {
+                jadro::t!("Seskupit do HDR", "Group into HDR")
             } else {
                 jadro::t!("Seskupit znovu", "Regroup")
             };
