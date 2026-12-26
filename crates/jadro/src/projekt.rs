@@ -317,16 +317,31 @@ impl Projekt {
         let n = self.snimky.len();
         let k = pocet.clamp(1, MAX_ZACHYTNYCH).min(n);
         self.uklid_rozlozeni();
-        self.klice = (0..k)
+        let rovnomerne: Vec<usize> = (0..k)
             .map(|j| {
-                let i = if k == 1 {
+                if k == 1 {
                     0
                 } else {
                     (j * (n - 1) + (k - 1) / 2) / (k - 1)
-                };
-                (i, self.upravy(i))
+                }
             })
             .collect();
+        // Podle poškozené fotky se barvy ladit nedají, vezme se nejbližší zdravá.
+        let podezrele = self.podezrele();
+        let mut mista: Vec<usize> = rovnomerne
+            .iter()
+            .copied()
+            .filter(|i| !podezrele.contains(i))
+            .collect();
+        for &i in rovnomerne.iter().filter(|i| podezrele.contains(i)) {
+            let zdrave = (0..n)
+                .filter(|j| {
+                    !self.snimky[*j].vynechan && !podezrele.contains(j) && !mista.contains(j)
+                })
+                .min_by_key(|j| j.abs_diff(i));
+            mista.push(zdrave.unwrap_or(i));
+        }
+        self.klice = mista.into_iter().map(|i| (i, self.upravy(i))).collect();
         self.uklid_rozlozeni();
     }
 

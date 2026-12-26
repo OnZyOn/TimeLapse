@@ -538,6 +538,9 @@ const POSUVNIKY: [&str; 14] = [
     "vignette",
 ];
 
+/// Nejvíc změn u jednoho snímku. Bez meze malý model opakuje posuvníky, až odpověď přeteče strop.
+const ZMEN: usize = 8;
+
 /// Přičte relativní změnu −100 až 100 k jednomu posuvníku.
 fn pricti(u: &mut Upravy, posuvnik: &str, zmena: f32) {
     let cil = match posuvnik {
@@ -668,19 +671,46 @@ pub(crate) fn zeptej(model: Option<&str>, d: &Dotaz, stop: &AtomicBool) -> Vysle
     if cile.is_empty() {
         return Err(jadro::t!("Chybí snímky k úpravě.", "No frames to edit.").into());
     }
+    nebo_jeden(&cile, |cile| zeptej_na(model, *vidi, cile, d, stop, do_kdy))
+}
+
+/// Když malý model u více fotek selže, posoudí jen prostřední. Vzhled převezmou i ostatní.
+fn nebo_jeden<T>(cile: &[usize], mut f: impl FnMut(&[usize]) -> Vysledek<T>) -> Vysledek<T> {
+    match f(cile) {
+        Err(e) if cile.len() > 1 && !matches!(e, Chyba::Zruseno) => f(&cile[cile.len() / 2..][..1])
+            .map_err(|e2| match e2 {
+                Chyba::Zruseno => e2,
+                _ => e,
+            }),
+        v => v,
+    }
+}
+
+fn zeptej_na(
+    model: &str,
+    vidi: bool,
+    cile: &[usize],
+    d: &Dotaz,
+    stop: &AtomicBool,
+    do_kdy: Instant,
+) -> Vysledek<Navrh> {
     // Vypisuje jen to, co mění. U úplného seznamu posuvníků se malé modely zacyklí.
     let zmena = objekt(json!({"slider":{"type":"string","enum":POSUVNIKY},
         "value":{"type":"integer","minimum":-100,"maximum":100}}));
     let mezi = |p: Value, max: usize| json!({"type":"array","minItems":1,"maxItems":max,"items":p});
     let snimek = objekt(json!({"frame":{"type":"integer","enum":cile},
-        "changes":mezi(zmena, POSUVNIKY.len())}));
+        "changes":mezi(zmena, ZMEN)}));
     let schema = json!({"type":"object","additionalProperties":false,
         "required":["explanation","frames"],
-        "properties":{"explanation":{"type":"string"},"frames":mezi(snimek, cile.len().min(50))}});
+        "properties":{"explanation":{"type":"string","maxLength":400},"frames":mezi(snimek, cile.len().min(50))}});
     let mut dotaz = d.clone();
-    dotaz.nahledy.truncate(if *vidi { 4 } else { 0 });
+    if cile.len() == 1 {
+        let vzdalenost = |i: usize| i.abs_diff(cile[0]);
+        dotaz.nahledy.sort_by_key(|(i, _)| vzdalenost(*i));
+    }
+    dotaz.nahledy.truncate(if vidi { 4 } else { 0 });
     let nahledy = proces::priprav_nahledy(&dotaz)?;
-    let indexy: Vec<_> = if *vidi {
+    let indexy: Vec<_> = if vidi {
         dotaz.nahledy.iter().map(|(i, _)| *i).collect()
     } else {
         vec![]
@@ -699,7 +729,7 @@ Request: {}"#,
         d.zadani
     );
     let mut zprava = json!({"role":"user","content":prompt});
-    if *vidi {
+    if vidi {
         zprava["images"] = json!(
             nahledy
                 .iter()
@@ -708,8 +738,8 @@ Request: {}"#,
         );
     }
     // Malé modely se občas zacyklí, proto má odpověď strop a jeden nový pokus.
-    let strop = 400 + 200 * cile.len().min(50);
-    preved(&chat(model, schema, zprava, strop, stop, do_kdy)?, &cile, d)
+    let strop = 300 + 150 * cile.len().min(50);
+    preved(&chat(model, schema, zprava, strop, stop, do_kdy)?, cile, d)
 }
 
 pub(super) fn rozpocet(
@@ -998,6 +1028,24 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn po_selhani_posoudi_jen_prostredni() {
+        let mut volani = vec![];
+        let v = nebo_jeden(&[0, 5, 9], |c| {
+            volani.push(c.to_vec());
+            if c.len() > 1 { Err(chyba()) } else { Ok(c[0]) }
+        });
+        assert_eq!(v.unwrap(), 5);
+        assert_eq!(volani, [vec![0, 5, 9], vec![5]]);
+        let mut n = 0;
+        let v = nebo_jeden(&[0, 5], |_| {
+            n += 1;
+            Err::<(), _>(Chyba::Zruseno)
+        });
+        assert!(matches!(v, Err(Chyba::Zruseno)) && n == 1);
+        assert!(nebo_jeden(&[3], |_| Err::<(), _>(chyba())).is_err());
     }
 
     #[test]

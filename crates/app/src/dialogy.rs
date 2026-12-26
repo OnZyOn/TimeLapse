@@ -628,7 +628,7 @@ impl Aplikace {
             ui,
             &i.nazev,
             Some(&tf!(
-                "{} připraveno k importu",
+                "Připraveno k importu: {}",
                 "{} ready to import",
                 pocet(
                     n,
@@ -814,6 +814,10 @@ impl Aplikace {
                     jmena.join(", ")
                 ),
             );
+            // Důvod prvního souboru; u fotek z iCloudu říká, co má člověk udělat.
+            if let Some((_, duvod)) = i.vadne.first() {
+                varovani[0] = format!("{} {duvod}", varovani[0]);
+            }
         }
         if !varovani.is_empty() {
             ui.add_space(12.);
@@ -1434,10 +1438,7 @@ fn dialog_zkratek(ui: &mut Ui) -> Co {
         ),
         (
             "Delete",
-            t!(
-                "Smazat oblast nebo zrušit záchytnou fotku",
-                "Delete area or keyframe"
-            ),
+            t!("Smazat oblast nebo záchytnou", "Delete area or keyframe"),
         ),
         (
             t!("\\ nebo B", "\\ or B"),

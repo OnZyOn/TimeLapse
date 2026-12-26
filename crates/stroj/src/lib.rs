@@ -380,7 +380,8 @@ impl Stroj {
         std::mem::take(&mut zam(&self.0.stav).udalosti)
     }
     /// Snímky, které při měření vypadaly poškozené. Ptát se po události
-    /// `Deflicker` nebo `Stabilizace`, výsledek se zapíše `Projekt::nastav_podezrele`.
+    /// `Deflicker` nebo `Stabilizace`, u `Nahledy` po doběhnutí úlohy.
+    /// Výsledek se zapíše `Projekt::nastav_podezrele`.
     pub fn vezmi_podezrele(&self, u: Uloha) -> Option<Vec<usize>> {
         zam(&self.0.stav).podezrele.remove(&u)
     }
@@ -414,7 +415,19 @@ impl Stroj {
         self.zobraz(i, rezim, max, false)
     }
     /// Aktuální vykreslený snímek bez dočasných náhrad.
-    pub fn nahled_pro_porovnani(&self, i: usize, rezim: Rezim, max: u32) -> Option<Nahled> {
+    /// Při přehrávání zmenší obraz tak, aby stačila data připravená dopředu.
+    pub fn nahled_pro_porovnani(
+        &self,
+        i: usize,
+        rezim: Rezim,
+        max: u32,
+        hraje: bool,
+    ) -> Option<Nahled> {
+        let max = if hraje {
+            max.min(self.verze()?.max_plynule(i))
+        } else {
+            max
+        };
         self.zobraz(i, rezim, max, true)
     }
     /// Histogram R, G, B a jasu upraveného snímku.

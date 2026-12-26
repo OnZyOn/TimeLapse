@@ -76,11 +76,12 @@ pub struct Nahled {
     pub(crate) skvrna: Option<usize>,
     /// Poloha obrázku na obrazovce, pro testy.
     pub obraz: Option<Rect>,
-    dvojice: Option<([TextureId; 2], usize, u64)>,
+    /// Textury před a po, snímek, revize a zda jde o menší obraz z přehrávání.
+    dvojice: Option<([TextureId; 2], usize, u64, bool)>,
 }
 impl Nahled {
     pub(crate) fn uvolni_porovnani(&mut self, rs: Option<&eframe::egui_wgpu::RenderState>) {
-        if let Some((ids, _, _)) = self.dvojice.take()
+        if let Some((ids, ..)) = self.dvojice.take()
             && let Some(rs) = rs
         {
             let mut r = rs.renderer.write();
@@ -382,7 +383,7 @@ impl Aplikace {
         let hotovo = self
             .nahled
             .dvojice
-            .is_some_and(|(_, j, revize)| j == i && revize == self.klic_obrazu().1)
+            .is_some_and(|(_, j, revize, _)| j == i && revize == self.klic_obrazu().1)
             || matches!(self.stroj.stav(i), StavSnimku::Vadny(_));
         if hotovo && cas - od >= 1. / fps {
             if let Some(j) = (1..=n)
@@ -390,33 +391,39 @@ impl Aplikace {
                 .find(|&j| self.projekt().is_some_and(|p| !p.snimky[j].vynechan))
             {
                 self.pohled.snimek = j;
-                self.pohled.hraje = Some((cas, j));
+                // Bez zpoždění drží přesný rytmus, jinak pokračuje od teď.
+                let dalsi = od + 1. / fps;
+                let od = if cas - dalsi > 1. / fps { cas } else { dalsi };
+                self.pohled.hraje = Some((od, j));
                 self.osa.ukaz(&mut self.pohled, n);
             } else {
                 self.pohled.hraje = None;
             }
         }
-        self.ctx.request_repaint_after_secs((1. / fps) as f32);
+        self.ctx.request_repaint_after_secs((1. / fps) as f32 / 2.);
     }
 
     fn obraz_porovnani(&mut self, ui: &mut Ui, plocha: Rect, obraz: Rect, max: u32) {
         let i = self.pohled.snimek;
         let revize = self.klic_obrazu().1;
+        let hraje = self.pohled.hraje.is_some();
         if !self
             .nahled
             .dvojice
-            .is_some_and(|(_, j, r)| (j, r) == (i, revize))
+            .is_some_and(|(_, j, r, maly)| (j, r) == (i, revize) && (hraje || !maly))
             && let Some(rs) = &self.rs
         {
-            let pred = self.stroj.nahled_pro_porovnani(i, Rezim::PredOrez, max);
-            let po = self.stroj.nahled_pro_porovnani(i, Rezim::Po, max);
+            let pred = self
+                .stroj
+                .nahled_pro_porovnani(i, Rezim::PredOrez, max, hraje);
+            let po = self.stroj.nahled_pro_porovnani(i, Rezim::Po, max, hraje);
             if let (Some(pred), Some(po)) = (pred, po) {
                 let mut renderer = rs.renderer.write();
                 let mut n = 0;
                 let ids = [pred, po].map(|nahled| {
                     let pohled = nahled.textura.create_view(&Default::default());
                     let filtr = wgpu::FilterMode::Linear;
-                    let id = if let Some((ids, _, _)) = self.nahled.dvojice {
+                    let id = if let Some((ids, ..)) = self.nahled.dvojice {
                         let id = ids[n];
                         renderer
                             .update_egui_texture_from_wgpu_texture(&rs.device, &pohled, filtr, id);
@@ -427,7 +434,7 @@ impl Aplikace {
                     n += 1;
                     id
                 });
-                self.nahled.dvojice = Some((ids, i, revize));
+                self.nahled.dvojice = Some((ids, i, revize, hraje));
             } else {
                 self.obnov_prubeh(0.1);
             }
@@ -455,7 +462,7 @@ impl Aplikace {
         }
         let x = x(porovnani.poloha());
         let p = ui.painter().with_clip_rect(videt);
-        if let Some((ids, j, r)) = self.nahled.dvojice
+        if let Some((ids, j, r, _)) = self.nahled.dvojice
             && r == revize
             && (i == j || self.pohled.hraje.is_some())
         {

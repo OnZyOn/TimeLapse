@@ -419,7 +419,15 @@ impl Aplikace {
         }
         self.panel.auto.spusteno = true;
         match f {
-            Nacteni | Orez => self.panel.auto.dokonci(self.klicu_auto()),
+            Nacteni => {
+                // Poškozené nahradit dřív, než se rozmístí záchytné fotky.
+                self.zapis_nahledy();
+                let podezrele = self.projekt().map_or(vec![], |p| p.podezrele());
+                if !self.nahrad_v_auto(Nacteni, &podezrele) {
+                    self.panel.auto.dokonci(self.klicu_auto());
+                }
+            }
+            Orez => self.panel.auto.dokonci(self.klicu_auto()),
             Zachytne => {
                 let n = if zmereno(&self.krivky, self.n()) {
                     pocet_zachytnych(&self.krivky.puvodni)

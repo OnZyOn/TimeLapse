@@ -455,6 +455,19 @@ impl Historie {
         }
     }
 
+    /// Starší stavy o nálezu ještě nevědí, krok zpět by nabídku ztratil.
+    fn dopln_podezrele(&mut self, p: &Projekt, indexy: &[usize]) {
+        for (q, _) in self.zpet.iter_mut().chain(&mut self.vpred) {
+            if crate::panely::stejne_skupiny(q, p) {
+                for &i in indexy {
+                    if let Some(s) = q.snimky.get_mut(i) {
+                        s.podezrely.get_or_insert(true);
+                    }
+                }
+            }
+        }
+    }
+
     fn zapis(&mut self, pred: StavHistorie) {
         self.vpred.clear();
         if self.zpet.last() != Some(&pred) {
@@ -1678,13 +1691,21 @@ impl Aplikace {
             return;
         }
         let castecne = self.plan_dronu().is_some_and(|plan| sila - plan.sila > 1.);
-        self.hlaska(zprava_o_vyrovnani(
-            rezim,
-            castecne,
-            prvni,
-            zapnuto,
-            self.kontrola_dronu(),
-        ));
+        let poskozene = self.projekt().map_or(0, |p| p.podezrele().len());
+        self.hlaska(if poskozene > 0 {
+            // Poškozené snímky měření zkreslí, rada k vyrovnání by byla mylná.
+            let s = crate::vzhled::pocet(
+                poskozene,
+                ["snímek vypadá", "snímky vypadají", "snímků vypadá"],
+                ["frame looks", "frames look"],
+            );
+            jadro::tf!(
+                "{s} poškozeně. Nahradíte je v kroku Fotky.",
+                "{s} damaged. You can replace them in the Photos step."
+            )
+        } else {
+            zprava_o_vyrovnani(rezim, castecne, prvni, zapnuto, self.kontrola_dronu())
+        });
         if vynechane > 0 {
             let snimky = crate::vzhled::pocet(
                 vynechane,
@@ -1751,6 +1772,33 @@ impl Aplikace {
             "The added frames wouldn’t make the image steadier, so the shot stays unchanged."
         ));
         true
+    }
+
+    /// Poškozené nalezené při přípravě náhledů. Zapíšou se bez vlastního kroku zpět.
+    pub(crate) fn zapis_nahledy(&mut self) {
+        if self.ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        self.synchronizuj();
+        if self.uloha(Uloha::Nahledy).is_some() {
+            return;
+        }
+        let Some(v) = self.stroj.vezmi_podezrele(Uloha::Nahledy) else {
+            return;
+        };
+        self.uzavri_tah();
+        let cas = self.cas();
+        let Some(o) = &mut self.otevreny else { return };
+        let mut p = o.p.clone();
+        p.nastav_podezrele(&v);
+        // Chybějící soubory by značky jen smazaly. Beze změny se projekt neukládá.
+        if p == o.p || !p.chybejici().is_empty() {
+            return;
+        }
+        o.historie.dopln_podezrele(&p, &v);
+        o.p = p;
+        o.revize += 1;
+        o.zmeneno = Some(cas);
     }
 
     fn udalosti(&mut self) {
@@ -1889,6 +1937,7 @@ impl Aplikace {
                 self.panel.export.zrus_cekani();
             }
         }
+        self.zapis_nahledy();
         // Při změně skupin stroj může zahodit úlohu i její událost.
         if skoncilo_mereni && self.meri_pohyb.is_some() && self.zmereny_pohyb.is_none() {
             self.ukonci_mereni_pohybu();
@@ -3108,8 +3157,8 @@ fn zprava_o_vyrovnani(
     }
     match (rezim, castecne) {
         (jadro::RezimStabilizace::Zamknout, true) => jadro::t!(
-            "Záběr je vyrovnaný jen zčásti, kamera se hodně posouvá. Zkuste volbu Kamera jede.",
-            "The footage is only partly stabilized because the camera moves a lot. Try Moving."
+            "Záběr je vyrovnaný jen zčásti, kamera se hodně posouvá. Zkuste volbu Kolejnice.",
+            "The footage is only partly stabilized because the camera moves a lot. Try Slider."
         ),
         (jadro::RezimStabilizace::Plynule, true) => jadro::t!(
             "Záběr je vyrovnaný jen zčásti. Pomůže vyšší přiblížení.",

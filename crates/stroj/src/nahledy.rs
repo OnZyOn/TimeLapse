@@ -452,6 +452,10 @@ impl Stroj {
                 let k = hotovo.fetch_add(1, Relaxed) + 1;
                 u.postup(k, n, jadro::t!("Příprava náhledů", "Preparing previews"));
                 if k == n {
+                    // Poškozené hledáme jen po úplné přípravě.
+                    if u.over().is_ok() && !zam(&v.data.ram).stav.contains(&StavSnimku::Ceka) {
+                        u.hledej_poskozene(v);
+                    }
                     u.konec(Ok(None))
                 } else {
                     u.s.priprav(u.clone(), dalsi, hotovo, _bdi)
@@ -622,6 +626,24 @@ impl Stroj {
     }
 }
 impl Verze {
+    /// Největší náhled, kterému i po ořezu a přiblížení stačí pracovní obraz.
+    pub(super) fn max_plynule(&self, i: usize) -> u32 {
+        let Some(s) = self.p.snimky.get(self.p.predloha(i)) else {
+            return 1024;
+        };
+        let m = &s.hlavni().meta;
+        let (w, h) = (m.sirka.max(1) as f32, m.vyska.max(1) as f32);
+        let (x, y) = if self.p.geometrie.ctvrtky % 2 == 1 {
+            (h, w)
+        } else {
+            (w, h)
+        };
+        let [l, t, r, b] = self.p.geometrie.orez;
+        let pomer = ((r - l) * x).max((b - t) * y) / w.max(h);
+        let priblizeni = self.plan.as_deref().map_or(1., |p| p.priblizeni);
+        ((1023. * pomer / priblizeni) as u32).clamp(256, 1024)
+    }
+
     pub(super) fn pracovni(&self, s: &Stroj, i: usize) -> Vysledek<Arc<Obraz>> {
         self.nacti_pracovni(s, i, false, None)
     }
@@ -1028,7 +1050,9 @@ impl Verze {
                         let mut p = q.clone();
                         p.raw = false;
                         let tex = m.vykresli_texturu(&m.nahraj(&o), &p)?;
-                        zam(ram).textury.vloz(k, (tex, true), 8);
+                        zam(ram)
+                            .textury
+                            .vloz(k, (tex, true), if max <= 1024 { 18 } else { 8 });
                         s.bud()
                     }
                     let zdroj = if r == Rezim::PredOrez {
@@ -1062,7 +1086,9 @@ impl Verze {
                     }
                     return Ok(());
                 }
-                a.textury.vloz(k, (tex, !ostry && cil > 1024), 10);
+                // Srovnání při přehrávání drží dopředu šest snímků ve dvou podobách.
+                let kolik = if max <= 1024 { 18 } else { 10 };
+                a.textury.vloz(k, (tex, !ostry && cil > 1024), kolik);
                 let mut velke = 0;
                 a.textury.0.retain(|(_, (t, _))| {
                     if t.width().max(t.height()) > 4096 {

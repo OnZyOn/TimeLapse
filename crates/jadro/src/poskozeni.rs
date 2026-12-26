@@ -191,6 +191,29 @@ mod testy {
     use super::*;
     use crate::{Fotka, seskup};
 
+    #[test]
+    fn zachytne_se_vyhnou_podezrelym() {
+        let fotky = (0..21)
+            .map(|i| Fotka {
+                cesta: format!("{i:02}.jpg").into(),
+                meta: Default::default(),
+            })
+            .collect();
+        let mut p = Projekt::novy("test", seskup(fotky, 1).0);
+        let klice = |p: &Projekt| p.klice.keys().copied().collect::<Vec<_>>();
+        p.nastav_podezrele(&[0, 10, 11, 20]);
+        p.rozmisti_zachytne(3);
+        assert_eq!(klice(&p), [1, 9, 19]);
+        // Ponechaný je zdravý.
+        p.ponech_podezrele();
+        p.rozmisti_zachytne(3);
+        assert_eq!(klice(&p), [0, 10, 20]);
+        p.snimky.iter_mut().for_each(|s| s.podezrely = None);
+        p.nastav_podezrele(&(0..21).collect::<Vec<_>>());
+        p.rozmisti_zachytne(3);
+        assert_eq!(klice(&p), [0, 10, 20]);
+    }
+
     /// Neopakující se scéna posunutá o `x` bodů, `jina` je úplně jiné místo.
     fn obraz(x: f32, jina: bool) -> Obraz {
         let uzel = move |i: i32, j: i32| {

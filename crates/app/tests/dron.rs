@@ -484,7 +484,7 @@ fn dron_prvni_mereni_a_omezena_sila() {
     for (rezim, text) in [
         (
             RezimStabilizace::Zamknout,
-            "Záběr je vyrovnaný jen zčásti, kamera se hodně posouvá. Zkuste volbu Kamera jede.",
+            "Záběr je vyrovnaný jen zčásti, kamera se hodně posouvá. Zkuste volbu Kolejnice.",
         ),
         (
             RezimStabilizace::Plynule,

@@ -61,7 +61,7 @@ fn dal_otevre_nastaveni_exportu_bez_spusteni() {
     let mut h = s_projektem(d.path(), VELKE, 1., 5);
     h.state_mut().otevri_porovnani();
     h.run_steps(2);
-    klepni(&mut h, jadro::t!("Dál: export", "Next: export"));
+    klepni(&mut h, jadro::t!("Dál: Export", "Next: Export"));
     assert!(h.state().pohled.porovnani.is_none());
     assert_eq!(h.state().pohled.krok, Krok::Export);
     assert!(h.state().uloha(stroj::Uloha::Export).is_none());

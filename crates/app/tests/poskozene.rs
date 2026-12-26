@@ -6,17 +6,21 @@ use jadro::*;
 use spolecne::*;
 use std::path::Path;
 use timelapse::aplikace::{Dalsi, Krok};
+use timelapse::panely::auto::Faze;
 use timelapse::soubory::Bok;
 
 /// Desátá fotka je posunutá a s purpurovým nádechem, jako po obnově z karty.
 fn s_vadnou(d: &Path) -> Projekt {
+    s_vadnou_na(d, 9)
+}
+fn s_vadnou_na(d: &Path, vadna: u32) -> Projekt {
     let f = (0..16)
         .map(|i| {
             let cesta = d.join(format!("{i:02}.png"));
             image::RgbImage::from_fn(192, 144, |x, y| {
-                let x = if i == 9 { x + 37 } else { x };
+                let x = if i == vadna { x + 37 } else { x };
                 let v = (60 + ((x / 16 * 73) ^ (y / 12 * 131)) % 160) as u8;
-                image::Rgb([v, if i == 9 { v / 4 } else { v }, v])
+                image::Rgb([v, if i == vadna { v / 4 } else { v }, v])
             })
             .save(&cesta)
             .unwrap();
@@ -156,11 +160,21 @@ fn otocka_se_nabidne_az_po_rozhodnuti() {
 
 #[test]
 fn fullauto_poskozene_nahradi_a_nic_nevystrihne() {
+    fullauto(9);
+}
+
+/// Vadná první fotka je vždy záchytná.
+#[test]
+fn fullauto_nahradi_vadnou_zachytnou_jeste_pred_ai() {
+    fullauto(0);
+}
+
+fn fullauto(vadna: usize) {
     let _c = cip();
     let d = tempfile::tempdir().unwrap();
     let mut h = aplikace(d.path(), VELKE, 1.);
     h.state_mut().proved(Dalsi::DokoncitImport(
-        Box::new(s_vadnou(d.path())),
+        Box::new(s_vadnou_na(d.path(), vadna as u32)),
         vec![],
         false,
         true,
@@ -168,6 +182,10 @@ fn fullauto_poskozene_nahradi_a_nic_nevystrihne() {
     let zacatek = std::time::Instant::now();
     while h.state().panel.auto.faze().is_some() {
         h.run_steps(2);
+        // Jakmile fáze načtení skončí, je vadná nahrazená, takže AI dostane už nový obraz.
+        if h.state().panel.auto.faze() != Some(Faze::Nacteni) {
+            assert_eq!(p(&h).snimky[vadna].dopocet, Some(Dopocet::Nahrada));
+        }
         std::thread::sleep(std::time::Duration::from_millis(10));
         // Bez sítě kroky s AI přeskočíme.
         let dal = "Pokračovat bez tohoto kroku";
@@ -181,7 +199,7 @@ fn fullauto_poskozene_nahradi_a_nic_nevystrihne() {
         );
     }
     let p = p(&h);
-    assert_eq!(p.snimky[9].dopocet, Some(Dopocet::Nahrada));
+    assert_eq!(p.snimky[vadna].dopocet, Some(Dopocet::Nahrada));
     assert!(p.podezrele().is_empty() && p.snimky.iter().all(|s| !s.vynechan));
     assert_eq!(p.korekce.len(), 16);
     h.state_mut().nastav_krok(Krok::Upravy);
@@ -189,4 +207,45 @@ fn fullauto_poskozene_nahradi_a_nic_nevystrihne() {
     klepni(&mut h, "FullAuto hotovo");
     cekej(&mut h);
     h.get_by_label_contains("Poškozenou fotku (1) jsem nahradil");
+}
+
+#[test]
+fn nabidka_hned_po_nahledech_a_ponechani_plati() {
+    let _c = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = aplikace(d.path(), VELKE, 1.);
+    h.state_mut()
+        .otevri_projekt(s_vadnou(d.path()), None, Bok::default());
+    h.state_mut().nastav_krok(Krok::Import);
+    pockej(&mut h, |h| !p(h).podezrele().is_empty());
+    h.run_steps(3);
+    assert_eq!(p(&h).podezrele(), [9]);
+    assert!(nabizi(&h));
+    // Nález sám krok zpět nepřidá.
+    h.state_mut().zpet(false);
+    assert_eq!(p(&h).podezrele(), [9]);
+
+    klepni(&mut h, "Ponechat");
+    let cil = d.path().join("Uložený.timelapse");
+    assert!(h.state_mut().uloz_do(&cil));
+    h.state_mut().otevri_slozku_projektu(&cil);
+    cekej(&mut h);
+    assert!(p(&h).podezrele().is_empty() && !nabizi(&h));
+    assert_eq!(p(&h).snimky[9].podezrely, Some(false));
+}
+
+#[test]
+fn ulozeny_projekt_bez_poskozenych_zustane_beze_zmeny() {
+    let _c = cip();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = s_projektem(d.path(), VELKE, 1., 8);
+    let cil = d.path().join("Zdravý.timelapse");
+    assert!(h.state_mut().uloz_do(&cil));
+    h.state_mut().otevri_slozku_projektu(&cil);
+    for _ in 0..3 {
+        cekej(&mut h);
+    }
+    assert!(h.state().uloha(stroj::Uloha::Nahledy).is_none());
+    let o = h.state().otevreny.as_ref().unwrap();
+    assert_eq!(o.revize, o.ulozena_revize);
 }

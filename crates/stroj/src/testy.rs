@@ -503,6 +503,13 @@ fn mereni_ohlasi_poskozene_fotky() {
     };
     let mut p = import.projekt(1).0;
     s.nastav(&p);
+    // Už příprava náhledů najde poškozenou.
+    let zacatek = std::time::Instant::now();
+    while s.prubeh().iter().any(|q| q.uloha == Uloha::Nahledy) {
+        assert!(zacatek.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(s.vezmi_podezrele(Uloha::Nahledy), Some(vec![9]));
     s.zmer_pohyb();
     assert!(matches!(udalost(&s), Udalost::Stabilizace(_)));
     assert_eq!(s.vezmi_podezrele(Uloha::Stabilizace), Some(vec![9]));

@@ -86,7 +86,7 @@ impl Aplikace {
                 .id_salt("pata_porovnani")
                 .max_rect(Rect::from_min_max(pos2(r.left(), r.bottom() - 36.), r.max)),
         );
-        if Tl::hlavni(jadro::t!("Dál: export", "Next: export"))
+        if Tl::hlavni(jadro::t!("Dál: Export", "Next: Export"))
             .sirka(r.width())
             .vyska(36.)
             .ukaz(&mut pata)
