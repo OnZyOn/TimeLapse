@@ -62,7 +62,7 @@ V kroku **Vyrovnání** vyberte **Stativ**, **Kolejnice**, **Stativ ve větru** 
 
 ## Chybějící a poškozené snímky
 
-Když fotoaparát snímek vynechal nebo fotku zkazil pták či světla auta, aplikace vytvoří nový ze sousedních. Klepněte pravým tlačítkem na snímek na časové ose a zvolte **Označit jako poškozený a vytvořit nový**, nebo **Vložit chybějící snímek za tento**. Na nečitelné fotky a mezery v časech pořízení vás upozorní krok Fotky. Originály se nemění a poškozený snímek můžete kdykoli vrátit.
+Když fotoaparát snímek vynechal nebo fotku zkazil pták či světla auta, aplikace vytvoří nový ze sousedních. Klepněte pravým tlačítkem na snímek na časové ose a zvolte **Označit jako poškozený a vytvořit nový**, nebo **Vložit chybějící snímek za tento**. Nečitelné a poškozené fotky i mezery v časech pořízení najde aplikace sama a krok Fotky nabídne jejich nahrazení. Originály se nemění a poškozený snímek můžete kdykoli vrátit.
 
 Nejlépe to funguje u jednoho až tří snímků po sobě. Lodě, lidé a další věci, které se mezi fotkami posunou daleko, převezme aplikace celé z bližší fotky, takže se v tom místě na okamžik zastaví. Vytvořené snímky mají na ose modrý proužek.
 

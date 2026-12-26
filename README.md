@@ -62,7 +62,7 @@ In **Stabilize**, choose **Tripod**, **Slider**, **Tripod in wind**, or **Drone*
 
 ## Missing and damaged frames
 
-If the camera skipped a shot, or a bird or headlights ruined one, the app creates a new frame from its neighbours. Right-click a frame on the timeline and choose **Mark as damaged and create a new one** or **Insert missing frame after this**. The Photos step points out unreadable photos and gaps in the capture times. Originals never change, and you can restore a damaged frame at any time.
+If the camera skipped a shot, or a bird or headlights ruined one, the app creates a new frame from its neighbours. Right-click a frame on the timeline and choose **Mark as damaged and create a new one** or **Insert missing frame after this**. The app finds unreadable and damaged photos and gaps in the capture times by itself, and the Photos step offers to replace them. Originals never change, and you can restore a damaged frame at any time.
 
 It works best for one to three frames in a row. Boats, people, and other things that move far between photos are taken whole from the closer photo, so they pause there for a moment. Created frames have a blue bar on the timeline.
 
