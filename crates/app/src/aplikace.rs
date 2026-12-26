@@ -3085,10 +3085,16 @@ impl Aplikace {
                 TEXT,
             );
         }
-        let cesty: Vec<PathBuf> = pustene
+        #[cfg_attr(windows, allow(unused_mut))]
+        let mut cesty: Vec<PathBuf> = pustene
             .into_iter()
             .map(|f| f.path().to_path_buf())
             .collect();
+        // Soubor z Finderu počká, až se zavře otevřený dialog.
+        #[cfg(target_os = "macos")]
+        if self.vyber.is_none() && self.dialog.is_none() {
+            cesty.extend(apple::otevrene_soubory());
+        }
         if !cesty.is_empty() {
             self.prijmi(cesty);
         }

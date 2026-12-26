@@ -11,6 +11,8 @@ use timelapse::{
 fn main() -> eframe::Result {
     let prostredi = Prostredi::vychozi();
     Nastaveni::nacti(&prostredi).pouzij_jazyk();
+    #[cfg(target_os = "macos")]
+    apple::prijimej_soubory();
     let k_vymene = KVymene::default();
     let k = k_vymene.clone();
     let mut wgpu = egui_wgpu::WgpuConfiguration::default();
@@ -68,6 +70,11 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             nabidka::vytvor(&cc.egui_ctx);
             let mut aplikace = Aplikace::nova(cc, prostredi, k);
+            #[cfg(target_os = "macos")]
+            {
+                let ctx = cc.egui_ctx.clone();
+                apple::pri_otevreni(move || ctx.request_repaint());
+            }
             #[cfg(windows)]
             aktualizace::uklid_starou();
             let args: Vec<_> = std::env::args_os().skip(1).collect();

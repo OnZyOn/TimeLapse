@@ -440,6 +440,57 @@ impl Drop for Cinnost {
     }
 }
 
+type Budik = Box<dyn Fn() + Send>;
+static OTEVRENE: std::sync::Mutex<(Vec<std::path::PathBuf>, Option<Budik>)> =
+    std::sync::Mutex::new((vec![], None));
+
+extern "C" fn prijmi_soubor(c: *const c_char) {
+    use std::os::unix::ffi::OsStrExt;
+    let mut o = OTEVRENE.lock().unwrap_or_else(|e| e.into_inner());
+    if c.is_null() {
+        if let Some(budik) = &o.1 {
+            budik()
+        }
+    } else {
+        // Swift předává platný řetězec ukončený nulou, platí jen během volání.
+        let c = unsafe { std::ffi::CStr::from_ptr(c) };
+        o.0.push(std::ffi::OsStr::from_bytes(c.to_bytes()).into());
+    }
+}
+
+/// Začne přijímat soubory otevřené z Finderu. Volat před spuštěním okna.
+pub fn prijimej_soubory() {
+    unsafe extern "C" {
+        fn tl_prijem_souboru(prijmi: extern "C" fn(*const c_char));
+    }
+    unsafe { tl_prijem_souboru(prijmi_soubor) }
+}
+
+/// Zavolá se po každé dávce souborů, aby se okno překreslilo.
+pub fn pri_otevreni(budik: impl Fn() + Send + 'static) {
+    OTEVRENE.lock().unwrap_or_else(|e| e.into_inner()).1 = Some(Box::new(budik));
+}
+
+pub fn otevrene_soubory() -> Vec<std::path::PathBuf> {
+    std::mem::take(&mut OTEVRENE.lock().unwrap_or_else(|e| e.into_inner()).0)
+}
+
+#[test]
+fn soubory_ze_systemu() {
+    let c = c"/tmp/Můj záběr.timelapse";
+    let volano = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let v = volano.clone();
+    pri_otevreni(move || v.store(true, std::sync::atomic::Ordering::Relaxed));
+    prijmi_soubor(c.as_ptr());
+    prijmi_soubor(std::ptr::null());
+    assert!(volano.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(
+        otevrene_soubory(),
+        [std::path::PathBuf::from("/tmp/Můj záběr.timelapse")]
+    );
+    assert!(otevrene_soubory().is_empty());
+}
+
 #[test]
 fn kontrola_jpeg() {
     unsafe extern "C" {
