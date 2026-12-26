@@ -267,6 +267,8 @@ fn dron_sekce_rezim_varovani_a_reset() {
         p(&h).stabilizace.as_ref().unwrap().rezim,
         pred.as_ref().unwrap().rezim
     );
+    // Kontrola klidu se počítá na pozadí a pak přidá řádek nad tlačítko.
+    cekej(&mut h);
     klepni(&mut h, "Vynulovat: Stabilizace");
     assert!(p(&h).stabilizace.is_none());
 }

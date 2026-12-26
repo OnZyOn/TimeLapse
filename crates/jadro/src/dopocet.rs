@@ -728,7 +728,7 @@ mod testy {
         assert!(p.velke_otocky().is_empty());
         mereni(&mut p).strihy = vec![58];
         let otocka = 50..58;
-        assert_eq!(p.velke_otocky(), [otocka.clone()]);
+        assert_eq!(p.velke_otocky(), std::slice::from_ref(&otocka));
         assert_eq!(p.vystrihni_velke_otocky(), 8);
         assert!(p.velke_otocky().is_empty());
         assert_eq!(p.vystrizene_otocky(), [otocka]);
