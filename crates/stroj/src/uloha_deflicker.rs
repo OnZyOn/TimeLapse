@@ -476,6 +476,7 @@ fn vyber_oznacenych_podkladu() {
         vynechan: false,
         jen_reference: false,
         dopocet: None,
+        podezrely: None,
     };
     let p = Projekt::novy("Test", vec![snimek; 32]);
     let oznacene: Vec<_> = (1..32).step_by(2).collect();
@@ -521,7 +522,7 @@ impl Prace {
         let v = self.projekt()?;
         let maska = v.maska_nebe(&self.s, || self.over())?;
         let zmereno = v.mereni.get();
-        vypocet(
+        let vysledek = vypocet(
             &v.p,
             |i, k| {
                 self.over()?;
@@ -534,7 +535,9 @@ impl Prace {
             },
             || self.over(),
             |i, n, t| self.postup(i, n, t),
-        )
+        )?;
+        self.hledej_poskozene(v);
+        Ok(vysledek)
     }
 }
 

@@ -3,6 +3,7 @@ use crate::aplikace::Aplikace;
 use crate::ikony::{self, Ikona};
 use crate::prvky::*;
 use crate::soubory::*;
+use crate::vyber::Vyber;
 use crate::vzhled::*;
 use eframe::egui::{Align2, Rect, Sense, Ui, WidgetInfo, accesskit::Role, pos2, vec2};
 use jadro::*;
@@ -663,29 +664,23 @@ impl Aplikace {
         let Some(nazev) = nazev_ukladaneho_snimku(p, i) else {
             return;
         };
-        if let Some(c) = rfd::FileDialog::new()
+        let dialog = rfd::AsyncFileDialog::new()
             .set_title(jadro::t!("Uložit snímek", "Save frame"))
             .set_directory(self.slozka_exportu())
             .set_file_name(nazev)
             .add_filter(
                 jadro::t!("Obrázek JPG nebo TIFF", "JPG or TIFF image"),
                 &["jpg", "tiff"],
-            )
-            .save_file()
-        {
-            self.panel.export.zrus_cekani();
-            self.synchronizuj();
-            let zbytek = self
-                .otevreny
-                .as_ref()
-                .unwrap()
-                .bok
-                .zbytek
-                .iter()
-                .map(|f| f.cesta.clone())
-                .collect();
-            self.stroj.uloz_snimek_se_zbytkem(i, c, zbytek);
-        }
+            );
+        self.zadej_vyber(Vyber::Snimek(i), dialog);
+    }
+
+    pub(crate) fn uloz_snimek_do(&mut self, i: usize, c: std::path::PathBuf) {
+        self.panel.export.zrus_cekani();
+        self.synchronizuj();
+        let Some(o) = &self.otevreny else { return };
+        let zbytek = o.bok.zbytek.iter().map(|f| f.cesta.clone()).collect();
+        self.stroj.uloz_snimek_se_zbytkem(i, c, zbytek);
     }
 
     pub(super) fn panel_export(&mut self, ui: &mut Ui) {
@@ -1136,13 +1131,11 @@ impl Aplikace {
                 .sirka(84.)
                 .ukaz(&mut u)
                 .clicked()
-                && let Some(d) = rfd::FileDialog::new()
-                    .set_title(jadro::t!("Kam uložit výsledek", "Choose export location"))
-                    .set_directory(&slozka)
-                    .pick_folder()
             {
-                self.nastaveni.slozka_exportu = Some(d);
-                self.nastaveni.uloz(&self.prostredi);
+                let dialog = rfd::AsyncFileDialog::new()
+                    .set_title(jadro::t!("Kam uložit výsledek", "Choose export location"))
+                    .set_directory(&slozka);
+                self.zadej_vyber(Vyber::SlozkaExportu, dialog);
             }
             if let Some(c) = self.cil_exportu() {
                 ui.add_space(4.);

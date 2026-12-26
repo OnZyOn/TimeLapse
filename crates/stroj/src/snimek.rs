@@ -2,22 +2,44 @@ use super::*;
 pub(super) use jadro::serad;
 use rayon::prelude::*;
 use std::collections::HashSet;
+/// Operace s cloudem, v testech je nahrazujeme.
+pub(super) trait Oblak {
+    fn chybi(&self, c: &Path) -> bool {
+        apple::jen_v_cloudu(c)
+    }
+    fn stahni(&self, c: &Path) -> bool {
+        apple::stahni_z_cloudu(c)
+    }
+    fn volno(&self, c: &Path) -> Option<u64> {
+        crate::mezipamet::volne_misto(c)
+    }
+    /// Jak dlouho čekat na další staženou fotku.
+    fn limit(&self) -> Duration {
+        Duration::from_secs(60)
+    }
+}
+/// Nejvíc souběžně vyžádaných stahování.
+const NARAZ: usize = 8;
+pub(super) struct Cloud;
+impl Oblak for Cloud {}
 impl Prace {
     pub(super) fn import(&self, cesty: Vec<PathBuf>) -> Vysledek<Udalost> {
         nacti_import(
             &self.s.0.bazen,
+            &Cloud,
             cesty,
             || self.over(),
-            |i, n| self.postup(i, n, jadro::t!("Čtení metadat", "Reading metadata")),
+            |i, n, text| self.postup(i, n, text),
         )
         .map(Udalost::Importovano)
     }
 }
 pub(super) fn nacti_import(
     bazen: &rayon::ThreadPool,
+    oblak: &impl Oblak,
     cesty: Vec<PathBuf>,
     over: impl Fn() -> Vysledek<()> + Sync,
-    postup: impl Fn(usize, usize) + Sync,
+    postup: impl Fn(usize, usize, &str) + Sync,
 ) -> Vysledek<Import> {
     let mut vadne = vec![];
     let mut seznam = vec![];
@@ -44,17 +66,74 @@ pub(super) fn nacti_import(
     seznam.retain(|c| videne.insert(c.canonicalize().unwrap_or_else(|_| c.clone())));
     let n = seznam.len();
     let hotovo = std::sync::atomic::AtomicUsize::new(0);
-    let vysledky: Vec<_> = bazen.install(|| {
-        seznam
-            .into_par_iter()
-            .map(|c| {
+    // Čtení souboru jen z cloudu může uvíznout a zablokovalo by vlákna bazénu.
+    let (vzdalene, mistni): (Vec<_>, Vec<_>) = seznam.into_iter().partition(|c| oblak.chybi(c));
+    let precti = |cesty: Vec<PathBuf>, text: &str| -> Vysledek<Vec<_>> {
+        bazen.install(|| {
+            cesty
+                .into_par_iter()
+                .map(|c| {
+                    over()?;
+                    let m = apple::metadata(&c);
+                    postup(hotovo.fetch_add(1, Relaxed) + 1, n, text);
+                    Ok((c, m))
+                })
+                .collect()
+        })
+    };
+    let mut vysledky = precti(mistni, jadro::t!("Čtení metadat", "Reading metadata"))?;
+    if !vzdalene.is_empty() {
+        let velikost: u64 = vzdalene
+            .iter()
+            .map(|c| c.metadata().map_or(0, |m| m.len()))
+            .sum();
+        // Na disku musí po stažení zůstat rezerva.
+        let volno = vzdalene[0].parent().and_then(|s| oblak.volno(s));
+        if volno.is_some_and(|v| velikost > v.saturating_sub(2_000_000_000)) {
+            let duvod = jadro::t!(
+                "Fotka je jen v iCloudu a na disku pro ni není místo. Uvolněte místo a zkuste to znovu.",
+                "This photo is only in iCloud and there isn’t enough disk space for it. Free up space and try again."
+            );
+            vadne.extend(vzdalene.into_iter().map(|c| (c, duvod.into())));
+        } else {
+            let text = jadro::t!(
+                "Stahování fotek z iCloudu",
+                "Downloading photos from iCloud"
+            );
+            postup(hotovo.load(Relaxed), n, text);
+            // U každé cesty si pamatujeme, zda už jsme o ni požádali.
+            let mut cekaji: Vec<_> = vzdalene.into_iter().map(|c| (c, false)).collect();
+            let mut posledni = Instant::now();
+            while !cekaji.is_empty() && posledni.elapsed() < oblak.limit() {
                 over()?;
-                let m = apple::metadata(&c);
-                postup(hotovo.fetch_add(1, Relaxed) + 1, n);
-                Ok((c, m))
-            })
-            .collect::<Vysledek<_>>()
-    })?;
+                let mut dorazene = vec![];
+                // Na pomalé lince musí do limitu aspoň jedna fotka dorazit celá.
+                let mut volnych = NARAZ.saturating_sub(cekaji.iter().filter(|c| c.1).count());
+                cekaji.retain_mut(|(c, zadano)| {
+                    if !oblak.chybi(c) {
+                        dorazene.push(std::mem::take(c));
+                        return false;
+                    }
+                    if !*zadano && volnych > 0 {
+                        *zadano = oblak.stahni(c);
+                        volnych = if *zadano { volnych - 1 } else { 0 };
+                    }
+                    true
+                });
+                if dorazene.is_empty() {
+                    std::thread::sleep(oblak.limit().min(Duration::from_millis(250)));
+                } else {
+                    vysledky.extend(precti(dorazene, text)?);
+                    posledni = Instant::now();
+                }
+            }
+            vadne.extend(
+                cekaji
+                    .into_iter()
+                    .map(|(c, _)| (c, apple::nestazeno().into())),
+            );
+        }
+    }
     let mut fotky = vec![];
     for (cesta, r) in vysledky {
         match r {

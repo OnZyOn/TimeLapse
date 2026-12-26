@@ -143,8 +143,9 @@ impl Aplikace {
         if bezi {
             let s = match &import {
                 Some(q) if q.celkem > 0 => jadro::tf!(
-                    "Čtou se fotografie, {} z {}",
-                    "Reading photos, {} of {}",
+                    "{}, {} z {}",
+                    "{}, {} of {}",
+                    q.popis,
                     cislo(q.hotovo as f64, 0),
                     cislo(q.celkem as f64, 0)
                 ),

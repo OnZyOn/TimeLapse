@@ -570,6 +570,13 @@ impl Aplikace {
                     && let Some(b) = o.hover_pos()
                     && self
                         .projekt()
+                        .is_some_and(|p| p.podezrele().contains(&m.snimek(b.x, n)))
+                {
+                    o.on_hover_text(jadro::t!("Vypadá poškozeně", "Looks damaged"));
+                } else if k == 1
+                    && let Some(b) = o.hover_pos()
+                    && self
+                        .projekt()
                         .is_some_and(|p| p.snimky.get(m.snimek(b.x, n)).is_some_and(|s| s.vynechan))
                 {
                     o.on_hover_text(jadro::t!("Nebude v exportu", "Not in the export"));
@@ -1465,12 +1472,14 @@ impl Aplikace {
                 }
             }
         }
+        let podezrele = self.projekt().map_or(vec![], |q| q.podezrele());
         for i in rozsah {
+            let podezrely = podezrele.binary_search(&i).is_ok();
             let vytvoreny = self
                 .projekt()
                 .is_some_and(|q| q.snimky[i].dopocet.is_some() && !q.snimky[i].vynechan);
             let vadny = matches!(self.stroj.stav(i), StavSnimku::Vadny(_));
-            if vadny || vytvoreny {
+            if vadny || vytvoreny || podezrely {
                 let x = m.stred(i);
                 p.rect_filled(
                     Rect::from_x_y_ranges(
@@ -1478,8 +1487,19 @@ impl Aplikace {
                         r.bottom() - 4.0..=r.bottom(),
                     ),
                     0.,
-                    if vadny { CHYBA } else { MODRA_SVETLA },
+                    if vadny {
+                        CHYBA
+                    } else if podezrely {
+                        VAROVANI
+                    } else {
+                        MODRA_SVETLA
+                    },
                 );
+            }
+            if podezrely && !vadny && m.ppf() > 24. {
+                let stred = pos2(m.stred(i), r.center().y);
+                p.circle_filled(stred, 11., POLE);
+                ikony::kresli(&p, stred, Ikona::Varovani, VAROVANI);
             }
         }
         if self.osa.pas.len() > PAMET_PASU {
@@ -1748,6 +1768,7 @@ fn vzorove_vynechani_nesouvisleho_vyberu_ponecha_snimek() {
         vynechan: false,
         jen_reference: false,
         dopocet: None,
+        podezrely: None,
     };
     let mut p = Projekt::novy("test", vec![snimek; 3]);
     let vyber = BTreeSet::from([0, 2]);

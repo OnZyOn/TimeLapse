@@ -222,6 +222,7 @@ impl Aplikace {
     }
 
     pub(super) fn panel_deflicker(&mut self, ui: &mut Ui) {
+        self.zprava_poskozene(ui);
         self.zdroj_a_citlivost(ui);
         let plati = self.deflicker_plati();
         let w = ui.available_width();

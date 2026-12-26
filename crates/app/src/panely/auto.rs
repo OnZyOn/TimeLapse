@@ -56,6 +56,8 @@ impl Faze {
 pub struct FullAuto {
     aktualni: Option<Faze>,
     preskoceno: [bool; 8],
+    /// Ve které fázi už se poškozené fotky nahradily. Druhé kolo nebude.
+    nahrazeno: [bool; 8],
     spusteno: bool,
     pub(crate) zapisuje: bool,
     pauza: Option<String>,
@@ -82,6 +84,10 @@ impl FullAuto {
             spusteno: true,
             ..Default::default()
         }
+    }
+    #[cfg(test)]
+    pub(crate) fn test_znovu_ceka_na_pohyb(&mut self) {
+        (self.aktualni, self.spusteno) = (Some(Pohyb), true);
     }
     pub(crate) fn doplni_vysvetleni(&mut self, veta: &str) {
         if !self.vysvetleni.is_empty() {
@@ -244,6 +250,54 @@ impl Aplikace {
             self.zahod_navrh();
         }
         self.panel.auto.zastav(rucne);
+    }
+    /// FullAuto poškozené fotky rovnou nahradí a měření zopakuje.
+    pub(crate) fn nahrad_v_auto(&mut self, f: Faze, podezrele: &[usize]) -> bool {
+        if !self.panel.auto.ceka(f) || self.panel.auto.nahrazeno[f as usize] {
+            return false;
+        }
+        let Some(p) = self.projekt() else {
+            return false;
+        };
+        let mut q = p.clone();
+        q.nastav_podezrele(podezrele);
+        let cile = q.podezrele();
+        if !crate::nabidka::lze_vytvorit_nahrady(&q, &cile) {
+            return false;
+        }
+        let mel_korekce = !p.korekce.is_empty();
+        self.uzavri_tah();
+        self.panel.auto.zapisuje = true;
+        self.uprav(|p| {
+            p.nastav_podezrele(podezrele);
+            p.nahrad_podezrele();
+        });
+        self.uzavri_tah();
+        self.panel.auto.zapisuje = false;
+        self.synchronizuj();
+        self.panel.auto.nahrazeno[f as usize] = true;
+        self.panel.auto.spusteno = false;
+        // Náhrada zrušila i už hotové odstranění blikání.
+        if f == Pohyb && mel_korekce {
+            self.panel.auto.aktualni = Some(Blikani);
+        }
+        let n = cile.len();
+        let zprava = if n == 1 {
+            t!(
+                "Poškozenou fotku (1) jsem nahradil dopočtenou ze sousedních.",
+                "I replaced 1 damaged photo with one computed from its neighbors."
+            )
+            .into()
+        } else {
+            jadro::tf!(
+                "Poškozené fotky ({n}) jsem nahradil dopočtenými ze sousedních.",
+                "I replaced {n} damaged photos with ones computed from their neighbors."
+            )
+        };
+        self.panel.auto.doplni_vysvetleni(&zprava);
+        self.hlaska(zprava);
+        self.ctx.request_repaint();
+        true
     }
     fn klicu_auto(&self) -> usize {
         self.projekt().map_or(0, |p| p.klice.len())

@@ -212,6 +212,7 @@ struct Stav {
     uceni_pozastaveno: bool,
     bezi: HashMap<Uloha, (Arc<AtomicBool>, Prubeh)>,
     udalosti: Vec<Udalost>,
+    podezrele: HashMap<Uloha, Vec<usize>>,
 }
 impl Stav {
     fn zastav_uceni(&mut self, rucne: bool) {
@@ -266,11 +267,9 @@ impl Stav {
         {
             self.zastav_uceni(false);
         }
-        if self
-            .v
-            .as_ref()
-            .is_some_and(|v| v.p.snimky == p.snimky && v.p.deflicker.strihy == p.deflicker.strihy)
-        {
+        if self.v.as_ref().is_some_and(|v| {
+            stejne_snimky(&v.p.snimky, &p.snimky) && v.p.deflicker.strihy == p.deflicker.strihy
+        }) {
             return;
         }
         if let Some((stop, _)) = self.bezi.get(&Uloha::Stabilizace) {
@@ -379,6 +378,11 @@ impl Stroj {
     }
     pub fn udalosti(&self) -> Vec<Udalost> {
         std::mem::take(&mut zam(&self.0.stav).udalosti)
+    }
+    /// Snímky, které při měření vypadaly poškozené. Ptát se po události
+    /// `Deflicker` nebo `Stabilizace`, výsledek se zapíše `Projekt::nastav_podezrele`.
+    pub fn vezmi_podezrele(&self, u: Uloha) -> Option<Vec<usize>> {
+        zam(&self.0.stav).podezrele.remove(&u)
     }
     /// Běžící úlohy.
     pub fn prubeh(&self) -> Vec<Prubeh> {
@@ -565,6 +569,7 @@ impl Stroj {
             })
             .collect();
         s.uceni_pozastaveno = false;
+        s.podezrele.clear();
         s.generace += 1;
         for (b, _) in s.bezi.values() {
             b.store(true, Relaxed)
@@ -619,6 +624,7 @@ impl Stroj {
         if u == Uloha::Stabilizace {
             s.nove_mereni();
         }
+        s.podezrele.remove(&u);
         let stop = Arc::new(AtomicBool::new(false));
         if let Some((b, _)) = s.bezi.insert(
             u,
@@ -707,6 +713,23 @@ impl Prace {
                 p.celkem = n;
             }
         })
+    }
+    /// Poškozené fotky hledá ve vzorcích, které po měření zůstaly, bez dalšího čtení.
+    fn hledej_poskozene(&self, v: &Verze) {
+        let vzorky = zam(&v.data.ram).vzorky.clone();
+        let otisky: Vec<_> = vzorky
+            .iter()
+            .zip(&v.p.snimky)
+            .map(|(o, s)| {
+                o.as_ref()
+                    .filter(|_| !s.vynechan && s.dopocet.is_none())
+                    .map(|o| otisk(&o.obraz()))
+            })
+            .collect();
+        let podezrele = poskozene(&otisky);
+        self.zmen(|s| {
+            s.podezrele.insert(self.u, podezrele);
+        });
     }
     fn konec(&self, r: Vysledek<Option<Udalost>>) {
         if matches!(self.u, Uloha::Nahledy | Uloha::Export) {

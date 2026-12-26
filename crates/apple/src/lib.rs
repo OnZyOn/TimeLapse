@@ -1,4 +1,7 @@
 //! Fotografie, video a služby systému. Obě větve mají stejné veřejné rozhraní.
+mod oblak;
+pub use oblak::*;
+
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]

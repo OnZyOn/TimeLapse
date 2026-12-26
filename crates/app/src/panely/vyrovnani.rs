@@ -10,6 +10,7 @@ use jadro::{ProfilZaberu, t};
 impl Aplikace {
     pub(super) fn panel_vyrovnani(&mut self, ui: &mut Ui) {
         use ProfilZaberu::*;
+        self.zprava_poskozene(ui);
         let Some(p) = self.projekt() else { return };
         let aktualni = p
             .stabilizace

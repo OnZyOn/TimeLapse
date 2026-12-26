@@ -106,6 +106,7 @@ fn cas(s: &str, z: &str) -> Option<f64> {
     )
 }
 pub fn metadata(c: &Path) -> Vysledek<Metadata> {
+    crate::pockej_na_soubor(c)?;
     cti(c, || {
         use exif::{In, Tag as T, Value};
         let mut m = Metadata::default();
@@ -461,6 +462,7 @@ pub fn volby_raw(c: &Path) -> Vysledek<Option<VolbyRaw>> {
         metadata(c)?;
         return Ok(None);
     }
+    crate::pockej_na_soubor(c)?;
     cti(c, || {
         let (r, e, _) = raw(c, true)?;
         Ok(Some(volby(&r, e)))
@@ -1047,6 +1049,7 @@ fn rastr(c: &Path, pix: bool) -> Vysledek<Raster> {
     Ok((wh, Some((im, icc))))
 }
 pub fn nacti(c: &Path, max_strana: Option<u32>, raw: Option<&VolbyRaw>) -> Vysledek<Obraz> {
+    crate::pockej_na_soubor(c)?;
     let max = max_strana.unwrap_or(0);
     cti(c, || {
         if je_raw(c) {
@@ -1111,6 +1114,7 @@ fn srgb(o: &Obraz) -> Vec<[u8; 4]> {
         .collect()
 }
 pub fn nahled(c: &Path, max_strana: u32) -> Vysledek<(u32, u32, Vec<[u8; 4]>)> {
+    crate::pockej_na_soubor(c)?;
     if je_raw(c)
         && max_strana > 0
         && let Ok(im) = cti(c, || {

@@ -268,7 +268,7 @@ fn plan(p: &Projekt, stara: Option<&Verze>, limity: (u32, u64)) -> Option<Arc<ja
         && v.p.stabilizace == p.stabilizace
         && v.p.geometrie == p.geometrie
         && v.p.deflicker.strihy == p.deflicker.strihy
-        && v.p.snimky == p.snimky
+        && stejne_snimky(&v.p.snimky, &p.snimky)
     {
         return v.plan.clone();
     }

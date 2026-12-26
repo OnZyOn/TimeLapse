@@ -75,6 +75,20 @@ pub struct Snimek {
     pub jen_reference: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dopocet: Option<Dopocet>,
+    /// `true` vypadá poškozeně, `false` si ho uživatel i tak ponechal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub podezrely: Option<bool>,
+}
+/// Shoda všeho, co má vliv na obraz. Podezření z poškození ho nemění.
+pub fn stejne_snimky(a: &[Snimek], b: &[Snimek]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            a.fotky == b.fotky
+                && a.reference == b.reference
+                && a.vynechan == b.vynechan
+                && a.jen_reference == b.jen_reference
+                && a.dopocet == b.dopocet
+        })
 }
 impl Snimek {
     pub fn pocet_fotek(&self) -> usize {
@@ -466,6 +480,7 @@ pub fn seskup(fotky: Vec<Fotka>, delka: usize) -> (Vec<Snimek>, Vec<Fotka>) {
             vynechan: false,
             jen_reference: false,
             dopocet: None,
+            podezrely: None,
         });
     }
     (snimky, zbytek)

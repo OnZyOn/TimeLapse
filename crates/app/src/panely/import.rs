@@ -30,6 +30,7 @@ impl Aplikace {
             .collect();
 
         // Co čeká na rozhodnutí, je nahoře, údaje až pod tím.
+        self.zprava_poskozene(ui);
         if !vadnych.is_empty() {
             let s = pocet(
                 vadnych.len(),
@@ -220,6 +221,67 @@ impl Aplikace {
             self.prejdi(crate::aplikace::Dalsi::Zavrit);
         }
     }
+    /// Nabídka k fotkám, které při měření vypadaly poškozené.
+    pub(super) fn zprava_poskozene(&mut self, ui: &mut Ui) {
+        let Some(p) = self.projekt() else { return };
+        let cile = p.podezrele();
+        if cile.is_empty() {
+            return;
+        }
+        let lze = crate::nabidka::lze_vytvorit_nahrady(p, &cile);
+        let s = pocet(
+            cile.len(),
+            ["snímek vypadá", "snímky vypadají", "snímků vypadá"],
+            ["frame looks", "frames look"],
+        );
+        zprava(
+            ui,
+            Ikona::Varovani,
+            VAROVANI,
+            &jadro::tf!("{s} poškozeně", "{s} damaged"),
+        );
+        ui.add_space(8.);
+        odstavec(
+            ui,
+            jadro::t!(
+                "Obraz se náhle liší od sousedních fotek, třeba po obnově z karty.",
+                "The picture suddenly differs from the neighboring photos, for example after recovery from a card."
+            ),
+        );
+        ui.add_space(8.);
+        if Tl::hlavni(jadro::t!(
+            "Vytvořit nové ze sousedních",
+            "Create new ones from neighbours"
+        ))
+        .povoleno(lze)
+        .ukaz(ui)
+        .on_disabled_hover_text(crate::nabidka::bez_zdroje())
+        .clicked()
+        {
+            // Platné blikání se přeměří, pohyb si o to řekne sám jako po každé náhradě.
+            let blikani = self.deflicker_plati() == Some(true);
+            self.uprav(|p| {
+                p.nahrad_podezrele();
+            });
+            if blikani && self.deflickeruj() {
+                self.obnov_blikani = true;
+            }
+        }
+        ui.add_space(8.);
+        ui.horizontal(|ui| {
+            if Tl::nove(jadro::t!("Ukázat první", "Show first"))
+                .ukaz(ui)
+                .clicked()
+            {
+                self.jdi(cile[0]);
+            }
+            if Tl::nove(jadro::t!("Ponechat", "Keep")).ukaz(ui).clicked() {
+                self.uprav(jadro::Projekt::ponech_podezrele);
+            }
+        });
+        ui.add_space(16.);
+    }
+
     fn mezery_ui(&mut self, ui: &mut Ui) {
         let Some(o) = &mut self.otevreny else { return };
         if o.bok.ignoruje_mezery {

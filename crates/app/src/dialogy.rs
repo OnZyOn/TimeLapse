@@ -251,10 +251,8 @@ impl Aplikace {
                         }
                         co = Co::Zavrit;
                     }
-                    if tl(t!("Uložit jinam…", "Save As…")).ukaz(ui).clicked()
-                        && self.uloz_jinam(dalsi.clone())
-                    {
-                        co = Co::Zavrit;
+                    if tl(t!("Uložit jinam…", "Save As…")).ukaz(ui).clicked() {
+                        self.uloz_jinam(dalsi.clone());
                     }
                     if tl(t!("Zrušit", "Cancel")).ukaz(ui).clicked() {
                         co = Co::Zavrit;
@@ -294,9 +292,8 @@ impl Aplikace {
                         .vyska(34.)
                         .ukaz(ui)
                         .clicked()
-                        && self.uloz_jinam(dalsi.clone())
                     {
-                        co = Co::Zavrit;
+                        self.uloz_jinam(dalsi.clone());
                     }
                     if tl(t!("Zrušit", "Cancel")).ukaz(ui).clicked() {
                         co = Co::Zavrit;
@@ -495,14 +492,10 @@ impl Aplikace {
                         .vyska(34.)
                         .ukaz(ui)
                         .clicked()
-                        && let Some(d) = rfd::FileDialog::new()
-                            .set_title(t!("Kde jsou fotografie", "Locate photos"))
-                            .pick_folder()
                     {
-                        self.presmeruj(&d);
-                        if self.projekt().is_some_and(|p| p.chybejici().is_empty()) {
-                            co = Co::Zavrit;
-                        }
+                        let dialog = rfd::AsyncFileDialog::new()
+                            .set_title(t!("Kde jsou fotografie", "Locate photos"));
+                        self.zadej_vyber(crate::vyber::Vyber::ChybejiciFotky, dialog);
                     }
                     if tl(t!("Pokračovat bez nich", "Continue without photos"))
                         .ukaz(ui)

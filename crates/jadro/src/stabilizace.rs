@@ -1671,6 +1671,7 @@ mod testy {
                 vynechan: false,
                 jen_reference: false,
                 dopocet: None,
+                podezrely: None,
             })
             .collect();
         let mut p = Projekt::novy("test", snimky);

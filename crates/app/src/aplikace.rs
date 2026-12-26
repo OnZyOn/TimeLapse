@@ -6,6 +6,7 @@ use crate::panely::auto::Faze;
 use crate::prace::{Potvrzeni, Prace, Ukladac, Umi, Zapis};
 use crate::prvky::*;
 use crate::soubory::*;
+use crate::vyber::Vyber;
 use crate::vzhled::*;
 use eframe::egui::{
     self, Align2, Color32, Key, Modifiers, Panel, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2,
@@ -138,7 +139,7 @@ fn zmena_dopoctu(a: &Projekt, b: &Projekt) -> bool {
 
 fn zmena_nahledu_dopoctu(a: &Projekt, b: &Projekt) -> bool {
     (a.ma_dopocet() || b.ma_dopocet())
-        && (a.snimky != b.snimky || a.deflicker.strihy != b.deflicker.strihy)
+        && (!jadro::stejne_snimky(&a.snimky, &b.snimky) || a.deflicker.strihy != b.deflicker.strihy)
 }
 
 type StavHistorie = (Projekt, Bok);
@@ -163,6 +164,45 @@ fn cekajici_premereni_nesmaze_vpred() {
     assert!(!h.lze_vpred());
     assert_eq!(h.zpet.len(), 2);
 }
+#[test]
+fn poskozene_az_pri_mereni_pohybu_vrati_fullauto_k_blikani_jen_jednou() {
+    let slozka = tempfile::tempdir().unwrap();
+    let prostredi = Prostredi {
+        data: slozka.path().join("data"),
+        mezipamet: slozka.path().join("mezipamet"),
+        offline: true,
+    };
+    let mut h = egui_kittest::Harness::builder()
+        .wgpu()
+        .build_eframe(|cc| Aplikace::nova(cc, prostredi, Default::default()));
+    let a = h.state_mut();
+    let fotky = (0..15)
+        .map(|i| Fotka {
+            cesta: slozka.path().join(format!("{i:02}.jpg")),
+            meta: Metadata::default(),
+        })
+        .collect();
+    let mut p = Projekt::novy("Vadná", jadro::seskup(fotky, 1).0);
+    p.korekce = vec![Korekce::default(); 15];
+    a.otevri_projekt(p, None, Bok::default());
+    let mereni = || MereniPohybu {
+        pozy: vec![Poza::default(); 15],
+        ..Default::default()
+    };
+    a.panel.auto = crate::panely::auto::FullAuto::test_ceka_na_pohyb();
+    a.zmer_pohyb();
+    a.zmereny_pohyb = Some(mereni());
+    a.zmerene_podezrele = Some(vec![7]);
+    a.uloz_zmereny_pohyb();
+    assert_eq!(a.panel.auto.faze(), Some(Faze::Blikani));
+    let p = a.projekt().unwrap();
+    assert_eq!(p.snimky[7].dopocet, Some(jadro::Dopocet::Nahrada));
+    assert!(p.korekce.is_empty() && !p.pohyb_zmeren());
+    // Druhé kolo ve stejné fázi už nic nenahradí.
+    a.panel.auto.test_znovu_ceka_na_pohyb();
+    assert!(!a.nahrad_v_auto(Faze::Pohyb, &[3]));
+}
+
 #[test]
 fn otocky_zustanou_jen_kdyz_obraz_zklidni() {
     let mereni = |x: &[f64]| {
@@ -325,6 +365,7 @@ fn vitr_se_premeri_jednou_a_vrati_jednim_krokem() {
                 vynechan: false,
                 jen_reference: false,
                 dopocet: None,
+                podezrely: None,
             })
             .collect();
         let mut p = Projekt::novy("Vítr", snimky);
@@ -583,6 +624,11 @@ pub struct Aplikace {
     pub osa: crate::osa::Osa,
     pub panel: crate::panely::Panel,
     pub importuje: bool,
+    /// Zkoušky nesmí otevřít skutečný dialog, výsledek dodají samy.
+    pub bez_dialogu: bool,
+    pub(crate) vyber: Option<crate::vyber::Cekajici>,
+    /// Roste s každým otevřením a zavřením projektu.
+    pub(crate) poradi_projektu: u64,
     pub ukazka: Option<Prace<Result<PathBuf, String>>>,
     ukladac: Ukladac,
     probuzeni: Arc<AtomicU64>,
@@ -591,6 +637,10 @@ pub struct Aplikace {
     odeslano: Option<(u64, bool)>,
     plan_dronu: PlanDronu,
     obnov_mereni: bool,
+    /// Přeměření blikání po náhradě poškozených patří ke stejnému kroku zpět.
+    pub(crate) obnov_blikani: bool,
+    /// Poškozené snímky z měření pohybu, čekají na zápis výsledku.
+    zmerene_podezrele: Option<Vec<usize>>,
     automaticke_mereni: bool,
     /// Dopočítané otočky, dokud nové měření neukáže, že pomohly.
     otocky: Option<Otocky>,
@@ -663,6 +713,9 @@ impl Aplikace {
             osa: Default::default(),
             panel: Default::default(),
             importuje: false,
+            bez_dialogu: false,
+            vyber: None,
+            poradi_projektu: 0,
             ukazka: None,
             ukladac: Ukladac::novy(&ctx),
             probuzeni,
@@ -670,6 +723,8 @@ impl Aplikace {
             odeslano: None,
             plan_dronu: PlanDronu::default(),
             obnov_mereni: false,
+            obnov_blikani: false,
+            zmerene_podezrele: None,
             automaticke_mereni: false,
             otocky: None,
             otocky_nepomohly: None,
@@ -940,6 +995,7 @@ impl Aplikace {
         self.asist.chyba = None;
         self.stroj.zavri();
         self.importuje = false;
+        self.poradi_projektu += 1;
         self.obnov_mereni = false;
         self.ukonci_mereni_pohybu();
         self.plan_dronu = PlanDronu::default();
@@ -1030,6 +1086,7 @@ impl Aplikace {
         self.panel.export.zrus_cekani();
         self.zavri_porovnani();
         self.otevreny = None;
+        self.poradi_projektu += 1;
         self.odeslano = None;
         self.asist.navrh = None;
         self.asist.ukaz_navrh = false;
@@ -1108,51 +1165,36 @@ impl Aplikace {
         }
     }
     pub fn vyber_fotografie(&mut self) {
-        if let Some(c) = rfd::FileDialog::new()
-            .set_title(jadro::t!(
-                "Vyberte složku s fotografiemi",
-                "Choose a folder of photos"
-            ))
-            .pick_folder()
-        {
-            self.prijmi(vec![c]);
-        }
+        let dialog = rfd::AsyncFileDialog::new().set_title(jadro::t!(
+            "Vyberte složku s fotografiemi",
+            "Choose a folder of photos"
+        ));
+        self.zadej_vyber(Vyber::Fotografie, dialog);
     }
     pub fn vyber_projekt(&mut self) {
-        let dialog = rfd::FileDialog::new().set_title(jadro::t!(
+        let dialog = rfd::AsyncFileDialog::new().set_title(jadro::t!(
             "Vyberte projekt TimeLapse",
             "Choose a TimeLapse project"
         ));
-        #[cfg(windows)]
-        let cesta = dialog.pick_folder();
         #[cfg(unix)]
-        let cesta = dialog
-            .add_filter(
-                jadro::t!("Projekt TimeLapse", "TimeLapse project"),
-                &["timelapse"],
-            )
-            .pick_file_or_folder();
-        if let Some(c) = cesta {
-            if je_projekt(&c) {
-                self.prejdi(Dalsi::Otevrit(c));
-            } else {
-                self.chyba(jadro::t!(
-                    "Vybraná složka není projekt TimeLapse.",
-                    "The selected folder isn’t a TimeLapse project."
-                ));
-            }
-        }
+        let dialog = dialog.add_filter(
+            jadro::t!("Projekt TimeLapse", "TimeLapse project"),
+            &["timelapse"],
+        );
+        self.zadej_vyber(Vyber::Projekt, dialog);
     }
 
     // Ukládání.
 
-    /// Uloží projekt. Napoprvé, nebo při `jinam`, se zeptá na umístění. Vrací false po zrušení.
+    /// Uloží projekt. Napoprvé, nebo při `jinam`, se zeptá na umístění a uloží až po výběru.
+    /// Vrací true, jen když je hned uloženo.
     pub fn uloz(&mut self, jinam: bool) -> bool {
         let Some(o) = &self.otevreny else {
             return false;
         };
         if o.cesta.is_none() || jinam {
-            return self.uloz_jinam(Dalsi::Nic);
+            self.uloz_jinam(Dalsi::Nic);
+            return false;
         }
         self.zapis();
         if !self.over_ulozeni(&Dalsi::Nic) {
@@ -1162,11 +1204,12 @@ impl Aplikace {
         true
     }
 
-    pub(crate) fn uloz_jinam(&mut self, dalsi: Dalsi) -> bool {
+    /// Zeptá se na umístění, po výběru uloží a pokračuje s `dalsi`.
+    pub(crate) fn uloz_jinam(&mut self, dalsi: Dalsi) {
         let Some(p) = self.projekt() else {
-            return false;
+            return;
         };
-        let dialog = rfd::FileDialog::new()
+        let dialog = rfd::AsyncFileDialog::new()
             .set_title(jadro::t!("Uložit projekt", "Save project"))
             .set_file_name(format!("{}.timelapse", bezpecny_nazev(&p.nazev)));
         // Bez filtru by Windows nabídly anglické „All Files“.
@@ -1175,10 +1218,7 @@ impl Aplikace {
             jadro::t!("Projekt TimeLapse", "TimeLapse project"),
             &["timelapse"],
         );
-        let Some(c) = dialog.save_file() else {
-            return false;
-        };
-        self.uloz_na_cestu(&c, dalsi)
+        self.zadej_vyber(Vyber::Ulozit(dalsi), dialog);
     }
 
     pub fn uloz_do(&mut self, cesta: &Path) -> bool {
@@ -1236,6 +1276,13 @@ impl Aplikace {
             "Uloženo. Další změny se ukládají samy.",
             "Saved. Future changes save automatically."
         ));
+        // Po pozdním výběru místa je dotaz na uložení ještě otevřený.
+        if matches!(
+            self.dialog,
+            Some(Dialog::Neulozeno(_) | Dialog::ChybaUlozeni(..))
+        ) {
+            self.dialog = None;
+        }
         self.proved(dalsi);
         true
     }
@@ -1255,6 +1302,7 @@ impl Aplikace {
         self.ukonci_mereni_pohybu();
         self.plan_dronu = PlanDronu::default();
         self.odeslano = None;
+        self.poradi_projektu += 1;
     }
     pub(crate) fn ignoruj_mezery(&mut self) {
         let cas = self.cas();
@@ -1374,6 +1422,7 @@ impl Aplikace {
             return false;
         }
         self.asist.ukaz_navrh = false;
+        self.obnov_blikani = false;
         self.synchronizuj();
         self.otisk_behu = self.projekt().map(|p| (Self::otisk(p), Bok::vynechane(p)));
         self.panel.export.zrus_cekani();
@@ -1505,6 +1554,7 @@ impl Aplikace {
     fn ukonci_mereni_pohybu(&mut self) {
         self.meri_pohyb = None;
         self.zmereny_pohyb = None;
+        self.zmerene_podezrele = None;
         self.automaticke_mereni = false;
         self.otocky = None;
         self.panel.export.zrus_cekani_na_pohyb();
@@ -1526,6 +1576,14 @@ impl Aplikace {
             return;
         };
         if m.pozy.len() != self.n() || self.projekt().is_none() {
+            return;
+        }
+        let podezrele = self.zmerene_podezrele.take();
+        // Měření s poškozenými fotkami se zahodí a po náhradě zopakuje.
+        if let Some(v) = &podezrele
+            && self.nahrad_v_auto(Faze::Pohyb, v)
+        {
+            self.ukonci_mereni_pohybu();
             return;
         }
         if s.zkresleni_auto {
@@ -1567,6 +1625,9 @@ impl Aplikace {
         if auto && s.profil == Some(jadro::ProfilZaberu::Dron) {
             let mut p = p.clone();
             p.stabilizace = Some(s.clone());
+            if let Some(v) = &podezrele {
+                p.nastav_podezrele(v);
+            }
             vystrizeno = p.velke_otocky();
             if p.vystrihni_velke_otocky() > 0 {
                 p.nastav_stabilizaci();
@@ -1591,6 +1652,9 @@ impl Aplikace {
         self.zapis_auto(Faze::Pohyb, |a| {
             a.uprav(|p| {
                 p.stabilizace = Some(s);
+                if let Some(v) = &podezrele {
+                    p.nastav_podezrele(v);
+                }
                 for r in vystrizeno {
                     p.snimky[r].iter_mut().for_each(|s| s.vynechan = true);
                 }
@@ -1604,6 +1668,8 @@ impl Aplikace {
                 o.historie.zapis_mereni(pred, automaticke, obnov);
             }
         });
+        // Stroj musí o poškozených vědět dřív, než z projektu začne počítat.
+        self.synchronizuj();
         self.panel.export = export;
         self.obnov_plan_dronu();
         if let Some(o) = otocky
@@ -1666,6 +1732,9 @@ impl Aplikace {
         let mut p = otocky.po_vlozeni;
         let beze_zmen = self.projekt().is_some_and(|q| {
             p.stabilizace.clone_from(&q.stabilizace);
+            if jadro::stejne_snimky(&p.snimky, &q.snimky) {
+                p.snimky.clone_from(&q.snimky);
+            }
             *p == *q
         });
         if !beze_zmen {
@@ -1704,6 +1773,9 @@ impl Aplikace {
                 Udalost::Stabilizace(m) => {
                     if self.meri_pohyb.is_some() {
                         self.zmereny_pohyb = Some(m);
+                        if let Some(v) = self.stroj.vezmi_podezrele(Uloha::Stabilizace) {
+                            self.zmerene_podezrele = Some(v);
+                        }
                     }
                 }
                 Udalost::Deflicker {
@@ -1717,14 +1789,28 @@ impl Aplikace {
                     if otisk.is_none() || self.n() != korekce.len() {
                         continue;
                     }
+                    let podezrele = self.stroj.vezmi_podezrele(Uloha::Deflicker);
+                    if let Some(v) = &podezrele
+                        && self.nahrad_v_auto(Faze::Blikani, v)
+                    {
+                        continue;
+                    }
+                    let obnova = std::mem::take(&mut self.obnov_blikani);
                     let pred = blikani_pred(&krivky, &korekce);
                     let bez_zmeny = korekce.iter().all(|k| k.ev().abs() < 0.001);
                     self.zapis_auto(Faze::Blikani, |a| {
                         a.uprav(|p| {
                             p.korekce = korekce;
                             p.deflicker.zapnuto = true;
-                        })
+                            if let Some(v) = &podezrele {
+                                p.nastav_podezrele(v);
+                            }
+                        });
+                        if obnova && let Some(o) = &mut a.otevreny {
+                            o.tah = None;
+                        }
                     });
+                    self.synchronizuj();
                     if let Some(o) = &mut self.otevreny {
                         (o.bok.otisk, o.bok.vynechane_pri_behu) = otisk.unzip();
                         o.bok.rms_pred = pred;
@@ -2768,7 +2854,7 @@ impl Aplikace {
         };
         // Úlohy s vlastním panelem se ukazují i tady, aby je bylo vidět z každého kroku.
         let mut prubeh = self.stroj.prubeh();
-        prubeh.sort_by_key(|q| q.uloha != Uloha::Dokresleni);
+        prubeh.sort_by_key(|q| !matches!(q.uloha, Uloha::Dokresleni | Uloha::Import));
         for q in prubeh.iter().take(2) {
             let nazev = match q.uloha {
                 Uloha::Import => jadro::t!("Čtení fotografií", "Reading photos"),
@@ -2777,6 +2863,12 @@ impl Aplikace {
                 Uloha::Dokresleni => jadro::t!("Učení pro dokreslení", "Learning to fill edges"),
                 Uloha::Stabilizace => jadro::t!("Měření pohybu", "Measuring motion"),
                 Uloha::Export => "Export",
+            };
+            // Import hlásí, co právě dělá, třeba stahování z iCloudu.
+            let nazev = if q.uloha == Uloha::Import && !q.popis.is_empty() {
+                &q.popis
+            } else {
+                nazev
             };
             ukaz(&mut u, nazev, TEXT2);
             let (b, _) = u.allocate_exact_size(vec2(120., 4.), Sense::hover());
@@ -2799,10 +2891,12 @@ impl Aplikace {
                 ),
                 TEXT2,
             );
-            if q.uloha == Uloha::Dokresleni
+            // Na úvodu má import vlastní tlačítko, s otevřeným projektem jen tady.
+            if (q.uloha == Uloha::Dokresleni || q.uloha == Uloha::Import && self.otevreny.is_some())
                 && u.small_button(jadro::t!("Zrušit", "Cancel")).clicked()
             {
                 self.stroj.zrus(q.uloha);
+                self.importuje &= q.uloha != Uloha::Import;
             }
             u.add_space(12.);
         }
@@ -2955,7 +3049,10 @@ impl Aplikace {
         if self.smi_zavrit || !self.ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
-        if self.uloha(Uloha::Export).is_some() || self.neulozeny() {
+        if self.vyber.is_some() {
+            self.ctx
+                .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        } else if self.uloha(Uloha::Export).is_some() || self.neulozeny() {
             self.ctx
                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.prejdi(Dalsi::UkonceniAplikace);
@@ -3080,7 +3177,13 @@ impl eframe::App for Aplikace {
                 aktualizace::potvrd_spusteni(args.into_iter());
             }
         }
+        self.over_vyber();
         if self.smi_zavrit {
+            return;
+        }
+        // Dokud je otevřený dialog souboru, na pozadí se nic nemění ani nezavírá.
+        if self.vyber.is_some() {
+            self.zavirani();
             return;
         }
         // Vstup dál probouzí eframe ihned. Odložené žádosti od pracovníků
@@ -3127,11 +3230,11 @@ impl eframe::App for Aplikace {
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        self.zahod_vstup_pri_vyberu(ui.ctx());
         #[cfg(unix)]
         frame.set_traffic_lights_position(ui.ctx(), egui::Rangef::new(0., LISTA), 18.);
         #[cfg(windows)]
         {
-            let _ = frame;
             let export = self.uloha(Uloha::Export).is_some();
             crate::nabidka::lista(ui, self, export);
         }
@@ -3260,6 +3363,8 @@ impl eframe::App for Aplikace {
         if self.dialog.is_none() {
             self.pretazeni(ui);
         }
+        self.blokuj_pri_vyberu();
+        self.spust_vyber(frame);
         self.uzavri_tah();
         let t = self
             .projekt()

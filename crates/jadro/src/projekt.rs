@@ -259,7 +259,7 @@ pub struct VolbyRaw {
     pub zaklad: f32,
 }
 
-pub const VERZE_PROJEKTU: u32 = 6;
+pub const VERZE_PROJEKTU: u32 = 7;
 pub const MAX_ZACHYTNYCH: usize = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -413,8 +413,10 @@ impl Projekt {
         let mut zapis = self.clone();
         zapis.uklid_rozlozeni();
         let mereni = self.stabilizace.as_ref().and_then(|s| s.mereni.as_ref());
-        zapis.verze = if self.export.prolnuti > 0 {
+        zapis.verze = if self.snimky.iter().any(|s| s.podezrely.is_some()) {
             VERZE_PROJEKTU
+        } else if self.export.prolnuti > 0 {
+            6
         } else if mereni.is_some_and(|m| !m.priblizne.is_empty()) {
             5
         } else if !zapis.rozlozeni.is_empty()
@@ -731,6 +733,7 @@ mod tests {
                 vynechan: false,
                 jen_reference: false,
                 dopocet: None,
+                podezrely: None,
             }],
         )
     }
@@ -966,6 +969,7 @@ mod zachytne_testy {
             vynechan: false,
             jen_reference: false,
             dopocet: None,
+            podezrely: None,
         };
         Projekt::novy("Test", vec![s; 101])
     }

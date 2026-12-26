@@ -307,9 +307,10 @@ fn import_bez_gpu() {
         .unwrap();
     let a = snimek::nacti_import(
         &pool,
+        &snimek::Cloud,
         vec![c.path().into(), f[2].cesta.clone()],
         || Ok(()),
-        |_, _| {},
+        |_, _, _| {},
     )
     .unwrap();
     assert_eq!(a.fotky, f);
@@ -334,7 +335,10 @@ fn import_bez_citelne_fotky_hlasi_duvod() {
         .num_threads(1)
         .build()
         .unwrap();
-    let nacti = || snimek::nacti_import(&pool, vec![c.path().into()], || Ok(()), |_, _| {});
+    let nacti = || {
+        let slozky = vec![c.path().into()];
+        snimek::nacti_import(&pool, &snimek::Cloud, slozky, || Ok(()), |_, _, _| {})
+    };
     // Prázdná složka není chyba, rozhraní ji ohlásí samo.
     assert!(nacti().unwrap().vadne.is_empty());
     fs::write(c.path().join("prázdná.jpg"), []).unwrap();
@@ -348,6 +352,166 @@ fn import_bez_citelne_fotky_hlasi_duvod() {
         prava(0o700);
         assert!(r.unwrap_err().to_string().contains("Složku"));
     }
+}
+// Vybrané soubory jsou „v cloudu“, dokud o ně neuplyne daný počet dotazů.
+struct Falesny {
+    chybi: std::cell::RefCell<std::collections::HashMap<PathBuf, usize>>,
+    zadano: std::cell::RefCell<Vec<PathBuf>>,
+    volno: u64,
+    limit: Duration,
+}
+impl Falesny {
+    fn novy(chybi: impl IntoIterator<Item = (PathBuf, usize)>) -> Self {
+        Self {
+            chybi: std::cell::RefCell::new(chybi.into_iter().collect()),
+            zadano: Default::default(),
+            volno: u64::MAX,
+            limit: Duration::from_millis(600),
+        }
+    }
+}
+impl snimek::Oblak for Falesny {
+    fn chybi(&self, c: &std::path::Path) -> bool {
+        let mut chybi = self.chybi.borrow_mut();
+        let Some(n) = chybi.get_mut(c) else {
+            return false;
+        };
+        let jeste = *n > 0;
+        *n = n.saturating_sub(1);
+        jeste
+    }
+    fn stahni(&self, c: &std::path::Path) -> bool {
+        self.zadano.borrow_mut().push(c.into());
+        true
+    }
+    fn volno(&self, _: &std::path::Path) -> Option<u64> {
+        Some(self.volno)
+    }
+    fn limit(&self) -> Duration {
+        self.limit
+    }
+}
+fn jedno_vlakno() -> rayon::ThreadPool {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap()
+}
+fn importuj(pool: &rayon::ThreadPool, oblak: &Falesny, f: &[Fotka]) -> Vysledek<Import> {
+    let cesty = f.iter().map(|f| f.cesta.clone()).collect();
+    snimek::nacti_import(pool, oblak, cesty, || Ok(()), |_, _, _| {})
+}
+#[test]
+fn import_z_cloudu_pocka_a_zachova_poradi() {
+    let c = slozka();
+    let f = fotky(c.path(), 6);
+    let pool = jedno_vlakno();
+    let oblak = Falesny::novy([(f[1].cesta.clone(), 3), (f[4].cesta.clone(), 2)]);
+    let a = importuj(&pool, &oblak, &f).unwrap();
+    assert_eq!(a.fotky, f);
+    assert!(a.vadne.is_empty());
+    assert_eq!(oblak.zadano.borrow().len(), 2);
+}
+#[test]
+fn import_z_cloudu_skonci_i_bez_stazeni() {
+    let c = slozka();
+    let f = fotky(c.path(), 4);
+    let pool = jedno_vlakno();
+    let oblak = Falesny::novy([(f[2].cesta.clone(), usize::MAX)]);
+    let a = importuj(&pool, &oblak, &f).unwrap();
+    assert_eq!(a.fotky.len(), 3);
+    assert_eq!(
+        a.vadne,
+        [(f[2].cesta.clone(), apple::nestazeno().to_string())]
+    );
+    // Bez jediné čitelné fotky se ohlásí důvod a bazén dál funguje.
+    let e = importuj(&pool, &oblak, &f[2..3]).unwrap_err();
+    assert_eq!(e.to_string(), apple::nestazeno());
+    assert_eq!(importuj(&pool, &oblak, &f[..2]).unwrap().fotky, f[..2]);
+}
+#[test]
+fn import_z_cloudu_lze_hned_zrusit() {
+    let c = slozka();
+    let f = fotky(c.path(), 2);
+    let pool = jedno_vlakno();
+    let mut oblak = Falesny::novy([(f[1].cesta.clone(), usize::MAX)]);
+    oblak.limit = Duration::from_secs(60);
+    let zacatek = Instant::now();
+    let r = snimek::nacti_import(
+        &pool,
+        &oblak,
+        f.iter().map(|f| f.cesta.clone()).collect(),
+        || {
+            if zacatek.elapsed() > Duration::from_millis(300) {
+                Err(Chyba::Zruseno)
+            } else {
+                Ok(())
+            }
+        },
+        |_, _, _| {},
+    );
+    assert!(matches!(r, Err(Chyba::Zruseno)));
+    assert!(zacatek.elapsed() < Duration::from_secs(5));
+}
+#[test]
+fn import_z_cloudu_bez_mista_nestahuje() {
+    let c = slozka();
+    let f = fotky(c.path(), 3);
+    let pool = jedno_vlakno();
+    let mut oblak = Falesny::novy([(f[0].cesta.clone(), usize::MAX)]);
+    oblak.volno = 2_000_000_000;
+    let a = importuj(&pool, &oblak, &f).unwrap();
+    assert_eq!(a.fotky.len(), 2);
+    assert_eq!(a.vadne.len(), 1);
+    assert!(a.vadne[0].1.contains("místo") || a.vadne[0].1.contains("space"));
+    assert!(oblak.zadano.borrow().is_empty());
+}
+#[test]
+fn import_z_cloudu_zada_jen_o_nekolik_najednou() {
+    let c = slozka();
+    let f = fotky(c.path(), 12);
+    let pool = jedno_vlakno();
+    let oblak = Falesny::novy(f.iter().map(|f| (f.cesta.clone(), usize::MAX)));
+    assert!(importuj(&pool, &oblak, &f).is_err());
+    assert_eq!(oblak.zadano.borrow().len(), 8);
+}
+#[test]
+fn mereni_ohlasi_poskozene_fotky() {
+    let c = slozka();
+    let cesty: Vec<PathBuf> = (0..16)
+        .map(|i| {
+            let cesta = c.path().join(format!("{i:02}.png"));
+            image::RgbImage::from_fn(192, 144, |x, y| {
+                // Snímek 9 je posunutý a s purpurovým nádechem.
+                let x = if i == 9 { x + 37 } else { x };
+                let v = (60 + ((x / 16 * 73) ^ (y / 12 * 131)) % 160) as u8;
+                image::Rgb([v, if i == 9 { v / 4 } else { v }, v])
+            })
+            .save(&cesta)
+            .unwrap();
+            cesta
+        })
+        .collect();
+    let s = Stroj::novy(
+        obraz::Motor::samostatny().unwrap(),
+        c.path().join("mezipamet"),
+        Box::new(|| ()),
+    );
+    s.importuj(cesty);
+    let Udalost::Importovano(import) = udalost(&s) else {
+        panic!()
+    };
+    let mut p = import.projekt(1).0;
+    s.nastav(&p);
+    s.zmer_pohyb();
+    assert!(matches!(udalost(&s), Udalost::Stabilizace(_)));
+    assert_eq!(s.vezmi_podezrele(Uloha::Stabilizace), Some(vec![9]));
+    p.nastav_podezrele(&[9]);
+    s.nastav(&p);
+    s.deflickeruj();
+    assert!(matches!(udalost(&s), Udalost::Deflicker { .. }));
+    assert_eq!(s.vezmi_podezrele(Uloha::Deflicker), Some(vec![9]));
+    assert_eq!(s.vezmi_podezrele(Uloha::Deflicker), None);
 }
 #[test]
 fn soumrak() {

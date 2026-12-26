@@ -30,6 +30,7 @@ pub fn uvolni() {
 
 unsafe extern "C" {
     fn tl_uvolni();
+    fn tl_stahni(c: *const c_char) -> Text;
     fn tl_jazyk(anglicky: bool);
     fn tl_system_cesky() -> bool;
     fn tl_meta(c: *const c_char, rozmery: *mut u32, cisla: *mut f64, texty: *mut Text) -> Text;
@@ -120,7 +121,13 @@ fn cteni(p: Text, c: &Path) -> Vysledek<()> {
     })
 }
 
+/// `false`, když soubor není v iCloudu nebo ho systém odmítl stáhnout.
+pub(crate) fn stahni_z_icloudu(c: &Path) -> bool {
+    cesta(c).is_ok_and(|a| vysledek(unsafe { tl_stahni(a.as_ptr()) }).is_ok())
+}
+
 pub fn metadata(c: &Path) -> Vysledek<Metadata> {
+    crate::pockej_na_soubor(c)?;
     let adresa = cesta(c)?;
     let mut rozmery = [0; 2];
     let mut cisla = [f64::NAN; 5];
@@ -163,6 +170,7 @@ pub fn volby_raw(c: &Path) -> Vysledek<Option<VolbyRaw>> {
         metadata(c)?;
         return Ok(None);
     }
+    crate::pockej_na_soubor(c)?;
     let adresa = cesta(c)?;
     let mut verze = null_mut();
     let mut h = [0f32; 3];
@@ -180,6 +188,7 @@ pub fn volby_raw(c: &Path) -> Vysledek<Option<VolbyRaw>> {
 
 /// Rychlý náhled v sRGB. U RAW je to obrázek vložený fotoaparátem.
 pub fn nahled(c: &Path, max_strana: u32) -> Vysledek<(u32, u32, Vec<[u8; 4]>)> {
+    crate::pockej_na_soubor(c)?;
     let adresa = cesta(c)?;
     let mut v: SnimekVidea = (0, 0, Vec::new());
     let stav = std::ptr::from_mut(&mut v).cast();
@@ -214,6 +223,7 @@ extern "C" fn alokuj<T: Copy + Default>(stav: *mut c_void, w: u32, h: u32) -> *m
 }
 
 pub fn nacti(c: &Path, max_strana: Option<u32>, raw: Option<&VolbyRaw>) -> Vysledek<Obraz> {
+    crate::pockej_na_soubor(c)?;
     let adresa = cesta(c)?;
     let verze = raw.map(|r| retezec(r.dekoder.as_bytes())).transpose()?;
     let hodnoty = raw.map(|r| [r.teplota, r.odstin, r.zaklad]);

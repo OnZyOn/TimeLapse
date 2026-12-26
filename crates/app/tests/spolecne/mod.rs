@@ -34,6 +34,7 @@ pub fn aplikace(slozka: &Path, velikost: Vec2, k: f32) -> H {
         .with_context_setup(timelapse::vzhled::nastav)
         .wgpu()
         .build_eframe(move |cc| Aplikace::nova(cc, p, Default::default()));
+    h.state_mut().bez_dialogu = true;
     h.run_steps(3);
     h
 }

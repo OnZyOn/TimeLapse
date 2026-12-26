@@ -271,6 +271,10 @@ impl Projekt {
     /// snímků tam vložit, aby se pohyb rozložil. Vyrovnání samo skok přes velký kus
     /// obrazu skrýt neumí. Už doplněná místa se nenabízejí znovu.
     pub fn rychle_otocky(&self) -> Vec<(usize, usize)> {
+        // Poškozené fotky vypadají jako otočky, nejdřív se musí vyřešit.
+        if !self.podezrele().is_empty() {
+            return Vec::new();
+        }
         let Some((posuny, mez)) = self
             .mereni_dronu()
             .and_then(|m| self.kroky_otocek(m, false))
@@ -306,6 +310,9 @@ impl Projekt {
     /// Části, kde se dron prudce otočí jinam a které je lepší z videa vystřihnout.
     /// Klidné snímky na obou stranách zůstávají.
     pub fn velke_otocky(&self) -> Vec<Range<usize>> {
+        if !self.podezrele().is_empty() {
+            return Vec::new();
+        }
         self.hledej_velke_otocky(false)
     }
 

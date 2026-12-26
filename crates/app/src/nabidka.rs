@@ -367,7 +367,7 @@ pub fn vytvor(ctx: &eframe::egui::Context) {
 impl Aplikace {
     pub fn prikaz(&mut self, p: Prikaz) {
         // Otevřený dialog se nejdřív musí vyřešit. Ukončení projde vždy.
-        if self.dialog.is_some() && p != Prikaz::Ukoncit {
+        if self.ceka_na_vyber().is_some() || self.dialog.is_some() && p != Prikaz::Ukoncit {
             return;
         }
         let ma = self.otevreny.is_some();

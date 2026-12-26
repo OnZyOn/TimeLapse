@@ -251,6 +251,38 @@ fn main() {
     }
     let (rms, max) = neklid(&m);
     println!("Neklid před: RMS {rms:.2}, nejvíc {max:.2} bodu");
+    let mut m = m;
+    // POSKOZENE=1 nahradí poškozené fotky dopočtenými a změří pohyb znovu. POSKOZENE=jen je jen vypíše.
+    if std::env::var_os("POSKOZENE").is_some() {
+        p.nastav_podezrele(&s.vezmi_podezrele(Uloha::Stabilizace).unwrap_or_default());
+        println!("Podezřelé {:?}", p.podezrele());
+        if std::env::var_os("POSKOZENE").is_some_and(|v| v == "jen") {
+            return;
+        }
+        println!("Nahrazeno {}", p.nahrad_podezrele());
+        s.nastav(&p);
+        s.zmer_pohyb();
+        let Udalost::Stabilizace(nove) = cekej(&s, Uloha::Stabilizace, |u| {
+            matches!(u, Udalost::Stabilizace(_))
+        }) else {
+            unreachable!()
+        };
+        m = nove;
+        let (rms, max) = neklid(&m);
+        println!("Neklid po nahrazení: RMS {rms:.2}, nejvíc {max:.2} bodu");
+        let mut q = p.clone();
+        q.stabilizace = Some(jadro::Stabilizace {
+            zkresleni: m.zkresleni,
+            mereni: Some(m.clone()),
+            ..Default::default()
+        });
+        q.stabilizace
+            .as_mut()
+            .unwrap()
+            .nastav_profil(jadro::ProfilZaberu::Dron);
+        println!("Kontrola po nahrazení {:?}", q.nastav_stabilizaci());
+        println!("Velké otočky po nahrazení {:?}", q.velke_otocky());
+    }
     p.stabilizace = Some(jadro::Stabilizace {
         rezim: if let_ {
             jadro::RezimStabilizace::Plynule

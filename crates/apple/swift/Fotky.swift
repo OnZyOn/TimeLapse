@@ -83,6 +83,12 @@ private func kontext() -> Kontext {
     return k
 }
 
+// Jen o stažení požádá a nečeká na něj. Mimo iCloud skončí chybou.
+@_cdecl("tl_stahni")
+func stahni(_ cesta: UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>? {
+    most { try FileManager.default.startDownloadingUbiquitousItem(at: adresa(cesta)) }
+}
+
 @_cdecl("tl_uvolni")
 func uvolni() {
     autoreleasepool {

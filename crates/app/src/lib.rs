@@ -11,6 +11,7 @@ mod prepaly;
 pub mod prvky;
 pub mod soubory;
 mod uvod;
+pub mod vyber;
 pub mod vzhled;
 #[cfg(windows)]
 mod windows;

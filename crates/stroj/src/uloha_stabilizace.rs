@@ -40,6 +40,7 @@ impl Prace {
             over,
             postup,
         )?;
+        self.hledej_poskozene(v);
         Ok(Udalost::Stabilizace(mereni))
     }
 }

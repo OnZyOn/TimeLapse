@@ -4,6 +4,7 @@ pub mod jazyk;
 pub use dopocet::*;
 mod obraz;
 pub mod pokrocile;
+mod poskozeni;
 pub mod projekt;
 pub mod sekvence;
 pub mod stabilizace;
@@ -12,6 +13,7 @@ pub mod upravy;
 pub use jazyk::{Jazyk, anglicky, jazyk, nastav_jazyk};
 pub use obraz::{JAS, Obraz};
 pub use pokrocile::*;
+pub use poskozeni::{otisk, poskozene};
 pub use projekt::*;
 pub use sekvence::*;
 pub use stabilizace::{
